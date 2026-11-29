@@ -1432,9 +1432,9 @@ export async function getWebGroupDetails(userId, groupId, phoneNumber) {
   userId = String(userId);
   groupId = String(groupId || "").trim();
   if (!groupId.endsWith("@g.us")) throw new Error("معرّف المجموعة غير صالح");
-  if (!phoneNumber) throw new Error("حدّث قائمة المجموعات واختر رقم واتساب");
-
-  const sock = await findSocketForGroup(userId, groupId, phoneNumber);
+  // المجموعات القديمة قد لا تحمل phoneNumber؛ في هذه الحالة نفحص كل
+  // سوكتات المالك ونختار السوكت الذي يملك metadata للمجموعة.
+  const sock = await findSocketForGroup(userId, groupId, phoneNumber || null);
   if (!sock) throw new Error("هذه المجموعة غير متاحة على رقم واتساب المختار");
   const metadata = await sock.groupMetadata(groupId);
   if (!metadata || (metadata.id && metadata.id !== groupId)) {

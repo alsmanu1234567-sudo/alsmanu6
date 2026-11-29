@@ -19,6 +19,7 @@ import {
   webAddChannel,
   webDeleteChannel,
   webRefreshGroups,
+  webResolveGroupSocket,
   webSendGroupMessage,
   webCreateRule,
   webUpdateRule,
@@ -76,7 +77,11 @@ function guard(handler) {
       const out = await handler(uid, req, res);
       if (out !== undefined) res.json(out);
     } catch (e) {
-      res.status(400).json({ error: e?.message || "خطأ غير متوقع" });
+      const status = Number(e?.status || e?.httpStatus);
+      res.status(Number.isInteger(status) && status >= 400 && status <= 599 ? status : 400).json({
+        error: e?.message || "خطأ غير متوقع",
+        code: e?.code || null,
+      });
     }
   };
 }
@@ -774,13 +779,37 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     res.setHeader("Cache-Control", "no-store");
     res.end(readFileSync(fileURLToPath(new URL("../public/group-chat-web.js", import.meta.url))));
   });
+  const canonChatJid = (value) => {
+    const raw = String(value || "").trim();
+    const at = raw.lastIndexOf("@");
+    if (at < 1) return raw;
+    let left = raw.slice(0, at).replace(/:(?:device|\d+)$/i, "");
+    const domain = raw.slice(at + 1).toLowerCase();
+    if (domain === "g.us") return `${left}@g.us`;
+    if (domain === "c.us" || domain === "s.whatsapp.net") return `${left}@s.whatsapp.net`;
+    if (domain === "newsletter") return `${left}@newsletter`;
+    return raw;
+  };
+  const overviewGroupFor = (uid, jid) => {
+    try {
+      return (webGetOverview(uid).groups || []).find((group) => canonChatJid(group.id) === jid) || null;
+    } catch { return null; }
+  };
+
   app.get("/api/wa/chat/messages", guard(async (uid, req) => {
-    const jid = String(req.query?.jid || "").trim();
+    const jid = canonChatJid(req.query?.jid);
     if (!jid.endsWith("@g.us")) throw new Error("اختر مجموعة أولاً");
     const limit = Math.min(150, Math.max(10, Number(req.query?.limit) || 80));
     const info = CL().groupInfo(uid, jid);
+    const saved = overviewGroupFor(uid, jid);
     return {
-      group: { jid, name: info.name, phoneNumber: info.phoneNumber, count: info.count },
+      group: {
+        jid,
+        name: info.name || saved?.name || null,
+        phoneNumber: info.phoneNumber || saved?.phoneNumber || null,
+        count: info.count,
+        connected: Boolean(info.sock || saved?.phoneNumber),
+      },
       messages: CL().listMessages(uid, jid, limit),
     };
   }));
@@ -866,7 +895,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   app.get("/api/wa/chat/stream", (req, res) => {
     const uid = resolveUid(req);
     if (!uid) { res.status(401).json({ error: "غير مصرح" }); return; }
-    const jid = String(req.query?.jid || "").trim();
+    const jid = canonChatJid(req.query?.jid);
     if (!jid.endsWith("@g.us")) { res.status(400).json({ error: "اختر مجموعة أولاً" }); return; }
     res.writeHead(200, {
       "Content-Type": "text/event-stream; charset=utf-8",
@@ -909,40 +938,38 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   });
 
   app.post("/api/wa/chat/send", parseJson, guard(async (uid, req) => {
-    const jid = String(req.body?.jid || "").trim();
+    const jid = canonChatJid(req.body?.jid);
     const text = String(req.body?.text || "").trim();
     const replyTo = String(req.body?.replyTo || "").trim();
+    const requestedPhone = String(req.body?.phoneNumber || "").trim();
     if (!jid.endsWith("@g.us")) throw new Error("معرّف المجموعة غير صالح");
     if (!text) throw new Error("اكتب رسالة أولاً");
     const info = CL().groupInfo(uid, jid);
+    const savedGroup = overviewGroupFor(uid, jid);
     const quotedEntry = replyTo ? CL().getMessage(uid, jid, replyTo) : null;
-    // [v8.52.0] الإرسال المباشر عبر السوكت الذي استقبل رسائل هذه المجموعة.
-    // السبب: webSendGroupMessage كانت تشترط مطابقة «الرقم المالك» لمطابقة
-    // phoneNumber المعروفة، فأي اختلاف بسيط (صيغة الرقم/المفتاح) يعطي
-    // «رقم واتساب غير تابع لك أو غير متصل» رغم أن الرقم متصل ويعمل.
-    let out = null;
-    const chatSock = CL().sockFor(uid, jid);
-    if (chatSock?.sendMessage) {
-      out = await chatSock.sendMessage(jid, { text }, quotedEntry?.raw ? { quoted: quotedEntry.raw } : undefined);
-    } else {
-      out = await webSendGroupMessage(uid, jid, text, info.phoneNumber || req.body?.phoneNumber || "", {
+    const out = await webSendGroupMessage(
+      uid,
+      jid,
+      text,
+      requestedPhone || info.phoneNumber || savedGroup?.phoneNumber || "",
+      {
         quoted: quotedEntry?.raw || null,
         chat: true,
-      });
-    }
+        preferredSock: CL().sockFor(uid, jid),
+      },
+    );
     try {
       CL().recordMessage(uid, jid, {
         key: out?.key || { id: `local-${Date.now()}`, remoteJid: jid, fromMe: true },
         message: { conversation: text },
         messageTimestamp: Math.floor(Date.now() / 1000),
         pushName: "أنت",
-      }, { sock: CL().sockFor(uid, jid) });
+      }, { sock: out?.sock || null, groupName: out?.groupName || savedGroup?.name || null });
     } catch { }
-    // [v8.50.0] نُعيد الرسالة كما سُجّلت ليستبدل العميل الفقاعة المؤقتة فوراً
     const saved = out?.key?.id ? CL().getMessage(uid, jid, out.key.id) : null;
     const pubSaved = saved ? Object.fromEntries(Object.entries(saved).filter(([k]) => k !== "raw")) : null;
     return {
-      sent: true, jid, quoted: Boolean(quotedEntry),
+      sent: true, jid, quoted: Boolean(quotedEntry), phoneNumber: out.phoneNumber || null,
       message: pubSaved ? { ...pubSaved, time: new Date(pubSaved.ts).toLocaleTimeString("ar", { hour: "2-digit", minute: "2-digit", timeZone: "Africa/Khartoum" }) } : null,
     };
   }));
@@ -960,60 +987,98 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     req.on("error", () => { if (!aborted) next(); });
   }
 
-  // [v8.50.0] إرسال صورة أو تسجيل صوتي من الويب آب (في الرام فقط — لا قرص)
+  // [v8.54.0] إرسال صورة/فيديو/صوت/ملف من الويب آب (في الرام فقط — لا قرص)
   app.post("/api/wa/chat/send-media", expressRaw, guard(async (uid, req, res) => {
-    const jid = String(req.query?.jid || "").trim();
+    const jid = canonChatJid(req.query?.jid);
     const kind = String(req.query?.kind || "image").toLowerCase();
     const caption = String(req.query?.caption || "").slice(0, 900);
     const replyTo = String(req.query?.replyTo || "").trim();
+    const phoneNumber = String(req.query?.phoneNumber || "").trim();
+    const fileName = String(req.headers["x-file-name"] || "").slice(0, 180);
     if (!jid.endsWith("@g.us")) throw new Error("معرّف المجموعة غير صالح");
     const buffer = req.body;
     if (!buffer?.length) throw new Error("لم يُرسل أي ملف");
     if (buffer.length > 16 * 1024 * 1024) throw new Error("الحجم أكبر من 16 ميجابايت");
-    const sock = CL().sockFor(uid, jid);
-    if (!sock?.sendMessage) throw new Error("واتساب غير متصل — اربط رقمك أولاً");
+    const selected = await webResolveGroupSocket(uid, jid, phoneNumber, { preferredSock: CL().sockFor(uid, jid) });
+    const sock = selected.sock;
     const quotedEntry = replyTo ? CL().getMessage(uid, jid, replyTo) : null;
     const quoted = quotedEntry?.raw ? { quoted: quotedEntry.raw } : undefined;
     const mime = String(req.headers["x-mime"] || "").trim();
-    const isVoice = kind === "ptt" || kind === "voice";
+    const isVoice = kind === "ptt" || kind === "voice" || mime.startsWith("audio/");
+    const isVideo = kind === "video" || mime.startsWith("video/");
+    const isImage = kind === "image" || mime.startsWith("image/");
+    const isDocument = kind === "document" || (!isVoice && !isVideo && !isImage);
+    const actualKind = isVoice ? (kind === "ptt" ? "ptt" : "audio") : isVideo ? "video" : isDocument ? "document" : "image";
     const payload = isVoice
-      ? { audio: buffer, mimetype: mime || "audio/ogg; codecs=opus", ptt: true }
-      : { image: buffer, caption: caption || undefined, mimetype: mime || "image/jpeg" };
+      ? { audio: buffer, mimetype: mime || "audio/ogg; codecs=opus", ptt: kind === "ptt" }
+      : isVideo
+        ? { video: buffer, caption: caption || undefined, mimetype: mime || "video/mp4" }
+        : isDocument
+          ? { document: buffer, fileName: fileName || "ملف", caption: caption || undefined, mimetype: mime || "application/octet-stream" }
+          : { image: buffer, caption: caption || undefined, mimetype: mime || "image/jpeg" };
     const out = await sock.sendMessage(jid, payload, quoted);
     const id = out?.key?.id || null;
     if (id) {
-      try { voRam.setMedia(jid, id, buffer, { kind: isVoice ? "ptt" : "image", mimetype: mime || (isVoice ? "audio/ogg" : "image/jpeg") }); } catch {}
+      try { voRam.setMedia(jid, id, buffer, { kind: actualKind, mimetype: mime || null }); } catch {}
       try {
+        const message = isVoice
+          ? { audioMessage: { mimetype: mime || "audio/ogg; codecs=opus", ptt: kind === "ptt" } }
+          : isVideo
+            ? { videoMessage: { mimetype: mime || "video/mp4", caption: caption || null, fileLength: buffer.length } }
+            : isDocument
+              ? { documentMessage: { mimetype: mime || "application/octet-stream", fileName: fileName || "ملف", caption: caption || null, fileLength: buffer.length } }
+              : { imageMessage: { mimetype: mime || "image/jpeg", caption: caption || null, fileLength: buffer.length } };
         CL().recordMessage(uid, jid, {
           key: out.key,
           status: 1,
-          message: isVoice
-            ? { audioMessage: { mimetype: mime || "audio/ogg; codecs=opus", ptt: true } }
-            : { imageMessage: { mimetype: mime || "image/jpeg", caption: caption || null, fileLength: buffer.length } },
+          message,
           messageTimestamp: Math.floor(Date.now() / 1000),
           pushName: "أنت",
-        }, { sock });
+        }, { sock, groupName: selected.group?.name || null });
       } catch {}
       const saved = CL().getMessage(uid, jid, id);
       const pubSaved = saved ? Object.fromEntries(Object.entries(saved).filter(([k]) => k !== "raw")) : null;
-      res.json({ sent: true, jid, id, kind: isVoice ? "ptt" : "image", bytes: buffer.length, message: pubSaved });
+      res.json({ sent: true, jid, id, kind: actualKind, bytes: buffer.length, phoneNumber: selected.phoneNumber, message: pubSaved });
       return;
     }
-    res.json({ sent: true, jid, id: null, kind: isVoice ? "ptt" : "image", bytes: buffer.length, message: null });
+    res.json({ sent: true, jid, id: null, kind: actualKind, bytes: buffer.length, phoneNumber: selected.phoneNumber, message: null });
   }));
 
-  // [NO-DISK v8.41.0] بثّ الوسائط عند الطلب: من الرام → أو تنزيل لحظي من واتساب (بلا حفظ)
+  // [NO-DISK v8.54.0] بثّ الوسائط عند الطلب: من الرام → store قديم → تنزيل لحظي من واتساب
   async function fetchChatMedia(uid, jid, id) {
+    jid = canonChatJid(jid);
     const entry = CL().getMessage(uid, jid, id);
-    if (!entry) return { error: "الرسالة غير مسجّلة (سجل المحادثة في الرام فقط)" };
+    if (!entry) return { error: "الرسالة غير مسجّلة في سجل الويب آب — أعد فتح المجموعة بعد وصولها" };
     let buffer = voRam.getMedia(jid, id)?.buffer || null;
-    if (!buffer) { try { buffer = reactCopyStore.loadMedia(uid, jid, id); } catch { } }
-    if (!buffer && entry.raw) {
+    const canonUid = (() => { try { return String(globalThis.__UID_CANON__?.(uid) || uid); } catch { return String(uid); } })();
+    if (!buffer) {
+      for (const candidate of [...new Set([String(uid), canonUid])]) {
+        try { buffer = reactCopyStore.loadMedia(candidate, jid, id); } catch { }
+        if (buffer?.length) break;
+      }
+    }
+    if (!buffer) {
       try {
-        const cls = CL().classifyMessage(entry.raw.message);
-        const sock = CL().sockFor(uid, jid);
-        buffer = await reactCopyMod.downloadWithFallbacks(sock, null, { key: entry.raw.key, message: entry.raw.message, sourceJid: jid }, cls?.node);
-        if (buffer?.length) voRam.setMedia(jid, id, buffer, { kind: entry.type, mimetype: entry.mimetype });
+        const ram = voRam.getMessage(jid, id);
+        const entryRaw = entry.raw?.message
+          ? entry.raw
+          : null;
+        const entryClass = entryRaw ? CL().classifyMessage(entryRaw.message) : null;
+        const ramRaw = ram?.message
+          ? { key: ram.key || { id, remoteJid: jid }, message: ram.message }
+          : null;
+        // النسخة الموجودة في voRam قد تكون أغنى من stub سجل المحادثة؛
+        // نفضّلها عندما تحمل عقدة وسائط كاملة أو عندما لا تحمل النسخة الأولى شيئاً.
+        const raw = ramRaw && (!entryClass?.node || CL().classifyMessage(ramRaw.message)?.node)
+          ? ramRaw
+          : entryRaw;
+        if (raw) {
+          const cls = CL().classifyMessage(raw.message);
+          let sock = CL().sockFor(uid, jid);
+          if (!sock) { try { sock = (await webResolveGroupSocket(uid, jid, null)).sock; } catch { } }
+          buffer = await reactCopyMod.downloadWithFallbacks(sock, null, { key: raw.key, message: raw.message, sourceJid: jid }, cls?.node);
+          if (buffer?.length) voRam.setMedia(jid, id, buffer, { kind: entry.type, mimetype: entry.mimetype });
+        }
       } catch { }
     }
     if (!buffer?.length) return { error: "تعذّر جلب الوسائط من واتساب — قد تكون انتهت أو لم تُنزَّل بعد", entry };
@@ -1021,7 +1086,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   }
 
   app.get("/api/wa/chat/media", guard(async (uid, req, res) => {
-    const jid = String(req.query?.jid || "").trim();
+    const jid = canonChatJid(req.query?.jid);
     const id = String(req.query?.id || "").trim();
     const out = await fetchChatMedia(uid, jid, id);
     if (out.error) { res.status(404).json({ error: out.error }); return; }
@@ -1034,7 +1099,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
 
   // زر «تنزيل» في الويب آب ⇒ يُرسل الوسيط إلى محادثة تيليجرام الخاصة بالمالك
   app.post("/api/wa/chat/to-telegram", parseJson, guard(async (uid, req) => {
-    const jid = String(req.body?.jid || "").trim();
+    const jid = canonChatJid(req.body?.jid);
     const id = String(req.body?.id || "").trim();
     const out = await fetchChatMedia(uid, jid, id);
     if (out.error) throw new Error(out.error);
@@ -1320,30 +1385,67 @@ body{background:radial-gradient(ellipse at 5% 0%,rgba(192,141,255,.18),transpare
 <div class="toast" id="toast"></div>
 
 <style>
-.gg-toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0 0 16px}
-.gg-pill{display:inline-flex;align-items:center;gap:6px;border:1px solid #ffffff26;background:linear-gradient(180deg,#ffffff18,#ffffff08);color:inherit;border-radius:999px;padding:9px 15px;font:inherit;font-size:12.5px;font-weight:600;cursor:pointer;transition:transform .15s,border-color .15s,box-shadow .15s;box-shadow:0 4px 14px #0000001f}
-.gg-pill b{font-size:13px;line-height:1}
-.gg-pill:hover{transform:translateY(-1px);border-color:#7fb3ff66;box-shadow:0 8px 20px #00000030}
+/* ═══ مركز المجموعات v8.54 — RTL / mobile-first ═══ */
+.gg-shell{display:grid;gap:15px;padding-bottom:22px}
+.gg-hero{position:relative;overflow:hidden;border:1px solid #ffffff18;border-radius:25px;padding:21px 20px;background:radial-gradient(120% 180% at 100% 0%,#2563eb35,transparent 48%),linear-gradient(135deg,#17243e,#12182a 58%,#211b3d);box-shadow:0 18px 42px #02061766}
+.gg-hero:after{content:"";position:absolute;width:190px;height:190px;left:-75px;bottom:-110px;border-radius:50%;background:#34d39918;filter:blur(4px);pointer-events:none}
+.gg-hero-content{position:relative;z-index:1;display:flex;align-items:flex-start;justify-content:space-between;gap:15px}
+.gg-eyebrow{color:#93c5fd;font-size:11px;font-weight:800;letter-spacing:.35px;margin-bottom:5px}
+.gg-hero h2{font-size:22px;line-height:1.25;letter-spacing:-.5px}
+.gg-hero p{margin-top:7px;color:#b6c4dc;font-size:12.5px;max-width:560px}
+.gg-connection{display:inline-flex;align-items:center;gap:7px;padding:8px 11px;border-radius:999px;background:#02061755;border:1px solid #ffffff1d;color:#dbeafe;font-size:11px;font-weight:800;white-space:nowrap}
+.gg-connection .dot{width:8px;height:8px}
+.gg-stats{position:relative;z-index:1;display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:18px}
+.gg-stat{min-width:0;padding:10px 11px;border:1px solid #ffffff14;border-radius:15px;background:#ffffff0d}
+.gg-stat b{display:block;font-size:18px;line-height:1.1;color:#f8fbff}
+.gg-stat span{display:block;margin-top:4px;color:#9fb0cb;font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gg-toolbar{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.gg-actions-main{display:flex;gap:8px;flex-wrap:wrap;flex:1}
+.gg-pill{display:inline-flex;align-items:center;justify-content:center;gap:7px;border:1px solid #ffffff1b;background:linear-gradient(180deg,#ffffff14,#ffffff08);color:inherit;border-radius:13px;padding:10px 13px;font:inherit;font-size:12px;font-weight:800;cursor:pointer;transition:transform .15s,border-color .15s,box-shadow .15s;box-shadow:0 4px 14px #0000001f}
+.gg-pill b{font-size:15px;line-height:1}
+.gg-pill:hover{transform:translateY(-1px);border-color:#7dd3fc66;box-shadow:0 8px 20px #00000030}
 .gg-pill:active{transform:translateY(0)}
-.gg-count{margin-inline-start:auto;font-size:12px;opacity:.6}
-.gc-list{display:flex;flex-direction:column;gap:10px;align-items:center}
-.gc-card{box-sizing:border-box;width:100%;max-width:540px;border-radius:18px;border:1px solid #ffffff1f;background:linear-gradient(180deg,#ffffff10,#ffffff06);overflow:hidden;transition:max-width .22s ease,border-color .2s,box-shadow .2s}
-.gc-card.open{max-width:100%;border-color:#60a5fa66;box-shadow:0 14px 34px #0000003d}
-.gc-head{display:flex;align-items:center;gap:11px;padding:12px 14px;cursor:pointer;user-select:none}
+.gg-pill.primary{background:linear-gradient(135deg,#34d399,#22c55e);color:#052e22;border-color:#6ee7b7;box-shadow:0 9px 22px #10b9812e}
+.gg-pill:disabled{opacity:.55;pointer-events:none}
+.gg-count{margin-inline-start:auto;color:#a9b8d0;font-size:12px;font-weight:700;white-space:nowrap}
+.gg-filters{display:flex;gap:7px;overflow-x:auto;padding:1px 0 2px;scrollbar-width:none}
+.gg-filters::-webkit-scrollbar{display:none}
+.gg-filter{border:1px solid #ffffff18;background:#ffffff08;color:#9fb0cb;border-radius:999px;padding:8px 12px;font:inherit;font-size:11.5px;font-weight:800;white-space:nowrap;cursor:pointer}
+.gg-filter.active{background:#2563eb2e;border-color:#60a5fa88;color:#dbeafe}
+.gc-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:13px;align-items:start}
+.gc-card{box-sizing:border-box;width:100%;max-width:540px;border-radius:22px;border:1px solid #ffffff18;background:linear-gradient(150deg,#ffffff0e,#ffffff05 60%,#0f172a66);overflow:hidden;transition:transform .2s,border-color .2s,box-shadow .2s;box-shadow:0 9px 25px #02061738}
+.gc-card:hover{transform:translateY(-2px);border-color:#60a5fa55;box-shadow:0 17px 35px #00000042}
+.gc-card.open{max-width:100%;border-color:#60a5faa8;box-shadow:0 17px 40px #00000052}
+.gc-head{display:flex;align-items:center;gap:12px;padding:16px 16px 13px;cursor:pointer;user-select:none}
 .gc-head:hover{background:#ffffff08}
-.gc-pic{width:46px;height:46px;border-radius:14px;overflow:hidden;display:grid;place-items:center;font-size:22px;background:linear-gradient(135deg,#1f2b45,#2b1f45);border:1px solid #ffffff24;flex:0 0 auto}
+.gc-pic{position:relative;width:54px;height:54px;border-radius:17px;overflow:hidden;display:grid;place-items:center;font-size:25px;background:linear-gradient(135deg,#1e3a5f,#31235b);border:1px solid #ffffff25;flex:0 0 auto;box-shadow:inset 0 1px 0 #ffffff22}
 .gc-pic img{width:100%;height:100%;object-fit:cover;display:block}
-.gc-meta{flex:1;min-width:0;display:flex;align-items:center;gap:8px}
-.gc-name{font-size:13.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.gc-count{order:-1;flex:0 0 auto;font-size:10.5px;font-weight:700;padding:2px 7px;border-radius:999px;background:#3b82f633;color:#9dc4ff;border:1px solid #3b82f64d}
-.gc-caret{flex:0 0 auto;font-size:15px;opacity:.55;transition:transform .22s ease}
-.gc-card.open .gc-caret{transform:rotate(180deg);opacity:.9}
-.gc-body{max-height:0;overflow:hidden;transition:max-height .26s ease}
-.gc-card.open .gc-body{max-height:220px;border-top:1px solid #ffffff14}
-.gc-actions{display:flex;gap:8px;flex-wrap:wrap;padding:12px 14px}
-.gc-act{display:inline-flex;align-items:center;gap:6px;border:1px solid #ffffff26;background:linear-gradient(180deg,#ffffff18,#ffffff08);color:inherit;border-radius:999px;padding:8px 13px;font:inherit;font-size:12px;font-weight:600;cursor:pointer;transition:transform .14s,border-color .14s}
-.gc-act:hover{transform:translateY(-1px);border-color:#7fb3ff66}
-@media(max-width:520px){.gc-card{max-width:100%}.gc-pic{width:42px;height:42px;font-size:20px}}
+.gc-meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+.gc-name{font-size:14.5px;font-weight:900;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#f3f7ff}
+.gc-sub{display:flex;align-items:center;gap:6px;min-width:0;color:#91a4c1;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gc-sub .gc-count{font-size:10.5px;font-weight:800;padding:2px 7px;border-radius:999px;background:#3b82f628;color:#bfdbfe;border:1px solid #3b82f64d;flex:0 0 auto}
+.gc-status{display:inline-flex;align-items:center;gap:4px;color:#86efac;font-weight:800}
+.gc-status.off{color:#fca5a5}
+.gc-status i{width:6px;height:6px;border-radius:50%;background:#34d399;display:inline-block}
+.gc-status.off i{background:#f87171}
+.gc-head-actions{display:flex;align-items:center;gap:5px;flex:0 0 auto}
+.gc-pin,.gc-caret{width:31px;height:31px;display:grid;place-items:center;border-radius:10px;border:1px solid #ffffff14;background:#ffffff08;color:#9fb0cb;font-size:15px;cursor:pointer}
+.gc-pin.on{color:#fcd34d;background:#f59e0b1c;border-color:#f59e0b55}
+.gc-caret{border:0;background:transparent;font-size:20px;opacity:.55;transition:transform .22s ease}
+.gc-card.open .gc-caret{transform:rotate(180deg);opacity:.95}
+.gc-body{max-height:0;overflow:hidden;transition:max-height .3s ease;border-top:1px solid transparent}
+.gc-card.open .gc-body{max-height:260px;border-color:#ffffff14}
+.gc-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:13px 15px 15px}
+.gc-act{display:flex;align-items:center;justify-content:center;gap:6px;min-height:39px;border:1px solid #ffffff1c;background:linear-gradient(180deg,#ffffff14,#ffffff07);color:#dbeafe;border-radius:12px;padding:8px 9px;font:inherit;font-size:11.5px;font-weight:800;cursor:pointer;transition:transform .14s,border-color .14s,background .14s}
+.gc-act:hover{transform:translateY(-1px);border-color:#7dd3fc77;background:#1e3a5f66}
+.gc-act.chat{color:#a7f3d0;border-color:#34d39955;background:#064e3b33}
+.gc-act.manage{color:#bfdbfe;border-color:#60a5fa55}
+.gg-error{display:flex;align-items:flex-start;gap:10px;padding:14px 15px;border:1px solid #f8717144;border-radius:17px;background:#7f1d1d22;color:#fecaca;font-size:13px;line-height:1.7}
+.gg-error b{font-size:21px;line-height:1}
+.gg-skeleton{height:112px;border-radius:20px;background:linear-gradient(90deg,#ffffff07 25%,#ffffff14 40%,#ffffff07 65%);background-size:300% 100%;animation:gg-shimmer 1.4s infinite}
+@keyframes gg-shimmer{to{background-position:-300% 0}}
+@media(max-width:560px){.gg-hero{padding:18px 15px;border-radius:21px}.gg-hero h2{font-size:19px}.gg-hero-content{gap:8px}.gg-connection{padding:7px 8px;font-size:10px}.gg-stats{margin-top:14px}.gc-head{padding:14px 13px 12px}.gc-pic{width:48px;height:48px;font-size:22px}.gc-actions{grid-template-columns:1fr 1fr;padding:11px 12px 13px}.gc-act{font-size:10.5px;padding-inline:6px}}
+@media(min-width:900px){.gg-shell{max-width:1060px;margin:0 auto}.gc-list{grid-template-columns:repeat(2,minmax(0,1fr))}}
 </style>
 <script src="/groups-guard-web.js"></script>
 <script src="/ai-card-web.js"></script>
@@ -1359,6 +1461,9 @@ if (qs.get("token")) localStorage.setItem("fw_token", qs.get("token"));
 let ST = { numbers:[], channels:[], groups:[], rules:[], waConnected:false };
 let TAB = ["dashboard","messages","groups","members","replies","channels","ai","mymsgs","status","sessions"].includes(qs.get("section")) ? qs.get("section") : "rules";
 let Q = "";
+let GROUP_FILTER = "all";
+let GROUPS_LOADING = false;
+let GROUPS_ERROR = "";
 const picCache = {};
 
 function api(path, body){
@@ -1397,6 +1502,7 @@ function isChannelJid(id){ return String(id).endsWith("@newsletter"); }
 async function load(){
   try {
     ST = await api("/api/fw/overview");
+    GROUPS_ERROR = "";
     document.getElementById("waDot").className = "dot " + (ST.waConnected ? "on" : "off");
     document.getElementById("subTitle").textContent =
       (ST.waConnected ? "واتساب متصل" : "واتساب غير متصل") +
@@ -1404,7 +1510,8 @@ async function load(){
     if(!((TAB === "messages" && document.getElementById("messagesForm")) || TAB === "members" || TAB === "status"))render();
   } catch(e){
     document.getElementById("subTitle").textContent = "⚠️ " + e.message;
-    if (TAB === "replies" || TAB === "ai" || TAB === "mymsgs" || TAB === "messages" || TAB === "members" || TAB === "status") render();
+    if (TAB === "groups") { GROUPS_ERROR = e.message || "تعذّر تحميل المجموعات"; render(); }
+    else if (TAB === "replies" || TAB === "ai" || TAB === "mymsgs" || TAB === "messages" || TAB === "members" || TAB === "status") render();
     else document.getElementById("view").innerHTML = '<div class="empty"><div class="big">🔒</div>' + esc(e.message) + '<br>افتح الرابط من داخل البوت مجدداً.</div>';
   }
 }
@@ -1579,72 +1686,75 @@ async function delChannel(id){
   catch(e){ toast("❌ "+e.message); }
 }
 
-// ─── المجموعات ──────────────────────────────────────────────────
+// ─── مركز المجموعات: حالة + بحث + إجراءات سريعة ─────────────────────
 function renderGroups(v){
-  const items = filt(ST.groups);
-  let html = '<div class="gg-toolbar">' +
-    '<button class="gg-pill" onclick="refreshGroups(this)"><b>🔄</b> تحديث من واتساب</button>' +
-    '<button class="gg-pill" onclick="window.GroupGuardUI&&window.GroupGuardUI.open()"><b>🛡️</b> الحماية</button>' +
-    '<button class="gg-pill" onclick="window.openCommands?window.openCommands():(window.GroupGuardUI&&window.GroupGuardUI.docs())"><b>📖</b> الأوامر</button>' +
-    '<span class="gg-count">' + ST.groups.length + ' مجموعة</span></div>';
-  if (!items.length) {
-    html += '<div class="empty"><div class="big">👥</div>لا توجد مجموعات' + (Q?' مطابقة للبحث':'') + '<br>اضغط "تحديث من واتساب" لجلب مجموعاتك</div>';
+  const all = Array.isArray(ST.groups) ? ST.groups : [];
+  const pinned = new Set(Array.isArray(ST.groupsPinned) ? ST.groupsPinned : []);
+  const connectedNumbers = (ST.numbers || []).map(n => String(n).replace(/\D/g, ""));
+  const isConnected = g => ST.waConnected && (g.phoneNumber ? connectedNumbers.includes(String(g.phoneNumber).replace(/\D/g, "")) : connectedNumbers.length === 1);
+  let items = filt(all);
+  if (GROUP_FILTER === "connected") items = items.filter(isConnected);
+  if (GROUP_FILTER === "pinned") items = items.filter(g => pinned.has(g.id));
+  if (GROUP_FILTER === "attention") items = items.filter(g => !isConnected(g));
+  items = items.slice().sort((a,b) => Number(pinned.has(b.id)) - Number(pinned.has(a.id)) || String(a.name||a.id).localeCompare(String(b.name||b.id), 'ar'));
+
+  const connectedCount = all.filter(isConnected).length;
+  const attentionCount = all.length - connectedCount;
+  let html = '<div class="gg-shell">' +
+    '<section class="gg-hero"><div class="gg-hero-content"><div><div class="gg-eyebrow">مركز التحكم · واتساب</div><h2>إدارة مجموعاتك بوضوح</h2><p>افتح المحادثة، راقب الاتصال، وأدر الأعضاء والحماية من مكان واحد — مع اختيار الرقم المرتبط بكل مجموعة.</p></div>' +
+    '<span class="gg-connection"><i class="dot '+(ST.waConnected?'on':'off')+'"></i>'+(ST.waConnected?'متصل الآن':'غير متصل')+'</span></div>' +
+    '<div class="gg-stats"><div class="gg-stat"><b>'+all.length+'</b><span>إجمالي المجموعات</span></div><div class="gg-stat"><b>'+connectedCount+'</b><span>اتصال جاهز</span></div><div class="gg-stat"><b>'+attentionCount+'</b><span>تحتاج انتباهاً</span></div></div></section>' +
+    '<div class="gg-toolbar"><div class="gg-actions-main"><button class="gg-pill primary" data-refresh-groups><b>↻</b> تحديث من واتساب</button>' +
+    '<button class="gg-pill" data-open-guard><b>🛡️</b> الحماية</button><button class="gg-pill" data-open-docs><b>📖</b> دليل الأوامر</button></div><span class="gg-count">عرض '+items.length+' من '+all.length+'</span></div>' +
+    '<div class="gg-filters"><button class="gg-filter '+(GROUP_FILTER==='all'?'active':'')+'" data-gfilter="all">الكل · '+all.length+'</button><button class="gg-filter '+(GROUP_FILTER==='connected'?'active':'')+'" data-gfilter="connected">🟢 متصلة · '+connectedCount+'</button><button class="gg-filter '+(GROUP_FILTER==='pinned'?'active':'')+'" data-gfilter="pinned">⭐ المثبتة · '+pinned.size+'</button><button class="gg-filter '+(GROUP_FILTER==='attention'?'active':'')+'" data-gfilter="attention">⚠️ تحتاج انتباهاً · '+attentionCount+'</button></div>';
+  if (GROUPS_LOADING) {
+    html += '<div class="gc-list"><div class="gg-skeleton"></div><div class="gg-skeleton"></div><div class="gg-skeleton"></div></div>';
+  } else if (GROUPS_ERROR) {
+    html += '<div class="gg-error"><b>⚠️</b><div><strong>تعذّر تحميل قائمة المجموعات</strong><br>'+esc(GROUPS_ERROR)+'<br><button class="gg-pill" data-refresh-groups style="margin-top:9px">حاول مرة أخرى</button></div></div>';
+  } else if (!items.length) {
+    html += '<div class="empty"><div class="big">👥</div>'+(all.length?'لا توجد مجموعة مطابقة لهذا البحث أو الفلتر':'لا توجد مجموعات محفوظة بعد')+'<br><small>حدّث القائمة من واتساب، ثم افتح أي بطاقة لإدارة تفاصيلها أو دردشتها.</small></div>';
   } else {
-    html += '<div class="gc-list">' + items.map(g =>
-      '<div class="gc-card" data-card="'+esc(g.id)+'">' +
-        '<div class="gc-head" data-toggle="1" role="button" tabindex="0">' +
-          '<span class="gc-pic avatar" data-jid="'+esc(g.id)+'">👥</span>' +
-          '<span class="gc-meta"><span class="gc-count">'+(g.members?esc(g.members):'—')+'</span><span class="gc-name">'+esc(g.name)+'</span></span>' +
-          '<span class="gc-caret">⌄</span>' +
-        '</div>' +
-        '<div class="gc-body"><div class="gc-actions">' +
-          '<button class="gc-act" data-act="guard"><b>🛡️</b> الحماية والتحذيرات</button>' +
-          '<button class="gc-act" data-act="docs"><b>📖</b> أوامر المجموعات</button>' +
-          '<button class="gc-act" data-act="chat"><b>💬</b> فتح المحادثة</button>' +
-          '<button class="gc-act" data-act="details"><b>⚙️</b> تفاصيل وإدارة</button>' +
-        '</div></div>' +
-      '</div>'
-    ).join('') + '</div>';
+    html += '<div class="gc-list">'+items.map(g=>{
+      const live = isConnected(g);
+      const phone = g.phoneNumber ? '+'+String(g.phoneNumber).replace(/\D/g,'') : 'الرقم يُحدّد عند الاتصال';
+      return '<article class="gc-card" data-card="'+esc(g.id)+'"><div class="gc-head" data-toggle="1" role="button" tabindex="0" aria-expanded="false">' +
+        '<span class="gc-pic avatar" data-jid="'+esc(g.id)+'">👥</span><span class="gc-meta"><span class="gc-name">'+esc(g.name||'مجموعة بلا اسم')+'</span><span class="gc-sub"><span class="gc-count">'+(g.members?esc(g.members)+' عضو':'عدد الأعضاء غير متاح')+'</span><span>·</span><span>'+esc(phone)+'</span></span></span>' +
+        '<span class="gc-head-actions"><button class="gc-pin '+(pinned.has(g.id)?'on':'')+'" data-pin="1" title="'+(pinned.has(g.id)?'إلغاء التثبيت':'تثبيت المجموعة')+'">'+(pinned.has(g.id)?'★':'☆')+'</button><span class="gc-status '+(live?'':'off')+'"><i></i><span>'+(live?'جاهزة':'غير جاهزة')+'</span></span><span class="gc-caret">⌄</span></span></div>' +
+        '<div class="gc-body"><div class="gc-actions"><button class="gc-act chat" data-act="chat"><b>💬</b> فتح الدردشة</button><button class="gc-act manage" data-act="details"><b>⚙️</b> التفاصيل والإدارة</button><button class="gc-act" data-act="guard"><b>🛡️</b> الحماية والتحذيرات</button><button class="gc-act" data-act="docs"><b>📖</b> أوامر المجموعة</button></div></div></article>';
+    }).join('')+'</div>';
   }
+  html += '</div>';
   v.innerHTML = html;
 
-  // أكورديون: بطاقة واحدة مفتوحة في كل مرة
-  v.querySelectorAll(".gc-card").forEach(card=>{
-    const head = card.querySelector("[data-toggle]");
-    const toggle = ()=>{
-      const wasOpen = card.classList.contains("open");
-      v.querySelectorAll(".gc-card.open").forEach(other=>{ if(other!==card) other.classList.remove("open"); });
-      card.classList.toggle("open", !wasOpen);
-    };
-    head.addEventListener("click", toggle);
-    head.addEventListener("keydown", event=>{
-      if (event.key === "Enter" || event.key === " ") { event.preventDefault(); toggle(); }
-    });
-    card.querySelectorAll("[data-act]").forEach(btn=>{
-      btn.addEventListener("click", event=>{
-        event.stopPropagation();
-        const id = card.dataset.card;
-        if (btn.dataset.act === "guard" && window.GroupGuardUI) window.GroupGuardUI.openFor(id);
-        else if (btn.dataset.act === "docs") { if (window.openCommands) window.openCommands(); else if (window.GroupGuardUI) window.GroupGuardUI.docs(); }
-        else if (btn.dataset.act === "chat") openGroupChat(id);
-        else if (btn.dataset.act === "details") openGroupDetails(id);
-      });
-    });
+  const refreshButtons = v.querySelectorAll('[data-refresh-groups]');
+  refreshButtons.forEach(btn => btn.addEventListener('click', ()=>refreshGroups(btn)));
+  v.querySelector('[data-open-guard]')?.addEventListener('click', ()=>window.GroupGuardUI&&window.GroupGuardUI.open());
+  v.querySelector('[data-open-docs]')?.addEventListener('click', ()=>window.openCommands?window.openCommands():(window.GroupGuardUI&&window.GroupGuardUI.docs()));
+  v.querySelectorAll('[data-gfilter]').forEach(btn=>btn.addEventListener('click',()=>{GROUP_FILTER=btn.dataset.gfilter;render();}));
+  v.querySelectorAll('.gc-card').forEach(card=>{
+    const head=card.querySelector('[data-toggle]');
+    const toggle=()=>{const wasOpen=card.classList.contains('open');v.querySelectorAll(".gc-card.open").forEach(x=>{if(x!==card){x.classList.remove('open');x.querySelector('[data-toggle]')?.setAttribute('aria-expanded','false');}});card.classList.toggle("open", !wasOpen);head.setAttribute('aria-expanded',String(!wasOpen));};
+    head.addEventListener('click',e=>{if(e.target.closest('[data-pin]'))return;toggle();});
+    head.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();toggle();}});
+    card.querySelector('[data-pin]')?.addEventListener('click',async e=>{e.stopPropagation();const btn=e.currentTarget;btn.disabled=true;try{const out=await api('/api/fw/groups/pin',{groupId:card.dataset.card});ST.groupsPinned=out.pinned||[];toast('⭐ تم تحديث التثبيت');render();}catch(err){toast('❌ '+err.message);btn.disabled=false;}});
+    card.querySelectorAll('[data-act]').forEach(btn=>btn.addEventListener('click',e=>{e.stopPropagation();const id=card.dataset.card;if(btn.dataset.act==='guard'&&window.GroupGuardUI)window.GroupGuardUI.openFor(id);else if(btn.dataset.act==='docs'){if(window.openCommands)window.openCommands();else if(window.GroupGuardUI)window.GroupGuardUI.docs();}else if(btn.dataset.act==='chat')openGroupChat(id);else if(btn.dataset.act==='details')openGroupDetails(id);}));
   });
   lazyPics();
 }
-
 function openGroupChat(groupId){
   const group = (ST.groups || []).find(item => item.id === groupId);
-  if (window.ChatUI) window.ChatUI.open(groupId, group?.name || "");
+  if (window.ChatUI) window.ChatUI.open(groupId, group?.name || "", group?.phoneNumber || "");
   else toast("❌ واجهة المحادثة لم تُحمَّل — حدّث الصفحة");
 }
 
 async function refreshGroups(btn){
-  btn.disabled = true; btn.innerHTML = '<span class="spin"></span> جارٍ الجلب…';
+  if (GROUPS_LOADING) return;
+  GROUPS_LOADING = true; GROUPS_ERROR = "";
+  if (TAB === "groups") render();
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin"></span> جارٍ جلب المجموعات…'; }
   try { await api("/api/fw/groups/refresh", {}); toast("✅ تم تحديث المجموعات"); await load(); }
-  catch(e){ toast("❌ "+e.message); }
-  btn.disabled = false; btn.innerHTML = "🔄 تحديث من واتساب";
+  catch(e){ GROUPS_ERROR = e.message || "تعذّر التحديث"; toast("❌ "+GROUPS_ERROR); }
+  finally { GROUPS_LOADING = false; if (TAB === "groups") render(); }
 }
 
 let GROUP_DETAIL = null;
@@ -2476,6 +2586,6 @@ async function delRule(){
 load();
 setInterval(()=>{if(!document.hidden)load()}, 30000);
 </script>
-<script defer src="/group-chat-web.js?v=8.51.0"></script>
+<script defer src="/group-chat-web.js?v=8.54.0"></script>
 </body>
 </html>`;

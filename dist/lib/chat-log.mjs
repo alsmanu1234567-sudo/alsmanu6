@@ -29,14 +29,36 @@ const _chats = new Map(); // uid -> Map(jid -> { name, number, sock, msgs: [] })
 // (ownerUid) ⇒ مجلدان مختلفان: رسائلك تظهر (تُكتب من مسار الإرسال) ورسائل
 // الناس لا. الآن كل الكتابة/القراءة تمرّ عبر مُعرّف واحد.
 function canonUid(uid) {
-  const raw = String(uid || "");
+  const raw = String(uid || "").trim();
   try {
     const f = globalThis.__UID_CANON__;
     if (typeof f === "function") {
-      const out = String(f(raw) || raw);
+      const out = String(f(raw) || raw).trim();
       if (out) return out;
     }
   } catch { }
+  return raw;
+}
+
+// WhatsApp قد يعيد نفس المحادثة بصيغة مختلفة بين الأحداث (أو يضيف
+// device suffix للـ JID). نوحّد المفتاح هنا حتى لا يصبح سجل الويب آب
+// محادثتين منفصلتين، مع إبقاء group JID كما هو منطقياً.
+function canonJid(jid) {
+  const raw = String(jid || "").trim();
+  if (!raw) return "";
+  const at = raw.lastIndexOf("@");
+  if (at < 1) return raw;
+  let left = raw.slice(0, at).trim();
+  const domain = raw.slice(at + 1).trim().toLowerCase();
+  if (domain === "g.us") {
+    left = left.replace(/:(?:device|\d+)$/i, "");
+    return `${left}@g.us`;
+  }
+  if (domain === "s.whatsapp.net" || domain === "c.us") {
+    left = left.replace(/:(?:device|\d+)$/i, "");
+    return `${left}@s.whatsapp.net`;
+  }
+  if (domain === "newsletter") return `${left}@newsletter`;
   return raw;
 }
 
@@ -216,6 +238,7 @@ function contextInfoOf(message) {
 
 function entryFor(jid, msg, { sock = null, groupName = null, tsOverride = null } = {}) {
   const id = String(msg?.key?.id || "");
+  const chatJid = canonJid(jid || msg?.key?.remoteJid || "");
   const rawMessage = msg?.message || {};
   const cls = classifyMessage(rawMessage);
   const node = cls.node || {};
@@ -226,7 +249,7 @@ function entryFor(jid, msg, { sock = null, groupName = null, tsOverride = null }
   const isVo = Boolean(cls.viewOnce || viewOnceSignal(msg));
   return {
     id,
-    jid,
+    jid: chatJid,
     rawKeys: Object.keys(rawMessage || {}).slice(0, 6),
     ts,
     fromMe: Boolean(msg?.key?.fromMe),
@@ -240,7 +263,13 @@ function entryFor(jid, msg, { sock = null, groupName = null, tsOverride = null }
     fileLength: node?.fileLength ? Number(node.fileLength) : null,
     seconds: node?.seconds ? Number(node.seconds) : null,
     thumb: cls.type === "image" || cls.type === "video" || cls.type === "sticker" ? thumbBase64(node?.jpegThumbnail) : null,
-    hasMedia: Boolean(node?.mediaKey || node?.url || node?.directPath),
+    // الرسائل الصادرة من الويب آب لا تحمل mediaKey/URL من Baileys بعد
+    // التسجيل؛ mimetype/fileLength دليل كافٍ لعرض البطاقة واستخدام voRam.
+    hasMedia: Boolean(
+      node?.mediaKey || node?.url || node?.directPath ||
+      (["image", "video", "audio", "ptt", "sticker", "document"].includes(cls.type) &&
+        (node?.mimetype || node?.fileLength || node?.fileName))
+    ),
     replyTo: ctx?.quotedMessageId || ctx?.stanzaId || null,
     replyPreview: ctx?.quotedMessage ? (textOf(ctx.quotedMessage) || classifyMessage(ctx.quotedMessage).type) : null,
     // 0 لا شيء · 1 أُرسلت · 2 وصلت · 3 قُرئت · 4 شُغّلت
@@ -256,12 +285,13 @@ function entryFor(jid, msg, { sock = null, groupName = null, tsOverride = null }
  */
 export function recordMessage(uid, jid, msg, { sock = null, groupName = null } = {}) {
   try {
-    if (!uid || !jid || !msg?.key?.id) return false;
+    const chatJid = canonJid(jid || msg?.key?.remoteJid || "");
+    if (!uid || !chatJid || !msg?.key?.id) return false;
     const map = bucket(uid);
-    let chat = map.get(jid);
+    let chat = map.get(chatJid);
     if (!chat) {
       chat = { name: groupName || null, number: null, sock, msgs: [] };
-      map.set(jid, chat);
+      map.set(chatJid, chat);
     }
     if (groupName) chat.name = groupName;
     if (sock) {
@@ -279,23 +309,23 @@ export function recordMessage(uid, jid, msg, { sock = null, groupName = null } =
       const nextScore = messageScore(msg);
       // merge updates/stubs instead of returning early on the first delivery
       if (nextScore > oldScore || (!existing.raw?.message && msg.message)) {
-        const rebuilt = entryFor(jid, msg, { sock: sock || chat.sock, groupName: groupName || chat.name, tsOverride: existing.ts });
+        const rebuilt = entryFor(chatJid, msg, { sock: sock || chat.sock, groupName: groupName || chat.name, tsOverride: existing.ts });
         Object.assign(existing, rebuilt, { ts: existing.ts || rebuilt.ts });
         try {
           const { raw: _r, ...pub } = existing;
-          chatEvents.emit("entry", { uid: canonUid(uid), jid: String(jid), entry: { ...pub, time: fmtTime(pub.ts), updated: true } });
+          chatEvents.emit("entry", { uid: canonUid(uid), jid: chatJid, entry: { ...pub, time: fmtTime(pub.ts), updated: true } });
         } catch { }
       }
       return true;
     }
 
-    const entry = entryFor(jid, msg, { sock, groupName });
+    const entry = entryFor(chatJid, msg, { sock, groupName });
     chat.msgs.push(entry);
     if (chat.msgs.length > CHAT_LOG_LIMITS.perChat) chat.msgs.splice(0, chat.msgs.length - CHAT_LOG_LIMITS.perChat);
     prune(map);
     try {
       const { raw: _r, ...pub } = entry;
-      chatEvents.emit("entry", { uid: canonUid(uid), jid: String(jid), entry: { ...pub, time: fmtTime(pub.ts) } });
+      chatEvents.emit("entry", { uid: canonUid(uid), jid: chatJid, entry: { ...pub, time: fmtTime(pub.ts) } });
     } catch { }
     return true;
   } catch { return false; }
@@ -310,7 +340,7 @@ function fmtTime(ts) {
 /** قائمة رسائل محادثة (بلا `raw` — للعرض في الويب). */
 export function listMessages(uid, jid, limit = 80) {
   try {
-    const chat = bucket(uid).get(String(jid));
+    const chat = bucket(uid).get(canonJid(jid));
     if (!chat) return [];
     return chat.msgs.slice(-Math.max(1, limit)).map(({ raw, ...rest }) => ({ ...rest, time: fmtTime(rest.ts) }));
   } catch { return []; }
@@ -319,14 +349,15 @@ export function listMessages(uid, jid, limit = 80) {
 /** [v8.50.0] تحديث مؤشر القراءة لرسالة (✓ ✓✓ باللون الأزرق). */
 export function setAck(uid, jid, id, ack) {
   try {
-    const chat = bucket(uid).get(String(jid));
+    const chatJid = canonJid(jid);
+    const chat = bucket(uid).get(chatJid);
     if (!chat) return false;
     const e = chat.msgs.find((x) => x.id === String(id));
     if (!e) return false;
     const n = Number(ack) || 0;
     if (n <= (Number(e.ack) || 0)) return false;
     e.ack = n;
-    try { chatEvents.emit("ack", { uid: canonUid(uid), jid: String(jid), id: e.id, ack: n }); } catch {}
+    try { chatEvents.emit("ack", { uid: canonUid(uid), jid: chatJid, id: e.id, ack: n }); } catch {}
     return true;
   } catch { return false; }
 }
@@ -339,7 +370,7 @@ export function chatsOf(uid) {
 /** رسالة كاملة (مع raw) — للاقتباس أو تنزيل الوسائط. */
 export function getMessage(uid, jid, id) {
   try {
-    const chat = bucket(uid).get(String(jid));
+    const chat = bucket(uid).get(canonJid(jid));
     if (!chat) return null;
     return chat.msgs.find((x) => x.id === String(id)) || null;
   } catch { return null; }
@@ -348,15 +379,16 @@ export function getMessage(uid, jid, id) {
 /** معلومات المحادثة: الاسم، الرقم المستقبِل، السوكت. */
 export function groupInfo(uid, jid) {
   try {
-    const chat = bucket(uid).get(String(jid));
-    if (!chat) return { jid: String(jid), name: null, phoneNumber: null, count: 0 };
-    return { jid: String(jid), name: chat.name, phoneNumber: chat.number, count: chat.msgs.length, sock: chat.sock || null };
-  } catch { return { jid: String(jid), name: null, phoneNumber: null, count: 0, sock: null }; }
+    const chatJid = canonJid(jid);
+    const chat = bucket(uid).get(chatJid);
+    if (!chat) return { jid: chatJid, name: null, phoneNumber: null, count: 0 };
+    return { jid: chatJid, name: chat.name, phoneNumber: chat.number, count: chat.msgs.length, sock: chat.sock || null };
+  } catch { return { jid: canonJid(jid), name: null, phoneNumber: null, count: 0, sock: null }; }
 }
 
 /** السوكت الذي استقبل رسائل هذه المجموعة (لتنزيل الوسائط). */
 export function sockFor(uid, jid) {
-  try { return bucket(uid).get(String(jid))?.sock || null; } catch { return null; }
+  try { return bucket(uid).get(canonJid(jid))?.sock || null; } catch { return null; }
 }
 
 /** كل المحادثات المسجّلة (للاختيار السريع). */

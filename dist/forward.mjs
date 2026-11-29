@@ -101,9 +101,38 @@ export function getConnectedForwardNumbers(uid) {
   return out;
 }
 function _sockForNumber(phoneNumber) {
-  // [USER-ISOLATION] لا fallback لسوكت عام — الرقم المطلوب فقط
-  const entry = phoneNumber ? _socksByNumber.get(phoneNumber) : null;
-  return entry?.sock || null;
+  // [USER-ISOLATION] لا fallback لسوكت عام — الرقم المطلوب فقط.
+  // مفاتيح التسجيل قد تحتوي + أو مسافات بينما الويب آب يرسل صيغة أخرى.
+  const wanted = _normalizePhone(phoneNumber);
+  if (!wanted) return null;
+  for (const [key, entry] of _socksByNumber.entries()) {
+    if (_normalizePhone(key) === wanted) return entry?.sock || null;
+  }
+  return null;
+}
+
+function _socketIsUsable(sock) {
+  if (!sock?.sendMessage) return false;
+  const state = sock?.ws?.readyState;
+  return typeof state !== "number" || state === 1;
+}
+
+function _socketPhone(sock) {
+  try {
+    const user = sock?.user || {};
+    const raw = user.pn || user.phoneNumber || user.id || user.jid || "";
+    return _normalizePhone(String(raw).split(":")[0].split("@")[0]);
+  } catch { return ""; }
+}
+
+function _ownedEntryForPhone(uid, phoneNumber) {
+  const wanted = _normalizePhone(phoneNumber);
+  if (!wanted) return null;
+  for (const [key, entry] of _socksByNumber.entries()) {
+    if (String(entry?.ownerUid) !== String(uid)) continue;
+    if (_normalizePhone(key) === wanted) return { key, ...entry };
+  }
+  return null;
 }
 // [SESSION-RESOLVER] مُحلّل احتياطي يُحقن من index.mjs — يبحث في مخزن جلسات
 // البوت الرئيسي (inMemoryDB.sessions) بنفس طريقة بقية أقسام البوت.
@@ -190,7 +219,7 @@ export function userGroups(uid, phoneNumber = null) {
   uid = String(uid);
   return loadChats().groups.filter((g) =>
     String(g.ownerUid) === uid &&
-    (phoneNumber == null || _samePhone(g.phoneNumber, phoneNumber))
+    (phoneNumber == null || _samePhone(g.phoneNumber, phoneNumber) || !g.phoneNumber)
   );
 }
 function addUserChannel(uid, ch) {
@@ -216,7 +245,7 @@ function setUserGroups(uid, groups, phoneNumber) {
   if (!phone) throw new Error("تعذّر تحديد رقم واتساب المرتبط بهذه المجموعات");
   const chats = loadChats();
   chats.groups = chats.groups.filter((g) =>
-    !(String(g.ownerUid) === uid && _samePhone(g.phoneNumber, phone))
+    !(String(g.ownerUid) === uid && (!_normalizePhone(g.phoneNumber) || _samePhone(g.phoneNumber, phone)))
   );
   for (const g of groups) chats.groups.push({
     id: g.id,
@@ -278,23 +307,27 @@ function _mapGroup(g) {
 }
 
 async function fetchGroups(sockOverride, uid, force) {
-  // 1) الطريقة المُثبتة: مزوّد قسم المجموعات (كاش + إعادة محاولات)
+  // عند تمرير سوكت صريح (تحديث رقم محدد) يجب أن يسبق المزوّد العام؛
+  // المزوّد قد يعيد كاش الرقم النشط القديم في بيئة متعددة الأرقام.
+  const direct = async (sock) => {
+    if (!sock?.groupFetchAllParticipating) return [];
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        const groups = await sock.groupFetchAllParticipating();
+        const list = Object.values(groups || {});
+        if (list.length > 0) return list.map(_mapGroup);
+      } catch {}
+      if (attempt < 3) await new Promise((r) => setTimeout(r, attempt * 1500));
+    }
+    return [];
+  };
+  if (sockOverride) return direct(sockOverride);
+  // مزوّد قسم المجموعات (كاش + إعادة محاولات) كاحتياطي.
   if (uid && _groupsProvider) {
     try {
       const raw = await _groupsProvider(String(uid), !!force);
       if (Array.isArray(raw) && raw.length > 0) return raw.map(_mapGroup);
     } catch {}
-  }
-  // 2) احتياطي: جلب مباشر عبر السوكت المُمرَّر (مع إعادة محاولات)
-  const sock = sockOverride;
-  if (!sock) return [];
-  for (let attempt = 1; attempt <= 3; attempt++) {
-    try {
-      const groups = await sock.groupFetchAllParticipating();
-      const list = Object.values(groups || {});
-      if (list.length > 0) return list.map(_mapGroup);
-    } catch {}
-    if (attempt < 3) await new Promise((r) => setTimeout(r, attempt * 1500));
   }
   return [];
 }
@@ -824,7 +857,8 @@ export async function handleForwardCallback(query) {
     }
     ans("🔄 جاري جلب المجموعات...");
     const groups = await fetchGroups(sock, uid, true);
-    setUserGroups(uid, groups);
+    const refreshedPhone = _ownNumberOfSock(sock) || getConnectedForwardNumbers(uid)[0] || "";
+    setUserGroups(uid, groups, refreshedPhone);
     await edit(`✅ *تم تحديث المجموعات*\n\n📊 عدد المجموعات: ${groups.length}`, chMgrKb());
     return true;
   }
@@ -1700,7 +1734,12 @@ export function webGetOverview(uid) {
   // [GROUP-SORT v8.21.0] ترتيب موحّد: المثبَّتة أولاً ثم لاتيني/عربي/رموز آخراً
   const numbers = getConnectedForwardNumbers(uid);
   const owned = new Set(numbers.map(_normalizePhone));
-  const groups = userGroups(uid).filter((g) => owned.has(_normalizePhone(g.phoneNumber)));
+  // بيانات قديمة كانت تُحفظ بلا phoneNumber؛ لا نخفيها من اللوحة.
+  // إذا كان هناك رقم واحد فقط نربط المعاينة به تلقائياً، وإلا نتركه
+  // غير معيّن حتى يختاره resolver بفحص عضوية المجموعة بدلاً من التخمين.
+  const groups = userGroups(uid)
+    .filter((g) => !g.phoneNumber || owned.has(_normalizePhone(g.phoneNumber)))
+    .map((g) => ({ ...g, phoneNumber: g.phoneNumber || (numbers.length === 1 ? numbers[0] : null) }));
   const channels = userChannels(uid).filter((c) => !c.phoneNumber || owned.has(_normalizePhone(c.phoneNumber)));
   const rules = userRules(uid).filter((r) => !r.sourceNumber || owned.has(_normalizePhone(r.sourceNumber)));
   return {
@@ -1793,9 +1832,9 @@ export async function webRefreshGroups(uid, number) {
   if (!selected || !numbers.some((n) => _samePhone(n, selected))) {
     throw new Error("رقم واتساب غير تابع لك أو غير متصل");
   }
-  const entry = [..._socksByNumber.entries()].find(([phone, e]) => _samePhone(phone, selected) && e.ownerUid === uid)?.[1];
+  const entry = _ownedEntryForPhone(uid, selected);
   const sock = entry?.sock;
-  if (!sock) throw new Error("واتساب غير متصل — اربط رقمك أولاً");
+  if (!_socketIsUsable(sock)) throw new Error(`الرقم +${_normalizePhone(selected)} معروف لحسابك لكنه غير متصل حالياً`);
   const groups = await fetchGroups(sock, uid, true);
   setUserGroups(uid, groups, selected);
   return { groups: userGroups(uid, selected) };
@@ -1804,28 +1843,80 @@ export async function webRefreshGroups(uid, number) {
 const WEB_GROUP_SEND_COOLDOWN_MS = 60_000;
 const _webGroupSendAt = new Map();
 
+/**
+ * يختار سوكت المجموعة نفسها، لا «آخر سوكت» للمستخدم.
+ * أولوية الاختيار: سوكت المحادثة الحيّ إن كان يطابق الرقم، ثم الرقم
+ * المحفوظ مع المجموعة، ثم أول سوكت للمستخدم فقط عندما لا توجد معلومة رقم.
+ */
+export async function webResolveGroupSocket(uid, groupId, phoneNumber = null, opts = {}) {
+  uid = String(uid);
+  groupId = String(groupId || "").trim();
+  if (!groupId.endsWith("@g.us")) throw new Error("معرّف المجموعة غير صالح");
+
+  const groups = userGroups(uid);
+  const group = groups.find((item) => String(item.id) === groupId);
+  if (!group) throw new Error("هذه المجموعة غير موجودة ضمن مجموعاتك المحفوظة");
+
+  const requested = _normalizePhone(phoneNumber);
+  const saved = _normalizePhone(group.phoneNumber);
+  const wanted = requested || saved;
+  const preferred = opts.preferredSock;
+  // سجل المحادثة يثبت أن هذا السوكت استقبل المجموعة من هذا المستخدم؛
+  // اسمح به حتى لو تأخر تسجيل الرقم في forward بعد إعادة الاتصال.
+  if (_socketIsUsable(preferred) && (!wanted || _socketPhone(preferred) === wanted)) {
+    return { sock: preferred, group, phoneNumber: _socketPhone(preferred) || wanted || saved || null };
+  }
+
+  const connected = getConnectedForwardNumbers(uid);
+  if (!connected.length) throw new Error("لا يوجد رقم واتساب متصل بحسابك — اربط الرقم أولاً");
+  if (wanted && !connected.some((number) => _normalizePhone(number) === wanted)) {
+    throw new Error(`الرقم +${wanted} غير مرتبط بحسابك أو غير متصل`);
+  }
+
+  if (wanted) {
+    const entry = _ownedEntryForPhone(uid, wanted);
+    if (!_socketIsUsable(entry?.sock)) {
+      throw new Error(`المجموعة مرتبطة بالرقم +${wanted} لكنه غير متصل حالياً`);
+    }
+    return { sock: entry.sock, group, phoneNumber: _normalizePhone(entry.key) };
+  }
+
+  // مجموعة قديمة بلا phoneNumber: نفحص عضوية المجموعة على كل رقم حي بدلاً
+  // من إرسالها من «أول رقم» عشوائياً. preferredSock هو الأسرع عندما جاءت
+  // الرسائل من نفس المجموعة، وإلا نستخدم groupMetadata كاختبار حقيقي.
+  const candidates = [..._socksByNumber.entries()]
+    .filter(([, entry]) => String(entry?.ownerUid) === uid && _socketIsUsable(entry?.sock));
+  for (const [key, entry] of candidates) {
+    const candidate = entry.sock;
+    if (typeof candidate.groupMetadata !== "function") continue;
+    try {
+      const metadata = await candidate.groupMetadata(groupId);
+      if (metadata?.id === groupId || Array.isArray(metadata?.participants)) {
+        return { sock: candidate, group, phoneNumber: _normalizePhone(key) || _socketPhone(candidate) || null };
+      }
+    } catch { }
+  }
+  if (candidates.length === 1) {
+    const [key, entry] = candidates[0];
+    return { sock: entry.sock, group, phoneNumber: _normalizePhone(key) || _socketPhone(entry.sock) || null };
+  }
+  throw new Error("لم نتمكن من تحديد الرقم المرتبط بهذه المجموعة — حدّث قائمة المجموعات من واتساب ثم حاول مجدداً");
+}
+
 // A Web App request can send exactly one user-authored message to one of the
 // user's own cached groups. Repeated/broadcast sends are intentionally absent.
 export async function webSendGroupMessage(uid, groupId, text, phoneNumber, opts = {}) {
-  // [GROUP-CHAT v8.39.0] opts.quoted = رسالة للاقتباس · opts.chat = إرسال من واجهة المحادثة (بلا كولداون الدقيقة)
+  // [GROUP-CHAT v8.54.0] الاختيار صار من اتصال المجموعة المحفوظ، لا من
+  // مقارنة رقم فارغ تعطي رسالة ملكية مضللة.
   uid = String(uid);
   groupId = String(groupId || "").trim();
   text = String(text || "").trim();
-  const selectedPhone = String(phoneNumber || "").trim();
-
   if (!groupId.endsWith("@g.us")) throw new Error("معرّف المجموعة غير صالح");
   if (!text || text.length > 3500) throw new Error("اكتب رسالة من 1 إلى 3500 حرف");
 
-  const ownedNumber = getConnectedForwardNumbers(uid).find((number) => _samePhone(number, selectedPhone));
-  if (!ownedNumber) throw new Error("رقم واتساب غير تابع لك أو غير متصل");
-
-  const group = userGroups(uid, ownedNumber).find((item) => item.id === groupId);
-  if (!group) throw new Error("هذه المجموعة غير موجودة ضمن مجموعاتك المحفوظة");
-
-  const sock = _sockForNumber(ownedNumber);
-  if (!sock?.sendMessage) throw new Error("واتساب غير متصل — اربط رقمك أولاً");
-
-  const key = `${uid}:${_normalizePhone(ownedNumber)}:${groupId}`;
+  const selected = await webResolveGroupSocket(uid, groupId, phoneNumber, opts);
+  const { sock, group, phoneNumber: actualPhone } = selected;
+  const key = `${uid}:${_normalizePhone(actualPhone || "")}:${groupId}`;
   const now = Date.now();
   const lastSent = _webGroupSendAt.get(key) || 0;
   const _cooldown = opts.chat ? 800 : WEB_GROUP_SEND_COOLDOWN_MS;
@@ -1833,8 +1924,6 @@ export async function webSendGroupMessage(uid, groupId, text, phoneNumber, opts 
     throw new Error(opts.chat ? "تمهّل لحظة قبل الرسالة التالية" : "أرسل رسالة واحدة فقط لكل مجموعة كل دقيقة");
   }
 
-  // Reserve before awaiting the network call so concurrent clicks cannot
-  // bypass the per-group cooldown.
   _webGroupSendAt.set(key, now);
   if (_webGroupSendAt.size > 5000) {
     for (const [entryKey, sentAt] of _webGroupSendAt) {
@@ -1842,8 +1931,18 @@ export async function webSendGroupMessage(uid, groupId, text, phoneNumber, opts 
     }
   }
 
-  const _sent = await sock.sendMessage(groupId, { text }, opts.quoted ? { quoted: opts.quoted } : undefined);
-  return { sent: true, groupId, groupName: group.name || groupId, key: _sent?.key || null };
+  try {
+    const sent = await sock.sendMessage(groupId, { text }, opts.quoted ? { quoted: opts.quoted } : undefined);
+    return { sent: true, groupId, groupName: group.name || groupId, phoneNumber: actualPhone, key: sent?.key || null, sock };
+  } catch (error) {
+    // لا نحجز المستخدم خارج الدردشة بعد فشل عابر في الشبكة.
+    if (_webGroupSendAt.get(key) === now) _webGroupSendAt.delete(key);
+    const message = String(error?.message || error || "فشل إرسال الرسالة").slice(0, 220);
+    if (/not connected|closed|logged out|connection|socket/i.test(message)) {
+      throw new Error(`اتصال الرقم +${actualPhone || "المحدد"} انقطع أثناء الإرسال — أعد الاتصال ثم حاول مجدداً`);
+    }
+    throw new Error(`واتساب رفض إرسال الرسالة: ${message}`);
+  }
 }
 
 export function webCreateRule(uid, payload) {
