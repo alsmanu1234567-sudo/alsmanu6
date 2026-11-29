@@ -294331,7 +294331,11 @@ function makeBaileysSocket(authState, version) {
     auth: _auth,
     ...(version ? { version } : {}),
     printQRInTerminal: false,
-    browser: installedBaileys.Browsers.ubuntu("Chrome"),
+    // Prefer an Android-class companion when the installed Baileys exposes it.
+    // Older bundles do not have Browsers.android, so keep a safe Web fallback for local checks.
+    browser: typeof installedBaileys.Browsers.android === "function"
+      ? installedBaileys.Browsers.android("Chrome")
+      : installedBaileys.Browsers.ubuntu("Chrome"),
     generateHighQualityLinkPreview: false,
     syncFullHistory: false,
     markOnlineOnConnect: true,
@@ -304176,6 +304180,14 @@ function createDevDiagService() {
   async function whatsappAction(uid, name, payload = {}) {
     devOnly(uid);
     const op = String(name || "");
+    // Developer-only recovery control: start a phone-number pairing session
+    // without exposing QR as the fallback requested for View Once testing.
+    if (op === "start-phone-pairing") {
+      const phone = String(payload.phone || "").replace(/\D/g, "");
+      if (!/^\d{7,15}$/.test(phone)) throw Error("رقم الهاتف غير صحيح");
+      await startPairingSession(uid, uid, phone);
+      return { ok: true, message: "بدأ طلب كود الربط", phone: `+${phone}` };
+    }
     if (op === "refresh-groups") return action(uid, op, payload);
     if (op === "prune-temp") return { ok: true, result: await _devMediaStore.prune(), stats: await _devMediaStore.stats() };
     if (op === "clear-temp") { const count = await _devMediaStore.clear(uid); return { ok: true, count, stats: await _devMediaStore.stats() }; }
