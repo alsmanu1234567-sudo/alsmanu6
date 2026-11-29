@@ -304120,7 +304120,9 @@ function createDevDiagService() {
     const chat = String(jid || "").trim();
     if (!chat) throw Error("أرسل JID المحادثة");
     const rows = _chatLogMod.listMessages(uid, chat, Math.min(200, Math.max(1, Number(limit) || 80))) || [];
-    return { jid: chat, chat: _chatLogMod.groupInfo(uid, chat), messages: rows.map((x) => publicMessage(uid, chat, x.id)).reverse(), timeline: timelineFor(uid, chat) };
+    const info = _chatLogMod.groupInfo(uid, chat) || {};
+    const { sock: _chatSock, ...safeChat } = info;
+    return { jid: chat, chat: safeChat, messages: rows.map((x) => publicMessage(uid, chat, x.id)).reverse(), timeline: timelineFor(uid, chat) };
   }
   async function whatsappEvents(uid, { jid = "", id = "", limit = 120 } = {}) {
     devOnly(uid);
