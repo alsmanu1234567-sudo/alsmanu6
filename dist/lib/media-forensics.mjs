@@ -78,11 +78,11 @@ const VERDICTS = {
     steps: ["البوت يجدّد الرابط عبر updateMediaMessage", "أعد المحاولة بعد لحظات"],
   },
   "not-seen": {
-    ar: "البوت لم يرَ هذه الرسالة أصلاً: لا أثر لها في سجل المحادثة ولا في كاش الرام. غالباً أُرسلت قبل إعادة تشغيل البوت (والبوت منذ v8.41.0 لا يحفظ شيئاً على القرص) أو أُرسلت والبوت مطفأ — فالنسخة الكاملة ضاعت ولا يمكن استخراجها من الاقتباس.",
+    ar: "بعد فحص الاقتباس، سجل الرسائل، كاش RAM، المخزن، وصنبور الأحداث لم يرَ البوت النسخة الأصلية وفق الأدلة المتاحة. هذا حكم على الأدلة الحالية فقط؛ لا يثبت وحده أنها أُرسلت قبل التشغيل، فقد يكون واتساب أرسل stub أو نسخة stripped.",
     steps: [
-      "أبقِ البوت شغّالاً ثم أرسل «عرض مرة واحدة» جديداً — الالتقاط يحدث لحظة الوصول ويُرسل لتيليجرام فوراً",
-      "لو أعدت التشغيل، أي رسالة سابقة تضيع (بلا حفظ على القرص بقرارك)",
-      "الأمر /copy_g يخدم التشخيص فقط؛ الاستخراج يعتمد على الالتقاط اللحظي",
+      "أرسل عرض-مرة جديداً مع إبقاء الاتصال قائماً ثم أعد /copy — الالتقاط يسجّل حتى stub ويطلب النسخة الأغنى",
+      "إذا ظهر stub في التقرير فسيكون الحكم quoted-stub، لا not-seen؛ أرسل الرد من الهاتف حتى يرفق نسخة sender-copy كاملة",
+      "الأمر /copy_g يفحص كل المصادر ويعرض timeline ونتائج إعادة الطلب بدلاً من افتراض زمن الإرسال",
     ],
   },
   "found-elsewhere": {
@@ -195,7 +195,12 @@ export function diagnose({ quoted = null, chosen = null, chosenSource = "none", 
   const richSomewhere = Object.entries(sources).some(([name, s]) => name !== "quoted" && s?.found && s?.hasMediaKey);
   const rich = nodeInfo.hasMediaKey && nodeInfo.hasUrl;
 
-  const neverSeen = !sources?.chatLog?.found && !sources?.ramMessage?.found && !sources?.ramMedia?.found && !sources?.legacyStore?.found;
+  // `quotedMessage` موجودة داخل أمر /copy حتى لو لم تصل الرسالة الأصلية إلى
+  // جهاز مرتبط. لا نسمّي ذلك not-seen إلا إذا لم يظهر أي دليل ingress مستقل
+  // (ومن ذلك stub بلا message الذي يسجّله raw tap الآن).
+  const observedSource = Object.entries(sources || {}).some(([name, source]) =>
+    name !== "quoted" && (source?.observed || source?.ingress || source?.stub || source?.found));
+  const neverSeen = !observedSource;
   if (!nodeInfo.hasMediaKey && !nodeInfo.hasUrl) {
     if (chosenSource === "quoted") {
       // [v8.45.0] نسخة مصغّرة + لم يرها البوت ⇒ السبب الحقيقي: لم تُلتقط أصلاً

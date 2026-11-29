@@ -56,8 +56,9 @@ async function launch(settings){if(started)throw Error('already started');starte
  await new Promise((ok,fail)=>{server.once('error',fail);server.listen(0,'127.0.0.1',ok)});
  const port=server.address().port;
  const timer=()=>{let ms=expiry-Date.now();if(ms<=0)return stop();setTimeout(timer,Math.min(ms,2147483647)).unref()};timer();
- const url=settings.localOnly===true ? `http://127.0.0.1:${port}` : await startTunnel(port,{info(){}},url=>{try{process.send?.({type:'url',url})}catch{}},url=>waitForReachable(url,probePath));
- if(!url||(!settings.localOnly&&!/^https:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(url))){try{process.send?.({type:'error',message:'تعذر إنشاء رابط HTTPS تم التحقق منه. تحقق من اتصال الاستضافة بالنفق ثم أعد المحاولة'})}catch{}return stop()}
+ const useLocalOnly=settings.localOnly===true || !(process.env.ENABLE_TUNNEL === '1' && process.env.DISABLE_TUNNEL !== '1');
+ const url=useLocalOnly ? `http://127.0.0.1:${port}` : await startTunnel(port,{info(){}},url=>{try{process.send?.({type:'url',url})}catch{}},url=>waitForReachable(url,probePath));
+ if(!url||(!useLocalOnly&&!/^https:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(url))){try{process.send?.({type:'error',message:'تعذر إنشاء رابط HTTPS تم التحقق منه. فعّل ENABLE_TUNNEL=1 أو استخدم /srv على الرابط العام للبوت'})}catch{}return stop()}
  try{process.send?.({type:'ready',url,port,provider:tunnelProvider(),password:tunnelPassword(),...(settings.localOnly===true?{probePath}:{})})}catch{};
 }
 

@@ -27,9 +27,12 @@ export const MEDIA_KEYS = [
   ["audioMessage", "audio"],
   ["documentMessage", "document"],
   ["stickerMessage", "sticker"],
-  ["documentWithCaptionMessage", "document"],
 ];
 
+// WhatsApp has used all of these envelopes for normal, disappearing, edited,
+// linked-device and view-once deliveries. Keep this list deliberately boring:
+// the recovery path must not depend on the order in which a particular client
+// happened to wrap the message.
 const WRAPPER_KEYS = [
   "viewOnceMessageV2",
   "viewOnceMessageV2Extension",
@@ -38,6 +41,9 @@ const WRAPPER_KEYS = [
   "documentWithCaptionMessage",
   "editedMessage",
   "deviceSentMessage",
+  "statusMentionMessage",
+  "groupMentionedMessage",
+  "associatedChildMessage",
 ];
 
 /** نوع الوسيط من مفتاح المحتوى أو من mimetype. */
@@ -45,6 +51,7 @@ export function mediaKindOf(node, contentKey) {
   if (contentKey) {
     const hit = MEDIA_KEYS.find(([k]) => k === contentKey);
     if (hit) return hit[1];
+    if (contentKey === "documentWithCaptionMessage") return "document";
   }
   const mime = String(node?.mimetype || "").toLowerCase();
   if (!mime) return node ? "document" : null;
@@ -55,44 +62,74 @@ export function mediaKindOf(node, contentKey) {
 }
 
 /**
- * يفكّ أغلفة الرسالة حتى يصل إلى عقدة وسائط.
+ * يفكّ أغلفة الرسالة حتى يصل إلى عقدة الوسائط.
+ *
+ * مهم: `documentWithCaptionMessage` هو غلاف لمستند، وليس عقدة وسائط ثانية.
+ * كذلك قد تكون علامة viewOnce على العقدة نفسها بدلاً من الغلاف، لذلك لا نعتمد
+ * على اسم الغلاف وحده.
+ *
  * @returns {null | {node:object, contentKey:string, kind:string, viewOnce:boolean, wrapper:string|null, hasMediaKey:boolean, hasUrl:boolean}}
  */
 export function unwrapViewOnce(message) {
   if (!message) return null;
   let m = message.message || message;
-  let viewOnce = false;
+  let viewOnce = Boolean(message?.key?.isViewOnce || message?.isViewOnce);
   let wrapper = null;
-  for (let depth = 0; depth < 8 && m; depth++) {
-    const voKey = ["viewOnceMessage", "viewOnceMessageV2", "viewOnceMessageV2Extension"].find((k) => m[k]);
-    if (voKey) { viewOnce = true; wrapper = voKey; }
+
+  for (let depth = 0; depth < 10 && m && typeof m === "object"; depth++) {
+    const voKey = ["viewOnceMessage", "viewOnceMessageV2", "viewOnceMessageV2Extension"].find((k) => m[k]?.message);
+    if (voKey) {
+      viewOnce = true;
+      wrapper = voKey;
+      m = m[voKey].message;
+      continue;
+    }
+
+    const docWrap = m.documentWithCaptionMessage;
+    if (docWrap?.message) {
+      wrapper ||= "documentWithCaptionMessage";
+      m = docWrap.message;
+      continue;
+    }
+
     for (const [contentKey, kind] of MEDIA_KEYS) {
       const node = m[contentKey];
-      if (!node) continue;
-      // documentWithCaptionMessage يُغلّف مستنداً وليس وسيطاً مستقلاً
-      if (contentKey === "documentWithCaptionMessage" && node.message) {
-        m = node.message;
-        break;
-      }
+      if (!node || typeof node !== "object") continue;
       const isVo = viewOnce || node.viewOnce === true;
       return {
         node,
         contentKey,
-        kind: mediaKindOf(node, contentKey),
+        kind: mediaKindOf(node, contentKey) || kind,
         viewOnce: isVo,
         wrapper: isVo ? wrapper || "node.viewOnce" : wrapper,
         hasMediaKey: Boolean(node.mediaKey),
         hasUrl: Boolean(node.url || node.directPath),
       };
     }
-    let wrapped = null;
-    for (const k of WRAPPER_KEYS) {
-      if (m[k]?.message) { wrapped = m[k].message; break; }
-    }
-    if (!wrapped) return null;
-    m = wrapped;
+
+    const next = WRAPPER_KEYS.find((k) => m[k]?.message);
+    if (!next) return null;
+    if (next.startsWith("viewOnce")) viewOnce = true;
+    wrapper ||= next;
+    m = m[next].message;
   }
   return null;
+}
+
+/**
+ * يميّز إشارة view-once حتى عندما لا يسلّم الجهاز المرتبط محتوى الرسالة.
+ * لا يدّعي وجود وسائط؛ الغرض منه حفظ دليل الاستلام وطلب النسخة الصحيحة لاحقاً.
+ */
+export function isViewOnceSignal(message) {
+  try {
+    const m = message || {};
+    if (m?.key?.isViewOnce || m?.isViewOnce) return true;
+    const raw = m?.message || m;
+    const info = unwrapViewOnce(raw);
+    if (info?.viewOnce) return true;
+    const stub = `${m?.messageStubType || ""} ${(m?.messageStubParameters || []).join(" ")}`;
+    return /view.?once|view_once|unavailable/i.test(stub);
+  } catch { return false; }
 }
 
 /** تعليق الوسيط (يُقصّ لحدّ تيليجرام). */

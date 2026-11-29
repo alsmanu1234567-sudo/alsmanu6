@@ -74,16 +74,27 @@ function thumbBase64(buf) {
 }
 
 function textOf(m) {
-  return String(
-    m?.conversation
-    || m?.extendedTextMessage?.text
-    || m?.imageMessage?.caption
-    || m?.videoMessage?.caption
-    || m?.documentMessage?.caption
-    || m?.ptvMessage?.caption
-    || (m?.viewOnceMessageV2?.message?.imageMessage?.caption)
-    || ""
-  );
+  try {
+    let cur = m?.message || m || {};
+    for (let i = 0; i < 10 && cur; i++) {
+      const text = cur?.conversation
+        || cur?.extendedTextMessage?.text
+        || cur?.imageMessage?.caption
+        || cur?.videoMessage?.caption
+        || cur?.documentMessage?.caption
+        || cur?.ptvMessage?.caption
+        || cur?.audioMessage?.caption;
+      if (text) return String(text);
+      const next = [
+        "viewOnceMessage", "viewOnceMessageV2", "viewOnceMessageV2Extension",
+        "ephemeralMessage", "documentWithCaptionMessage", "editedMessage",
+        "deviceSentMessage", "statusMentionMessage", "groupMentionedMessage",
+      ].find((k) => cur?.[k]?.message);
+      if (!next) break;
+      cur = cur[next].message;
+    }
+  } catch { }
+  return "";
 }
 
 const KIND_BY_KEY = {
@@ -148,10 +159,104 @@ export function classifyMessage(message) {
   };
 }
 
-/** يسجّل رسالة واردة/صادرة في سجل المحادثة. */
+/**
+ * درجة غنى الرسالة. لا نستخدم Boolean(message) هنا: linked devices قد ترسل
+ * أولاً stub ثم نسخة كاملة للمعرّف نفسه، ويجب ألا يحجب الـstub النسخة الأغنى.
+ */
+function messageScore(message) {
+  try {
+    if (!message || typeof message !== "object") return 0;
+    const info = unwrapViewOnce(message);
+    const node = info?.node || null;
+    if (!node) {
+      const m = message?.message || message;
+      return Object.keys(m || {}).length ? 1 : 0;
+    }
+    let score = info.viewOnce ? 1 : 2;
+    if (node.mediaKey) score += 8;
+    if (node.url || node.directPath) score += 4;
+    if (node.fileEncSha256 || node.fileSha256) score += 2;
+    if (node.mimetype) score += 1;
+    if (node.fileLength) score += 1;
+    return score;
+  } catch { return 0; }
+}
+
+function viewOnceSignal(msg) {
+  try {
+    const raw = msg?.message || {};
+    if (msg?.key?.isViewOnce || msg?.isViewOnce) return true;
+    const text = `${msg?.messageStubType || ""} ${(msg?.messageStubParameters || []).join(" ")}`;
+    if (/view.?once|view_once|unavailable/i.test(text)) return true;
+    const info = unwrapViewOnce(raw);
+    return Boolean(info?.viewOnce);
+  } catch { return false; }
+}
+
+/** ابحث عن contextInfo في أي غلاف، دون النزول إلى quotedMessage نفسه. */
+function contextInfoOf(message) {
+  const seen = new Set();
+  const visit = (node, depth = 0) => {
+    if (!node || typeof node !== "object" || depth > 10 || seen.has(node)) return null;
+    seen.add(node);
+    for (const value of [node.contextInfo, node.messageContextInfo]) {
+      if (value && typeof value === "object" && (value.quotedMessage || value.quotedMessageId || value.stanzaId)) return value;
+    }
+    for (const [key, value] of Object.entries(node)) {
+      if (key === "contextInfo" || key === "messageContextInfo" || key === "quotedMessage") continue;
+      if (value && typeof value === "object") {
+        const hit = visit(value, depth + 1);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  };
+  return visit(message?.message || message);
+}
+
+function entryFor(jid, msg, { sock = null, groupName = null, tsOverride = null } = {}) {
+  const id = String(msg?.key?.id || "");
+  const rawMessage = msg?.message || {};
+  const cls = classifyMessage(rawMessage);
+  const node = cls.node || {};
+  const ctx = contextInfoOf(rawMessage);
+  const ts = Number.isFinite(Number(tsOverride)) && Number(tsOverride) > 0
+    ? Number(tsOverride)
+    : Number(msg?.messageTimestamp) > 0 ? Number(msg.messageTimestamp) * 1000 : Date.now();
+  const isVo = Boolean(cls.viewOnce || viewOnceSignal(msg));
+  return {
+    id,
+    jid,
+    rawKeys: Object.keys(rawMessage || {}).slice(0, 6),
+    ts,
+    fromMe: Boolean(msg?.key?.fromMe),
+    name: msg?.pushName || String(msg?.key?.participant || jid).split("@")[0],
+    participant: msg?.key?.participant || null,
+    type: cls.type === "empty" && isVo ? "view-once" : (cls.type || (isVo ? "view-once" : "unknown")),
+    viewOnce: isVo,
+    text: textOf(rawMessage) || "",
+    fileName: node?.fileName || null,
+    mimetype: node?.mimetype || null,
+    fileLength: node?.fileLength ? Number(node.fileLength) : null,
+    seconds: node?.seconds ? Number(node.seconds) : null,
+    thumb: cls.type === "image" || cls.type === "video" || cls.type === "sticker" ? thumbBase64(node?.jpegThumbnail) : null,
+    hasMedia: Boolean(node?.mediaKey || node?.url || node?.directPath),
+    replyTo: ctx?.quotedMessageId || ctx?.stanzaId || null,
+    replyPreview: ctx?.quotedMessage ? (textOf(ctx.quotedMessage) || classifyMessage(ctx.quotedMessage).type) : null,
+    // 0 لا شيء · 1 أُرسلت · 2 وصلت · 3 قُرئت · 4 شُغّلت
+    ack: typeof msg?.status === "number" ? msg.status : msg?.key?.fromMe ? 1 : 0,
+    raw: msg,
+  };
+}
+
+/**
+ * يسجّل رسالة واردة/صادرة في سجل المحادثة.
+ * يقبل أيضاً event stub بلا `message` إذا كان لديه key.id؛ فهذا دليل أن البوت
+ * رأى الرسالة، ويمنع /copy_g من تحويل «stub مُستلم» إلى «not-seen» كاذب.
+ */
 export function recordMessage(uid, jid, msg, { sock = null, groupName = null } = {}) {
   try {
-    if (!uid || !jid || !msg?.message) return false;
+    if (!uid || !jid || !msg?.key?.id) return false;
     const map = bucket(uid);
     let chat = map.get(jid);
     if (!chat) {
@@ -162,55 +267,36 @@ export function recordMessage(uid, jid, msg, { sock = null, groupName = null } =
     if (sock) {
       chat.sock = sock;
       try {
-        const id = sock?.user?.id || "";
-        const num = String(id).split(":")[0].split("@")[0];
+        const sid = sock?.user?.id || "";
+        const num = String(sid).split(":")[0].split("@")[0];
         if (num) chat.number = num;
       } catch { }
     }
-    const id = msg.key?.id || null;
-    if (!id) return false;
-    if (chat.msgs.some((x) => x.id === id)) return true;
+    const id = String(msg.key.id);
+    const existing = chat.msgs.find((x) => x.id === id);
+    if (existing) {
+      const oldScore = messageScore(existing.raw);
+      const nextScore = messageScore(msg);
+      // merge updates/stubs instead of returning early on the first delivery
+      if (nextScore > oldScore || (!existing.raw?.message && msg.message)) {
+        const rebuilt = entryFor(jid, msg, { sock: sock || chat.sock, groupName: groupName || chat.name, tsOverride: existing.ts });
+        Object.assign(existing, rebuilt, { ts: existing.ts || rebuilt.ts });
+        try {
+          const { raw: _r, ...pub } = existing;
+          chatEvents.emit("entry", { uid: canonUid(uid), jid: String(jid), entry: { ...pub, time: fmtTime(pub.ts), updated: true } });
+        } catch { }
+      }
+      return true;
+    }
 
-    const cls = classifyMessage(msg.message);
-    const node = cls.node || {};
-    const ctx = (msg.message?.extendedTextMessage?.contextInfo)
-      || node?.contextInfo
-      || msg.message?.imageMessage?.contextInfo
-      || msg.message?.videoMessage?.contextInfo
-      || msg.message?.documentMessage?.contextInfo
-      || null;
-    const ts = Number(msg.messageTimestamp) > 0 ? Number(msg.messageTimestamp) * 1000 : Date.now();
-
-    const entry = {
-      id,
-      jid,
-      rawKeys: Object.keys(msg.message || {}).slice(0, 4),
-      ts,
-      fromMe: Boolean(msg.key?.fromMe),
-      name: msg.pushName || String(msg.key?.participant || jid).split("@")[0],
-      participant: msg.key?.participant || null,
-      type: cls.type,
-      viewOnce: cls.viewOnce,
-      text: textOf(msg.message) || "",
-      fileName: node?.fileName || null,
-      mimetype: node?.mimetype || null,
-      fileLength: node?.fileLength ? Number(node.fileLength) : null,
-      seconds: node?.seconds ? Number(node.seconds) : null,
-      thumb: cls.type === "image" || cls.type === "video" || cls.type === "sticker" ? thumbBase64(node?.jpegThumbnail) : null,
-      hasMedia: Boolean(node?.mediaKey || node?.url || node?.directPath),
-      replyTo: ctx?.quotedMessageId || ctx?.stanzaId || null,
-      replyPreview: ctx?.quotedMessage ? (textOf(ctx.quotedMessage) || classifyMessage(ctx.quotedMessage).type) : null,
-      // [v8.50.0] مؤشرات القراءة: 0 لا شيء · 1 أُرسلت · 2 وصلت · 3 قُرئت · 4 شُغّلت
-      ack: typeof msg.status === "number" ? msg.status : msg.key?.fromMe ? 1 : 0,
-      raw: msg,
-    };
+    const entry = entryFor(jid, msg, { sock, groupName });
     chat.msgs.push(entry);
     if (chat.msgs.length > CHAT_LOG_LIMITS.perChat) chat.msgs.splice(0, chat.msgs.length - CHAT_LOG_LIMITS.perChat);
     prune(map);
     try {
       const { raw: _r, ...pub } = entry;
       chatEvents.emit("entry", { uid: canonUid(uid), jid: String(jid), entry: { ...pub, time: fmtTime(pub.ts) } });
-    } catch {}
+    } catch { }
     return true;
   } catch { return false; }
 }
@@ -255,7 +341,7 @@ export function getMessage(uid, jid, id) {
   try {
     const chat = bucket(uid).get(String(jid));
     if (!chat) return null;
-    return chat.msgs.find((x) => x.id === id) || null;
+    return chat.msgs.find((x) => x.id === String(id)) || null;
   } catch { return null; }
 }
 

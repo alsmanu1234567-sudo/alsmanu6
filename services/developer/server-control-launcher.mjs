@@ -152,7 +152,7 @@ async function launchInner({ directory, base, minutes, idleMinutes }) {
     stdio: ["ignore", "ignore", "ignore", "ipc"],
     // [PANEL-RAM-GUARD] سقف ذاكرة للوحة نفسها بدل أن تنمو بلا حد
     execArgv: [`--max-old-space-size=${PANEL_HEAP_MB}`, "--max-semi-space-size=2"],
-    env: { PATH: process.env.PATH, HOME: process.env.HOME, LANG: process.env.LANG || "C.UTF-8", BOT_BASE_DIR: process.env.BOT_BASE_DIR || "" },
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, LANG: process.env.LANG || "C.UTF-8", BOT_BASE_DIR: process.env.BOT_BASE_DIR || "", ENABLE_TUNNEL: process.env.ENABLE_TUNNEL || "", DISABLE_TUNNEL: process.env.DISABLE_TUNNEL || "" },
   });
   child.unref();
 
@@ -171,6 +171,9 @@ async function launchInner({ directory, base, minutes, idleMinutes }) {
         base: resolve(process.env.BOT_BASE_DIR || base || process.cwd()),
         logPath: process.env.BOT_SERVER_CONTROL_LOG || join(dir, "bot.log"),
         idleMinutes: Number(idleMinutes) || DEFAULT_IDLE_MINUTES,
+        // [LIGHT-PUBLIC-LINK] لوحة السيرفر نفسها تُخدم عبر /srv على الرابط
+        // الثابت للبوت؛ لا نشغّل نفقاً منفصلاً إلا بطلب صريح.
+        localOnly: !(process.env.ENABLE_TUNNEL === "1" && process.env.DISABLE_TUNNEL !== "1"),
       });
     });
     await writeFile(statePath(dir), JSON.stringify({

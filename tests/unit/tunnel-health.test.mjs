@@ -13,7 +13,15 @@ test('النفق يُفحص دورياً ويُعاد إنشاؤه عند الم
   assert.match(__tunnel, /_probeTunnel\(url\)/);
   assert.match(__tunnel, /_healthFails < 2/);
   assert.match(__tunnel, /3 \* 60 \* 1000/);
-  assert.match(__tunnel, /_url = null; _lastProvider = null; globalThis\.__FW_PUBLIC_URL = null; _starting = false;/);
+  assert.match(__tunnel, /_url = null; _lastProvider = null; _starting = false;[\s\S]*globalThis\.__FW_PUBLIC_URL = null;/);
+});
+
+test('الوضع الافتراضي للرابط العام خفيف: النفق ولوحة keepalive opt-in فقط', () => {
+  assert.match(__index, /const _tunnelEnabled = process\.env\.ENABLE_TUNNEL === "1"/);
+  assert.match(__index, /if \(!_tunnelEnabled\)/);
+  assert.match(__index, /PUBLIC-LINK.*لا نفق/);
+  assert.match(__index, /process\.env\.PANEL_KEEPALIVE === "1"/);
+  assert.match(__tunnel, /process\.env\.ENABLE_TUNNEL !== "1"/);
 });
 
 test('الرابط الجديد يُبلَّغ لصاحب البوت في تيليجرام', () => {

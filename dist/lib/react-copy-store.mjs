@@ -11,6 +11,7 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync, unlinkSync, statSyn
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
+import { unwrapViewOnce } from "./view-once.mjs";
 
 const _here = dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = (() => {
@@ -57,7 +58,12 @@ function loadIndex(userId) {
   if (_index.has(key)) return _index.get(key);
   let data = { groups: {}, media: {} };
   try {
-    const raw = JSON.parse(readFileSync(indexPath(key), "utf8"));
+    const raw = JSON.parse(readFileSync(indexPath(key), "utf8"), (_field, value) => {
+      // Buffer.toJSON() becomes {type:"Buffer",data:[...]}; restore it so a
+      // persisted mediaKey remains usable after a restart, not just inspectable.
+      if (value?.type === "Buffer" && Array.isArray(value.data)) return Buffer.from(value.data);
+      return value;
+    });
     if (raw && typeof raw === "object") {
       data = { groups: raw.groups || {}, media: raw.media || {} };
     }
@@ -114,20 +120,22 @@ function pruneMessages(entry) {
   }
 }
 
-/** [VO-MERGE v8.40.0] هل الرسالة الجديدة أغنى من المخزَّنة (فيها مفتاح/رابط وسائط)؟ */
+/** [VO-MERGE v8.55.0] يدمج كل أغلفة view-once لا V2 فقط. */
 function _richerMessage(oldMsg, newMsg) {
-  const keys = (m) => Boolean(m?.imageMessage?.mediaKey || m?.videoMessage?.mediaKey || m?.audioMessage?.mediaKey
-    || m?.documentMessage?.mediaKey || m?.stickerMessage?.mediaKey
-    || m?.viewOnceMessageV2?.message?.imageMessage?.mediaKey
-    || m?.viewOnceMessageV2?.message?.videoMessage?.mediaKey
-    || m?.viewOnceMessageV2Extension?.message?.imageMessage?.mediaKey
-    || m?.viewOnceMessage?.message?.imageMessage?.mediaKey);
-  const urls = (m) => Boolean(m?.imageMessage?.url || m?.videoMessage?.url
-    || m?.viewOnceMessageV2?.message?.imageMessage?.url
-    || m?.viewOnceMessageV2?.message?.videoMessage?.url);
-  if (keys(newMsg) && !keys(oldMsg)) return true;
-  if (urls(newMsg) && !urls(oldMsg)) return true;
-  return false;
+  const score = (m) => {
+    try {
+      const info = unwrapViewOnce(m);
+      const node = info?.node;
+      if (!node) return Object.keys(m || {}).length ? 1 : 0;
+      return (info.viewOnce ? 1 : 2)
+        + (node.mediaKey ? 8 : 0)
+        + (node.url || node.directPath ? 4 : 0)
+        + (node.fileEncSha256 || node.fileSha256 ? 2 : 0)
+        + (node.mimetype ? 1 : 0)
+        + (node.fileLength ? 1 : 0);
+    } catch { return 0; }
+  };
+  return score(newMsg) > score(oldMsg);
 }
 
 /**

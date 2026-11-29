@@ -368,6 +368,7 @@ const WRAPPERS = [
   "deviceSentMessage",
   "statusMentionMessage",
   "groupMentionedMessage",
+  "associatedChildMessage",
 ];
 
 /**
@@ -479,7 +480,10 @@ export function extractAnyMedia(message) {
       || m.ephemeralMessage?.message
       || m.documentWithCaptionMessage?.message
       || m.editedMessage?.message
-      || m.deviceSentMessage?.message;
+      || m.deviceSentMessage?.message
+      || m.statusMentionMessage?.message
+      || m.groupMentionedMessage?.message
+      || m.associatedChildMessage?.message;
     if (!wrapped) return null;
     if (isVO) wasVO = true;
     m = wrapped;
@@ -536,7 +540,9 @@ function cacheKey(userId, jid) {
 
 function cachePut(userId, jid, key, message, pushName) {
   if (!jid || !key?.id || !message) return;
-  // [RC-PERSIST v8.23.0] نسخة دائمة على القرص ⇒ إعادة التشغيل لا تُفقد الرسائل
+  // [RC-OBSERVE v8.55.0] احتفظ بالنسخة الخام في RAM فقط. كان مسار
+  // messages.upsert يضع stub ثم يمنع النسخة الأغنى من الوصول إلى resolver؛
+  // vo-ram يستبدلها لحظياً، ولا تُكتب وسائط أو رسائل على القرص.
   try { ramSetMessage(jid, key?.id, message, key); } catch { }
   const k = cacheKey(userId, jid);
   let list = _cache.get(k);
@@ -600,9 +606,79 @@ export async function resolveDownloader(baileys) {
   return typeof downloadMediaMessage === "function" ? downloadMediaMessage : null;
 }
 
+/**
+ * مسار اختياري لاسترجاع sender-copy. بعض إصدارات/فروع Baileys الحديثة تضيف
+ * downloadViewOnceMessage الذي يطلب نسخة الوسيط من جهاز المُرسل قبل محاولة
+ * الرابط؛ لا نبدّل مكتبة الاتصال ولا نجعل هذا الاعتماد إلزامياً.
+ */
+async function resolveViewOnceDownloader(baileys) {
+  const candidates = [
+    _deps.downloadViewOnceMessage,
+    baileys?.downloadViewOnceMessage,
+    baileys?.default?.downloadViewOnceMessage,
+    baileys?.Utils?.downloadViewOnceMessage,
+  ];
+  for (const fn of candidates) if (typeof fn === "function") return fn;
+  try {
+    const mod = await import("baileys");
+    if (typeof mod?.downloadViewOnceMessage === "function") return mod.downloadViewOnceMessage;
+    if (typeof mod?.default?.downloadViewOnceMessage === "function") return mod.default.downloadViewOnceMessage;
+  } catch { }
+  return null;
+}
+
+function asMediaBuffer(value) {
+  try {
+    if (!value) return null;
+    if (Buffer.isBuffer(value)) return value;
+    if (value?.buffer && Buffer.isBuffer(value.buffer)) return value.buffer;
+    if (value instanceof Uint8Array) return Buffer.from(value);
+    if (value?.type === "Buffer" && Array.isArray(value.data)) return Buffer.from(value.data);
+    return null;
+  } catch { return null; }
+}
+
+async function trySenderCopyDownload(baileys, original, mediaObj, logger) {
+  const fn = await resolveViewOnceDownloader(baileys);
+  if (typeof fn !== "function") return null;
+  const msgLike = { key: original?.key || {}, message: original?.message || {}, msg: mediaObj };
+  const opts = {
+    logger: logger || _deps.logger,
+    reuploadRequest: (m) => original?.sock?.updateMediaMessage?.(m),
+    sock: original?.sock || null,
+    messageKey: original?.key || {},
+  };
+  // Forks in the wild use one of these compatible call shapes. A missing
+  // optional helper is harmless; each thrown shape simply falls through.
+  const calls = [
+    () => fn(msgLike, opts),
+    () => fn(original?.message || msgLike, opts),
+    () => fn(mediaObj, { ...opts, key: original?.key || {} }),
+  ];
+  for (const call of calls) {
+    try {
+      const out = asMediaBuffer(await call());
+      if (out?.length > 200) {
+        try { logger?.info?.({ bytes: out.length }, "[VIEW-ONCE] نجح sender-copy downloader الاختياري"); } catch { }
+        return out;
+      }
+    } catch (error) {
+      try { logger?.debug?.({ error: String(error?.message || error).slice(0, 120) }, "[VIEW-ONCE] sender-copy shape لم ينجح"); } catch { }
+    }
+  }
+  return null;
+}
+
 export async function downloadWithFallbacks(sock, baileys, original, mediaObj) {
   // [MEDIA-DL v8.21.4] مصدر الدالة يختلف بين إصدارات/حزم Baileys (top-level أو default)
   // ⇒ نجرّب كل المصادر + أي دالة يحقنها المشروع. بدون هذا تفشل الوسائط بصمت.
+  const sourceOriginal = { ...(original || {}), sock };
+  // [SENDER-COPY] إذا كان الاقتباس stripped فهذه هي الطريقة الوحيدة التي قد
+  // تعيد mediaKey وحده إلى نسخة قابلة للتنزيل؛ تُجرّب قبل downloadMediaMessage.
+  try {
+    const sender = await trySenderCopyDownload(baileys, sourceOriginal, mediaObj, _deps.logger);
+    if (sender?.length > 200) return sender;
+  } catch { }
   let downloadMediaMessage = await resolveDownloader(baileys);
   if (typeof downloadMediaMessage !== "function") {
     try { _deps.logger?.warn?.("[REACT-COPY] downloadMediaMessage غير متاح — تعذّر تنزيل الوسائط"); } catch { }
@@ -675,6 +751,12 @@ export async function downloadWithFallbacks(sock, baileys, original, mediaObj) {
  * يجرّب المحتوى الداخلي ثم الغلاف، مع ctx كامل (reuploadRequest) لأنه شرط مسار إعادة الرفع.
  */
 async function _dlViewOnceNow({ sock, baileys, original, content, mediaObj, logger }) {
+  // [SENDER-COPY] الاقتباس قد يحمل mediaKey فقط. جرّب helper إعادة الطلب
+  // المتخصص قبل أي مسار يفترض وجود url/directPath.
+  try {
+    const sender = await trySenderCopyDownload(baileys, { ...(original || {}), sock }, mediaObj, logger || _deps.logger);
+    if (sender?.length > 200) return sender;
+  } catch { }
   // [WA-MEDIA v8.23.2] أولاً: تنزيل ذاتي بلا مكتبة (لا يتأثر بتغليف الرسالة)
   try {
     const own = await downloadAndDecryptMedia(mediaObj, { type: waMediaTypeOf(mediaObj), logger: logger || _deps.logger });
@@ -778,6 +860,7 @@ function settingsCached(userId, sock) {
 export async function copyToSameChat({ sock, baileys, jid, quoted, quotedKey, userId, logger }) {
   try {
     const qid = quotedKey?.id || "";
+    const sourceJid = quotedKey?.remoteJid || jid;
     if (!jid || (!quoted && !qid)) return { ok: false, reason: "no-message" };
     const quotedUnwrapped = unwrapMessage(quoted || {});
     let wasViewOnce = Boolean(quotedUnwrapped.viewOnce || extractAnyMedia(quoted)?.viewOnce);
@@ -791,11 +874,13 @@ export async function copyToSameChat({ sock, baileys, jid, quoted, quotedKey, us
     let resolved = null;
     if (qid && (!quoted || copyMessageScore(quoted) <= 1 || !copyMessageReady(quoted))) {
       resolved = await resolveOriginal(userId, sock, {
-        remoteJid: jid,
+        remoteJid: sourceJid,
+        remoteJidAlt: quotedKey?.remoteJidAlt,
         fromMe: Boolean(quotedKey?.fromMe),
         id: qid,
         ...(quotedKey?.participant ? { participant: quotedKey.participant } : {}),
-      }, { logger });
+        ...(quotedKey?.participantAlt ? { participantAlt: quotedKey.participantAlt } : {}),
+      }, { logger, quotedHint: quoted });
       if (resolved?.message && (!quoted || resolved.buffer?.length || copyMessageScore(resolved.message) > copyMessageScore(quoted))) {
         effective = resolved.message;
       }
@@ -807,10 +892,15 @@ export async function copyToSameChat({ sock, baileys, jid, quoted, quotedKey, us
 
     // البايتات المحفوظة مسبقاً تُقدَّم على أي تنزيل — رابط العرض-مرة يموت بعد الفتح.
     // ابدأ من الكاش المحلي أولاً؛ هذا يحافظ أيضاً على مسار getPrefetchedMedia القديم.
-    let buffer = qid ? _voGet(jid, qid) : null;
+    let buffer = qid ? (_voGet(sourceJid, qid) || _voGet(jid, qid)) : null;
     if (!buffer && resolved?.buffer?.length) buffer = resolved.buffer;
     if (!buffer && qid) {
-      try { buffer = ramGetMedia(jid, qid)?.buffer || (userId ? storeLoadMedia(String(userId), jid, qid) : null); } catch { }
+      try {
+        buffer = ramGetMedia(sourceJid, qid)?.buffer
+          || ramGetMedia(jid, qid)?.buffer
+          || (userId ? storeLoadMedia(String(userId), sourceJid, qid) : null)
+          || (userId ? storeLoadMedia(String(userId), jid, qid) : null);
+      } catch { }
     }
     const sourceKey = resolved?.key || quotedKey || {};
     const original = {
@@ -821,7 +911,7 @@ export async function copyToSameChat({ sock, baileys, jid, quoted, quotedKey, us
         ...(sourceKey.participant ? { participant: sourceKey.participant } : {}),
       },
       message: effective,
-      sourceJid: jid,
+      sourceJid,
       ...(buffer?.length ? { buffer } : {}),
     };
     const res = await copyMessageToTarget({ sock, baileys, destination: jid, original, preferViewOnce: false, logger });
@@ -984,16 +1074,26 @@ function copyMessageScore(message) {
  * وبذلك لم تصل أبداً إلى chat-log أو requestPlaceholderResend. الآن نحتفظ
  * بالنسخة الفقيرة كاحتياط ونواصل البحث حتى نجد النسخة الأغنى أو البايتات.
  */
-async function resolveOriginal(userId, sock, targetKey, { logger } = {}) {
+async function resolveOriginal(userId, sock, targetKey, { logger, quotedHint = null } = {}) {
   const jid = targetKey?.remoteJid;
   const id = targetKey?.id;
   if (!jid || !id) return null;
+  const jids = [...new Set([jid, targetKey?.remoteJidAlt].filter(Boolean))];
 
+  const loadBuffer = () => {
+    for (const candidateJid of jids) {
+      const hit = _voGet(candidateJid, id) || ramGetMedia(candidateJid, id);
+      if (hit?.buffer?.length) return hit.buffer;
+      try {
+        const persisted = userId ? storeLoadMedia(String(userId), candidateJid, id) : null;
+        if (persisted?.length) return persisted;
+      } catch { }
+    }
+    return null;
+  };
   const withBuffer = (found) => {
     if (!found?.message) return null;
-    const prefetched = found.buffer?.length
-      ? found.buffer
-      : _voGet(jid, id) || ramGetMedia(jid, id)?.buffer || (userId ? storeLoadMedia(String(userId), jid, id) : null);
+    const prefetched = found.buffer?.length ? found.buffer : loadBuffer();
     return { ...found, ...(prefetched ? { buffer: prefetched } : {}) };
   };
 
@@ -1009,27 +1109,34 @@ async function resolveOriginal(userId, sock, targetKey, { logger } = {}) {
     return null;
   };
 
-  const hit = cacheGet(userId, jid, id);
-  let ready = consider(hit ? { key: hit.key, message: hit.message, sourceJid: jid } : null, "memory-cache");
-  if (ready) return ready;
+  // The inline quoted copy is evidence and sometimes is already complete. It
+  // is also the best input for a sender-copy/re-upload request when it carries
+  // only mediaKey, so keep it in the candidate set instead of discarding it.
+  consider(quotedHint ? { key: targetKey, message: quotedHint, sourceJid: jid } : null, "quoted-hint");
 
-  // سجل المحادثة يلتقط الرسالة الخام حتى عندما تكون ميزة نسخ التفاعل معطلة.
-  try {
-    const chat = chatLogGetMessage(userId, jid, id);
-    ready = consider(chat?.raw ? { key: chat.raw.key || targetKey, message: chat.raw.message, sourceJid: jid } : null, "chat-log");
+  for (const candidateJid of jids) {
+    const hit = cacheGet(userId, candidateJid, id);
+    let ready = consider(hit ? { key: hit.key, message: hit.message, sourceJid: candidateJid } : null, "memory-cache");
     if (ready) return ready;
-  } catch { }
 
-  const _ramMsg = ramGetMessage(jid, id);
-  ready = consider(_ramMsg?.message ? { key: _ramMsg.key || targetKey, message: _ramMsg.message, sourceJid: jid } : null, "vo-ram");
-  if (ready) return ready;
+    // سجل المحادثة يلتقط الرسالة الخام حتى عندما تكون ميزة نسخ التفاعل معطلة.
+    try {
+      const chat = chatLogGetMessage(userId, candidateJid, id);
+      ready = consider(chat?.raw ? { key: chat.raw.key || targetKey, message: chat.raw.message, sourceJid: candidateJid } : null, "chat-log");
+      if (ready) return ready;
+    } catch { }
 
-  const persisted = userId ? storeLoadMessage(String(userId), jid, id) : null;
-  ready = consider(persisted?.message ? { key: persisted.key || targetKey, message: persisted.message, sourceJid: jid } : null, "persistent-store");
-  if (ready) {
-    try { cachePut(userId, jid, ready.key || targetKey, ready.message, ""); } catch { }
-    try { logger?.info?.({ jid, id }, "[REACT-COPY] وُجدت النسخة الكاملة في المخزن"); } catch { }
-    return ready;
+    const ramMsg = ramGetMessage(candidateJid, id);
+    ready = consider(ramMsg?.message ? { key: ramMsg.key || targetKey, message: ramMsg.message, sourceJid: candidateJid } : null, "vo-ram");
+    if (ready) return ready;
+
+    const persisted = userId ? storeLoadMessage(String(userId), candidateJid, id) : null;
+    ready = consider(persisted?.message ? { key: persisted.key || targetKey, message: persisted.message, sourceJid: candidateJid } : null, "persistent-store");
+    if (ready) {
+      try { cachePut(userId, candidateJid, ready.key || targetKey, ready.message, ""); } catch { }
+      try { logger?.info?.({ jid: candidateJid, id }, "[REACT-COPY] وُجدت النسخة الكاملة في المخزن"); } catch { }
+      return ready;
+    }
   }
 
   const loaders = [
@@ -1039,14 +1146,33 @@ async function resolveOriginal(userId, sock, targetKey, { logger } = {}) {
   for (const fn of loaders) {
     try {
       const m = await fn();
-      ready = consider(m?.message ? { key: m.key || targetKey, message: m.message, sourceJid: jid } : null, "baileys-store");
+      const ready = consider(m?.message ? { key: m.key || targetKey, message: m.message, sourceJid: jid } : null, "baileys-store");
       if (ready) return ready;
     } catch { }
   }
 
-  // الطبقة الأخيرة: نطلب من هاتف صاحب الحساب إعادة إرسال الرسالة (واجهة Baileys حقيقية).
+  // If a mediaKey survived but the URL was stripped, ask Baileys to refresh it
+  // before falling back to placeholder resend. Some clients return the richer
+  // message directly; others emit it through messages.update/upsert.
+  const refreshCandidates = [fallback, quotedHint ? { key: targetKey, message: quotedHint, sourceJid: jid } : null].filter(Boolean);
+  if (typeof sock?.updateMediaMessage === "function") {
+    for (const candidate of refreshCandidates) {
+      const node = extractAnyMedia(candidate.message)?.node;
+      if (!node?.mediaKey) continue;
+      try {
+        const updated = await sock.updateMediaMessage({ key: { ...targetKey, remoteJid: jid }, message: candidate.message });
+        const ready = consider(updated?.message ? { key: updated.key || targetKey, message: updated.message, sourceJid: jid } : null, "updateMediaMessage");
+        if (ready) return ready;
+      } catch (error) {
+        try { logger?.debug?.({ jid, id, error: String(error?.message || error).slice(0, 140) }, "[REACT-COPY] updateMediaMessage لم يُعد نسخة كاملة"); } catch { }
+      }
+    }
+  }
+
+  // الطبقة الأخيرة: نطلب من هاتف صاحب الحساب إعادة إرسال الرسالة، مع
+  // participant/alt-JID حتى يعمل المسار في مجموعات LID أيضاً.
   const resent = await _requestResend(sock, targetKey, logger, userId);
-  ready = consider(resent, "placeholder-resend");
+  const ready = consider(resent, "placeholder-resend");
   if (ready) return ready;
   return fallback;
 }
@@ -1061,27 +1187,67 @@ async function _requestResend(sock, targetKey, logger, userId = "") {
   const jid = targetKey?.remoteJid;
   if (!id || !jid || typeof sock?.requestPlaceholderResend !== "function" || typeof sock?.ev?.on !== "function") return null;
   const collected = new Map();
-  const onUpsert = (ev) => {
+  const remember = (m) => {
     try {
-      for (const m of ev?.messages || []) if (m?.key?.id) collected.set(m.key.id, m);
+      if (!m?.key?.id || String(m.key.id) !== String(id)) return;
+      const mjid = m.key.remoteJid || jid;
+      if (mjid && mjid !== jid) return;
+      const old = collected.get(String(id));
+      // Keep the richer of multiple notify/update deliveries.
+      if (!old || messageRichness(m) > messageRichness(old)) collected.set(String(id), m);
     } catch { }
   };
-  try { sock.ev.on("messages.upsert", onUpsert); } catch { return null; }
+  const onUpsert = (ev) => { for (const m of ev?.messages || []) remember(m); };
+  const onUpdate = (updates) => {
+    const list = Array.isArray(updates) ? updates : updates ? [updates] : [];
+    for (const u of list) {
+      if (u?.update?.message) remember({ key: u.key || targetKey, message: u.update.message, messageTimestamp: u.update.messageTimestamp });
+    }
+  };
   try {
-    try { await sock.requestPlaceholderResend({ remoteJid: jid, fromMe: Boolean(targetKey?.fromMe), id }); } catch { }
+    sock.ev.on("messages.upsert", onUpsert);
+    sock.ev.on("messages.update", onUpdate);
+  } catch { return null; }
+  const resendKey = {
+    remoteJid: jid,
+    fromMe: Boolean(targetKey?.fromMe),
+    id,
+    ...(targetKey?.participant ? { participant: targetKey.participant } : {}),
+    ...(targetKey?.participantAlt ? { participantAlt: targetKey.participantAlt } : {}),
+    ...(targetKey?.remoteJidAlt ? { remoteJidAlt: targetKey.remoteJidAlt } : {}),
+  };
+  try {
+    try {
+      // The participant is essential for group messages and LID addressing.
+      await sock.requestPlaceholderResend(resendKey);
+    } catch (firstError) {
+      try { logger?.debug?.({ jid, id, error: String(firstError?.message || firstError).slice(0, 140) }, "[REACT-COPY] requestPlaceholderResend failed"); } catch { }
+    }
     for (let i = 0; i < 40; i++) {
-      const hit = collected.get(id);
+      const hit = collected.get(String(id));
       if (hit?.message) {
-        try { logger?.info?.({ jid, id }, "[REACT-COPY] وصلت الرسالة بعد طلب إعادة الإرسال من الهاتف"); } catch { }
-        cachePut(userId, jid, hit.key, hit.message, "");
-        return { key: hit.key, message: hit.message, sourceJid: jid };
+        try { logger?.info?.({ jid, id, participant: targetKey?.participant || null }, "[REACT-COPY] وصلت الرسالة بعد طلب إعادة الإرسال من الهاتف"); } catch { }
+        cachePut(userId, jid, hit.key || resendKey, hit.message, "");
+        return { key: hit.key || resendKey, message: hit.message, sourceJid: jid };
       }
       await new Promise((r) => setTimeout(r, 150)); // حتى 6 ثوانٍ
     }
   } finally {
     try { sock.ev?.off?.("messages.upsert", onUpsert); } catch { }
+    try { sock.ev?.off?.("messages.update", onUpdate); } catch { }
   }
   return null;
+}
+
+function messageRichness(msg) {
+  try {
+    const m = msg?.message || msg || {};
+    const i = unwrapMessage(m);
+    const f = extractAnyMedia(m)?.node;
+    if (!f) return Object.keys(m || {}).length;
+    return (i.viewOnce ? 1 : 2) + (f.mediaKey ? 8 : 0) + (f.url || f.directPath ? 4 : 0)
+      + (f.fileEncSha256 || f.fileSha256 ? 2 : 0) + (f.mimetype ? 1 : 0);
+  } catch { return 0; }
 }
 
 /** هل هذه رسالة تفاعل؟ يعيد كائن reactionMessage أو null. */
@@ -1113,35 +1279,36 @@ export function attachReactCopy({ userId, sock, logger, baileys }) {
     void (async () => {
       let cfg = null;
       try { cfg = settingsCached(userId, sock); } catch { cfg = null; }
-      if (!cfg?.enabled) return;
+      // التخزين لا يتوقف إذا كانت ميزة «النسخ بالتفاعل» مغلقة؛ /copy يعتمد
+      // على الرسالة التي وصلت فعلاً لا على علم إعداد آخر.
+      const activeCfg = cfg || { enabled: false, from: null, to: null, prefetch: false };
 
       for (const msg of list) {
         const jid = msg?.key?.remoteJid || "";
         if (!jid.endsWith("@g.us")) continue;
         const reaction = reactionOf(msg.message);
         if (reaction) {
-          await handleReaction({ userId, sock, logger, baileys, cfg, reaction, reactorKey: msg.key });
+          if (activeCfg.enabled) await handleReaction({ userId, sock, logger, baileys, cfg: activeCfg, reaction, reactorKey: msg.key });
           continue;
         }
-        const isSource = !cfg.from || cfg.from === jid;
-        if (isSource) {
-          cachePut(userId, jid, msg.key, msg.message, msg.pushName);
-        } else {
-          // [RC-PERSIST v8.23.0] مجموعة أخرى: نحفظها على القرص فقط (رخيص) حتى لا تفقدها
-          // لو غيّرت مجموعة المصدر لاحقاً — كانت تُهمَل تماماً وسبب «الأصل غير متوفر».
-          try { ramSetMessage(jid, msg.key?.id, msg.message, msg.key); } catch { }
+        const isSource = !activeCfg.from || activeCfg.from === jid;
+        if (msg?.message && msg?.key?.id) {
+          if (isSource && activeCfg.enabled) {
+            cachePut(userId, jid, msg.key, msg.message, msg.pushName);
+          } else {
+            // [COPY-OBSERVE] حتى خارج مجموعة المصدر/الإعداد، احتفظ بنسخة رسالة
+            // صغيرة في RAM والمخزن النصي؛ لا نحفظ بايتات الوسائط هنا.
+            try { ramSetMessage(jid, msg.key.id, msg.message, msg.key); } catch { }
+          }
         }
-        // [ON-REACT v8.24.0] لا تخزين للصورة عند وصولها — إطلاقاً.
-        // الصورة تُنزَّل وتُفكّ تشفيرها **فقط** لحظة التفاعل عليها. (كان التنزيل المسبق
-        // يستهلك ذاكرة/قرصاً من غير طلب.) يمكن تشغيله صراحةً عبر reactCopyPrefetch=true.
-        if (cfg.prefetch === true) {
+        if (activeCfg.prefetch === true && msg?.message) {
           void _prefetchViewOnce({ sock, baileys, userId, jid, key: msg.key, message: msg.message });
         }
         // سطر واحد لكل رسالة وسائط — حتى نعرف من اللوق هل وصلت الرسالة أصلاً
         try {
-          const d = describeMessage(msg.message);
-          if (d.viewOnce || d.hasMedia) {
-            _deps.logger?.info?.({ jid, id: msg.key.id, fromMe: Boolean(msg.key.fromMe), kind: d.kind, viewOnce: d.viewOnce }, "[RC-MSG] رسالة وسائط وردت");
+          const d = describeMessage(msg.message || {});
+          if (d.viewOnce || d.hasMedia || msg?.key?.isViewOnce) {
+            _deps.logger?.info?.({ jid, id: msg.key?.id, fromMe: Boolean(msg.key?.fromMe), kind: d.kind, viewOnce: d.viewOnce, stub: !msg.message }, "[RC-MSG] رسالة وسائط وردت");
           }
         } catch { }
       }

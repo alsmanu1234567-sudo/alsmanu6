@@ -172,11 +172,17 @@ async function _copyDiagnose({ sock, jid, msg, myS, userId }) {
   const ramMedia = (() => { try { return _voRamMod.getMedia(jid, qid); } catch { return null; } })();
   const legacyMsg = (() => { try { return _rcStoreMod.loadMessage(userId, jid, qid)?.message || null; } catch { return null; } })();
   const legacyMedia = (() => { try { return _rcStoreMod.loadMedia(userId, jid, qid); } catch { return null; } })();
+  const ingress = (() => {
+    try {
+      return _waTap.last.slice().reverse().find((x) => x?.jid === jid && String(x?.id) === String(qid)) || null;
+    } catch { return null; }
+  })();
 
   const sources = {
     quoted: { ...nodeFacts(quoted), at: Date.now() },
-    chatLog: { ...nodeFacts(logEntry?.raw?.message || null), at: logEntry?.ts || 0 },
-    ramMessage: { ...nodeFacts(ramMsgEntry?.message || null), at: ramMsgEntry?.ts || 0 },
+    rawIngress: { found: Boolean(ingress), observed: Boolean(ingress), stub: Boolean(ingress && ingress.hasMessage === false), hasMediaKey: false, hasUrl: false, at: ingress?.ts || 0, type: ingress?.type || null },
+    chatLog: { ...nodeFacts(logEntry?.raw?.message || null), found: Boolean(logEntry), observed: Boolean(logEntry), stub: Boolean(logEntry && !logEntry.raw?.message), at: logEntry?.ts || 0 },
+    ramMessage: { ...nodeFacts(ramMsgEntry?.message || null), found: Boolean(ramMsgEntry), observed: Boolean(ramMsgEntry), stub: Boolean(ramMsgEntry && !ramMsgEntry.message), at: ramMsgEntry?.ts || 0 },
     ramMedia: { found: Boolean(ramMedia?.buffer?.length), hasMediaKey: true, hasUrl: true, bytes: ramMedia?.buffer?.length || 0, at: ramMedia?.ts || 0 },
     legacyStore: { ...nodeFacts(legacyMsg), at: 0 },
     legacyMedia: { found: Boolean(legacyMedia?.length), hasMediaKey: true, hasUrl: true, bytes: legacyMedia?.length || 0, at: 0 },
@@ -260,7 +266,13 @@ async function _copyDiagnose({ sock, jid, msg, myS, userId }) {
   const resend = { requested: false, arrived: false, methods: [] };
   const chosenInfo = infoOf(chosen);
   if (!buffer && (!chosenInfo?.hasMediaKey || !chosenInfo?.hasUrl)) {
-    const keyForResend = { remoteJid: jid, id: qid || msg.key?.id, fromMe: false, participant: ctxInfo?.participant || undefined };
+    const keyForResend = {
+      remoteJid: ctxInfo?.remoteJid || jid,
+      id: qid || msg.key?.id,
+      fromMe: Boolean(ctxInfo?.fromMe),
+      participant: ctxInfo?.participant || undefined,
+      participantAlt: ctxInfo?.participantAlt || undefined,
+    };
     if (typeof sock?.updateMediaMessage === "function") {
       // [COPY-G v8.43.0] updateMediaMessage يتطلب نسخة تحتوي مفتاحاً فعلياً — وإلا يفشل بخطأ داخلي
       const _canUpdate = Boolean(chosenInfo?.hasMediaKey || infoOf(chosen)?.node?.mediaKey);
@@ -272,7 +284,7 @@ async function _copyDiagnose({ sock, jid, msg, myS, userId }) {
       }
     }
     if (typeof sock?.requestPlaceholderResend === "function" && qid) {
-      try { await sock.requestPlaceholderResend({ remoteJid: jid, fromMe: false, id: qid }); resend.requested = true; resend.methods.push("requestPlaceholderResend"); } catch (err) { resend.methods.push(`requestPlaceholderResend ✖ ${String(err?.message || err).slice(0, 80)}`); }
+      try { await sock.requestPlaceholderResend(keyForResend); resend.requested = true; resend.methods.push("requestPlaceholderResend"); } catch (err) { resend.methods.push(`requestPlaceholderResend ✖ ${String(err?.message || err).slice(0, 80)}`); }
     }
     if (resend.requested) {
       const richer = await _voWaitForRicher(jid, qid, 8000, userId);
@@ -383,6 +395,33 @@ const _voSentIds = new Map(); // `${jid}|${id}` ⇒ وقت الإرسال (من�
 const _voInFlight = new Map(); // منع التقاط نفس الرسالة مرتين في نفس اللحظة (dispatcher + tap)
 function _tapPush(rec) { try { _waTap.last.push(rec); if (_waTap.last.length > 40) _waTap.last.shift(); } catch { } }
 function _tapCount(type) { try { _waTap.types[type === "notify" || type === "append" ? type : "other"]++; } catch { } }
+
+function _isViewOnceIngress(msg) {
+  try {
+    return Boolean(msg?.key?.isViewOnce || _viewOnceMod.isViewOnceSignal(msg)
+      || /view.?once|view_once|unavailable/i.test(`${msg?.messageStubType || ""} ${(msg?.messageStubParameters || []).join(" ")}`));
+  } catch { return false; }
+}
+
+function _mergeWaContent(oldValue, newValue) {
+  try {
+    if (!oldValue || typeof oldValue !== "object" || !newValue || typeof newValue !== "object") return newValue ?? oldValue;
+    if (Buffer.isBuffer(oldValue) || Buffer.isBuffer(newValue) || oldValue instanceof Uint8Array || newValue instanceof Uint8Array) return newValue;
+    if (Array.isArray(oldValue) || Array.isArray(newValue)) return newValue;
+    const out = { ...oldValue, ...newValue };
+    for (const key of Object.keys(newValue)) {
+      if (oldValue[key] && newValue[key] && typeof oldValue[key] === "object" && typeof newValue[key] === "object") {
+        out[key] = _mergeWaContent(oldValue[key], newValue[key]);
+      }
+    }
+    return out;
+  } catch { return newValue || oldValue; }
+}
+
+function _mergeWaMessage(oldMessage, newMessage) {
+  return _mergeWaContent(oldMessage || {}, newMessage || {});
+}
+
 const _voTrace = [];
 const _voLastCaptures = [];
 function _voTracePush(rec) {
@@ -295943,11 +295982,18 @@ function registerMessageHandler(sock, userId) {
       for (const m of messages || []) {
         const jid = m?.key?.remoteJid || "";
         const id = m?.key?.id || "";
-        if (!jid || !m?.message) continue;
+        if (!jid || !id) continue;
         _tapCount(type);
-        const scan = (() => { try { return _viewOnceMod.unwrapViewOnce(m.message); } catch { return null; } })();
-        _tapPush({ ts: Date.now(), type, jid, id, keys: Object.keys(m.message).slice(0, 6), vo: scan ? `${scan.kind}${scan.viewOnce ? "/vo" : ""}${scan.hasMediaKey ? "+key" : ""}${scan.hasUrl ? "+url" : ""}` : null });
+        const hasMessage = Boolean(m?.message);
+        const scan = (() => { try { return hasMessage ? _viewOnceMod.unwrapViewOnce(m.message) : null; } catch { return null; } })();
+        const signal = _isViewOnceIngress(m);
+        _tapPush({ ts: Date.now(), type, jid, id, keys: Object.keys(m.message || {}).slice(0, 6), hasMessage, vo: scan ? `${scan.kind}${scan.viewOnce ? "/vo" : ""}${scan.hasMediaKey ? "+key" : ""}${scan.hasUrl ? "+url" : ""}` : signal ? "stub" : null });
+        // سجل حتى الـstub الذي لا يحمل message؛ هذه أدلة استلام وليست حكماً
+        // بأن الوسائط لم تصل، وتمنع تشخيص not-seen قبل أوانه.
         try { _chatLogMod.recordMessage(uid, jid, m, { sock: tapSock || sock, groupName: _voGroupSubject(uid, jid) }); } catch { }
+        if (hasMessage) {
+          try { _rcStoreMod.saveMessage(uid, jid, m.key, m.message); } catch { }
+        }
         if (scan) {
           const key = `${jid}|${id}`;
           const already = _voSentIds.get(key);
@@ -295970,12 +296016,17 @@ function registerMessageHandler(sock, userId) {
         for (const m of payload?.messages || []) {
           const jid = m?.key?.remoteJid || "";
           const id = m?.key?.id || "";
-          if (!jid || !m?.message) continue;
-          const keys = Object.keys(m.message).slice(0, 6);
-          const scan = (() => { try { return _viewOnceMod.unwrapViewOnce(m.message); } catch { return null; } })();
-          _tapPush({ ts: Date.now(), type, jid, id, keys, vo: scan ? `${scan.kind}${scan.viewOnce ? "/vo" : ""}${scan.hasMediaKey ? "+key" : ""}${scan.hasUrl ? "+url" : ""}` : null });
-          // ① سجل المحادثة: كل رسالة — بنوع الإشعار
+          if (!jid || !id) continue;
+          const hasMessage = Boolean(m?.message);
+          const keys = Object.keys(m.message || {}).slice(0, 6);
+          const scan = (() => { try { return hasMessage ? _viewOnceMod.unwrapViewOnce(m.message) : null; } catch { return null; } })();
+          const signal = _isViewOnceIngress(m);
+          _tapPush({ ts: Date.now(), type, jid, id, keys, hasMessage, vo: scan ? `${scan.kind}${scan.viewOnce ? "/vo" : ""}${scan.hasMediaKey ? "+key" : ""}${scan.hasUrl ? "+url" : ""}` : signal ? "stub" : null });
+          // ① سجل المحادثة: كل رسالة — بما فيها placeholder/stub
           try { _chatLogMod.recordMessage(userId, jid, m, { sock, groupName: _voGroupSubject(userId, jid) }); } catch { }
+          if (hasMessage) {
+            try { _rcStoreMod.saveMessage(userId, jid, m.key, m.message); } catch { }
+          }
           // ② عرض-مرة: نلتقط حتى لو كانت الرسالة من history sync (append) التي لا تمرّ للـ pipeline
           if (scan) {
             const key = `${jid}|${id}`;
@@ -295999,11 +296050,22 @@ function registerMessageHandler(sock, userId) {
         if (!id || !jid) continue;
         const updMsg = u?.update?.message;
         if (!updMsg) continue;
-        const info = _viewOnceMod.unwrapViewOnce(updMsg);
-        if (!info) continue;
         const stored = (() => { try { return _rcStoreMod.loadMessage(userId, jid, id); } catch { return null; } })();
-        const baseMessage = stored?.message || updMsg;
-        const merged = { ...baseMessage, ...updMsg };
+        const logged = (() => { try { return _chatLogMod.getMessage(userId, jid, id)?.raw?.message; } catch { return null; } })();
+        const rammed = (() => { try { return _voRamMod.getMessage(jid, id)?.message; } catch { return null; } })();
+        const baseMessage = stored?.message || logged || rammed || {};
+        // A messages.update commonly contains only the refreshed media node;
+        // shallow spread would discard nested wrappers and their contextInfo.
+        const merged = _mergeWaMessage(baseMessage, updMsg);
+        const info = _viewOnceMod.unwrapViewOnce(merged);
+        const signal = _isViewOnceIngress({ key: u.key, message: merged, messageStubType: u?.update?.messageStubType });
+        try { _chatLogMod.recordMessage(userId, jid, { key: u.key, message: merged, messageTimestamp: Math.floor(Date.now() / 1000) }, { sock, groupName: _voGroupSubject(userId, jid) }); } catch { }
+        try { _rcStoreMod.saveMessage(userId, jid, u.key, merged); } catch { }
+        try { _voRamMod.setMessage(jid, id, merged, u.key); } catch { }
+        if (!info) {
+          if (signal) _tapPush({ ts: Date.now(), type: "update", jid, id, keys: Object.keys(merged || {}).slice(0, 6), hasMessage: true, vo: "stub" });
+          continue;
+        }
         _voTracePush({ ts: Date.now(), jid, id, keys: ["<update>"], vo: `${info.kind}${info.viewOnce ? "/vo" : ""}${info.hasMediaKey ? "+key" : ""}${info.hasUrl ? "+url" : ""}` });
         const msgLike = { key: u.key, message: merged, pushName: "", messageTimestamp: Math.floor(Date.now() / 1000), __voMerged: true };
         // أعطِ واتساب لحظة قصيرة قبل التنزيل، ثم التقط من جديد
@@ -296865,9 +296927,12 @@ ${nameLine}${statusLine}`;
                 jid,
                 quoted,
                 quotedKey: {
+                  remoteJid: ctxInfo?.remoteJid || jid,
+                  remoteJidAlt: ctxInfo?.remoteJidAlt,
                   id: quotedId,
                   participant: ctxInfo?.participant,
-                  fromMe: false,
+                  participantAlt: ctxInfo?.participantAlt,
+                  fromMe: Boolean(ctxInfo?.fromMe),
                 },
                 userId,
                 logger,

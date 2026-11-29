@@ -37,6 +37,13 @@ test('قراءة الذاكرة تعمل على لينكس ولا ترمي', () 
   if (existsSync('/proc/meminfo')) assert.ok(readMemAvailableMb() > 0);
 });
 
+test('لوحة السيرفر لا تبدأ نفقاً منفصلاً في الوضع الخفيف إلا مع ENABLE_TUNNEL', () => {
+  const launcher = readFileSync(new URL('../../services/developer/server-control-launcher.mjs', import.meta.url), 'utf8');
+  assert.match(launcher, /localOnly: !\(process\.env\.ENABLE_TUNNEL === "1" && process\.env\.DISABLE_TUNNEL !== "1"\)/);
+  const server = readFileSync(new URL('../../server-control/server.mjs', import.meta.url), 'utf8');
+  assert.match(server, /settings\.localOnly===true \|\| !\(process\.env\.ENABLE_TUNNEL === '1' && process\.env\.DISABLE_TUNNEL !== '1'\)/);
+});
+
 test('اللوحة تربط إيقاف النفق مع إغلاقها (لا أيتام cloudflared)', () => {
   const tunnel = readFileSync(new URL('../../server-control/tunnel.mjs', import.meta.url), 'utf8');
   assert.match(tunnel, /export function stopTunnel/);
