@@ -893,7 +893,8 @@ export async function copyToSameChat({ sock, baileys, jid, quoted, quotedKey, us
 
     // البايتات المحفوظة مسبقاً تُقدَّم على أي تنزيل — رابط العرض-مرة يموت بعد الفتح.
     // ابدأ من الكاش المحلي أولاً؛ هذا يحافظ أيضاً على مسار getPrefetchedMedia القديم.
-    let buffer = qid ? (_voGet(sourceJid, qid) || _voGet(jid, qid)) : null;
+    let buffer = qid ? _voGet(jid, qid) : null;
+    if (!buffer && qid && sourceJid !== jid) buffer = _voGet(sourceJid, qid);
     if (!buffer && resolved?.buffer?.length) buffer = resolved.buffer;
     if (!buffer && qid) {
       try {
@@ -1083,8 +1084,10 @@ async function resolveOriginal(userId, sock, targetKey, { logger, quotedHint = n
 
   const loadBuffer = () => {
     for (const candidateJid of jids) {
-      const hit = _voGet(candidateJid, id) || ramGetMedia(candidateJid, id);
-      if (hit?.buffer?.length) return hit.buffer;
+      const hit = _voGet(candidateJid, id);
+      if (hit?.length) return hit;
+      const ram = ramGetMedia(candidateJid, id);
+      if (ram?.buffer?.length) return ram.buffer;
       try {
         const persisted = userId ? storeLoadMedia(String(userId), candidateJid, id) : null;
         if (persisted?.length) return persisted;
