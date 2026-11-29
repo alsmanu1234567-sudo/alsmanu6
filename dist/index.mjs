@@ -303962,7 +303962,7 @@ async function openDeveloperWeb(bot2,chatId,userId){
     const url=developerConsole.issue(userId);
     // الرابط نصّ عادي قابل للتحديد/النسخ؛ لا نضعه في زر URL حتى لا يفتح
     // مباشرة عند الضغط، ولتبقى للمطوّر إمكانية مشاركته لاحقاً للتشخيص.
-    await bot2.sendMessage(chatId,'🌐 رابط خاص للوحة المطوّر (صالح 15 دقيقة) — انسخه والصقه عند الحاجة، ولا تشاركه علناً:\n\n'+url,{disable_web_page_preview:true});
+    await bot2.sendMessage(chatId,'🌐 رابط خاص للوحة المطوّر (صالح 60 دقيقة) — انسخه والصقه عند الحاجة، ولا تشاركه علناً:\n\n'+url,{disable_web_page_preview:true});
   } catch(err) { await bot2.sendMessage(chatId,'تعذر إنشاء رابط اللوحة: '+err.message); }
 }
 async function showServerControlMenu(bot2,chatId,userId){

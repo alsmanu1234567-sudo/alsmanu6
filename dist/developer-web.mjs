@@ -6,7 +6,7 @@ import {runShell} from '../services/developer/shell.mjs';
 import {askCodeAI} from '../services/developer/code-ai.mjs';
 import {webappBaseUrl} from './webapp-auth.mjs';
 export function createDeveloperWeb({developerId,github,ai,texts,stats,sites,admin,diagnostics,replyDiag,backup=null,clock=Date.now}){
- const tokens=new Map(),life=15*60*1000,serverFiles=createServerFiles();
+ const tokens=new Map(),life=60*60*1000,serverFiles=createServerFiles();
  const check=uid=>{if(String(uid)!==String(developerId))throw Error('غير مصرح')};
  function issue(uid){check(uid);const base=webappBaseUrl();if(!base)throw Error('رابط HTTPS الموثّق غير جاهز بعد؛ سيُنشأ تلقائياً عند نجاح الفحص');for(const [key,expiry] of tokens)if(expiry<=clock())tokens.delete(key);tokens.clear();const token=randomBytes(32).toString('base64url');tokens.set(token,clock()+life);return `${base.replace(/\/+$/,'')}/developer-console#${token}`}
  function revoke(uid){check(uid);const count=tokens.size;tokens.clear();return count}
