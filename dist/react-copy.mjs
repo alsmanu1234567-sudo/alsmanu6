@@ -45,6 +45,7 @@ export function rememberSentId(jid, id) {
 }
 
 const _attached = new WeakMap(); // sock -> Set(userId)
+const _attachedListeners = new WeakMap(); // sock -> Map(userId -> messages.upsert listener)
 const _settingsAt = new Map(); // `${userId}:${sockId}` -> {at, cfg}
 const _recent = []; // [DIAG v8.22.1] آخر التفاعلات (للتحقق من سبب التجاهل)
 
@@ -1272,7 +1273,7 @@ export function attachReactCopy({ userId, sock, logger, baileys }) {
   existing.add(String(userId));
   _attached.set(sock, existing);
 
-  sock.ev.on("messages.upsert", ({ messages, type } = {}) => {
+  const onUpsert = ({ messages, type } = {}) => {
     if (type && type !== "notify" && type !== "append") return;
     const list = Array.isArray(messages) ? messages : [];
     if (!list.length) return;
@@ -1315,7 +1316,30 @@ export function attachReactCopy({ userId, sock, logger, baileys }) {
     })().catch((error) => {
       try { logger?.warn?.(`[REACT-COPY] ${String(error?.message || error).slice(0, 160)}`); } catch { }
     });
-  });
+  };
+  sock.ev.on("messages.upsert", onUpsert);
+  const listeners = _attachedListeners.get(sock) || new Map();
+  listeners.set(String(userId), onUpsert);
+  _attachedListeners.set(sock, listeners);
+}
+
+/** يفك مستمعات النسخ الخاصة بسوكت مفصول ويمنع بقاء مراجع التسجيلات. */
+export function detachReactCopy({ userId, sock } = {}) {
+  if (!sock) return false;
+  const uid = String(userId);
+  const listeners = _attachedListeners.get(sock);
+  const listener = listeners?.get(uid);
+  if (listener) {
+    try { sock.ev?.off?.("messages.upsert", listener); } catch { }
+    listeners.delete(uid);
+  }
+  const attached = _attached.get(sock);
+  if (attached) {
+    attached.delete(uid);
+    if (!attached.size) _attached.delete(sock);
+  }
+  if (listeners && !listeners.size) _attachedListeners.delete(sock);
+  return Boolean(listener);
 }
 
 async function handleReaction({ userId, sock, logger, baileys, cfg, reaction, reactorKey }) {

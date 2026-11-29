@@ -4,13 +4,12 @@ import {readFile, open} from 'node:fs/promises';
 import {spawn} from 'node:child_process';
 import {timingSafeEqual, randomBytes} from 'node:crypto';
 import {setDefaultResultOrder} from 'node:dns';
-import {waitForReachable} from './tunnel-health.mjs';
 setDefaultResultOrder('ipv4first');
 import {dirname,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createServerFiles} from './files.mjs';
 import {downloadPublicRepo} from './repository-download.mjs';
-import {startTunnel,tunnelPassword,tunnelProvider,stopTunnel} from './tunnel.mjs';
+import {stopTunnel} from './tunnel.mjs';
 import {resolveWorkRoot,workRoots,readProjectMeta} from './root-detect.mjs';
 
 const here=dirname(fileURLToPath(import.meta.url));
@@ -56,10 +55,11 @@ async function launch(settings){if(started)throw Error('already started');starte
  await new Promise((ok,fail)=>{server.once('error',fail);server.listen(0,'127.0.0.1',ok)});
  const port=server.address().port;
  const timer=()=>{let ms=expiry-Date.now();if(ms<=0)return stop();setTimeout(timer,Math.min(ms,2147483647)).unref()};timer();
- const useLocalOnly=settings.localOnly===true || !(process.env.ENABLE_TUNNEL === '1' && process.env.DISABLE_TUNNEL !== '1');
- const url=useLocalOnly ? `http://127.0.0.1:${port}` : await startTunnel(port,{info(){}},url=>{try{process.send?.({type:'url',url})}catch{}},url=>waitForReachable(url,probePath));
- if(!url||(!useLocalOnly&&!/^https:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(url))){try{process.send?.({type:'error',message:'تعذر إنشاء رابط HTTPS تم التحقق منه. فعّل ENABLE_TUNNEL=1 أو استخدم /srv على الرابط العام للبوت'})}catch{}return stop()}
- try{process.send?.({type:'ready',url,port,provider:tunnelProvider(),password:tunnelPassword(),...(settings.localOnly===true?{probePath}:{})})}catch{};
+ // الخدمة المستقلة محلية فقط؛ الرابط العام canonical هو /srv فوق نفق البوت الموحد.
+ // لا نعيد أبداً عنوان loopback أو منفذاً داخلياً إلى أي مستهلك كرابط.
+ const url=null;
+ if(settings.localOnly!==true){try{process.send?.({type:'error',message:'لوحة السيرفر تُفتح من /srv على رابط HTTPS العام الموحد'})}catch{}return stop()}
+ try{process.send?.({type:'ready',url,port,provider:null,password:null,probePath})}catch{};
 }
 
 async function doctor(root,log,roots){

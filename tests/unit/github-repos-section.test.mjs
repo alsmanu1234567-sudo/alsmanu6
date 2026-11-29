@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createDeveloperWeb } from "../../dist/developer-web.mjs";
 import { createBackupService } from "../../services/developer/backup-service.mjs";
+import { enableTestPublicLink, disableTestPublicLink } from "./public-link-fixture.mjs";
 
 function mount({ repos = [], status = null, onRepos = null } = {}) {
   const sent = [];
@@ -20,8 +21,7 @@ function mount({ repos = [], status = null, onRepos = null } = {}) {
     getReplies: () => [], setReplies: () => { }, guardExport: () => ({}),
     guardImport: () => ({}), guardUsers: () => [], github,
   });
-  const old = process.env.WEBAPP_URL;
-  process.env.WEBAPP_URL = "https://example.org";
+  enableTestPublicLink();
   const dev = createDeveloperWeb({
     developerId: "7", backup, github,
     ai: { key: () => "", model: () => "m" },
@@ -29,8 +29,8 @@ function mount({ repos = [], status = null, onRepos = null } = {}) {
     stats: () => ({}),
   });
   dev.register(app);
-  process.env.WEBAPP_URL = old;
   const token = new URL(dev.issue("7")).hash.slice(1);
+  disableTestPublicLink();
   const call = async (method, pathWithQuery) => {
     const [path, qstr = ""] = pathWithQuery.split("?");
     const handlers = routes.get(method + " " + path);

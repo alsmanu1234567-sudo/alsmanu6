@@ -43,64 +43,58 @@ export function userForToken(token) {
   return tokens[String(token)] || null;
 }
 
-// اكتشاف رابط الاستضافة تلقائياً من متغيرات البيئة الشائعة — بدون أي إعداد خارجي.
-// الوضع الخفيف لا يستخدم Cloudflare/tunnelmole/localtunnel افتراضياً؛ الرابط
-// الثابت المكتشف من منفذ الاستضافة يتقدم دائماً، والنفق لا يُستخدم إلا إذا
-// فعّل المشغّل ENABLE_TUNNEL=1 صراحةً.
+// المصدر الوحيد للرابط العام هو Cloudflare Quick Tunnel الموثّق.
+// لا نقرأ إعداداً خارجياً للرابط ولا نُحوّل منفذاً محلياً إلى رابط معلن.
 export function tunnelEnabled() {
-  return process.env.ENABLE_TUNNEL === "1" && process.env.DISABLE_TUNNEL !== "1";
+  return process.env.DISABLE_TUNNEL !== "1";
+}
+
+function normalizePublicUrl(value) {
+  const raw = String(value || "").trim().replace(/\/+$/, "");
+  if (!raw) return null;
+  const authority = raw.match(/^https:\/\/([^/?#]+)/i)?.[1] || "";
+  if (authority.includes(":")) return null;
+  try {
+    const parsed = new URL(raw);
+    const host = String(parsed.hostname || "").toLowerCase();
+    if (parsed.protocol !== "https:" || parsed.port || parsed.username || parsed.password || parsed.search || parsed.hash || parsed.pathname !== "/") return null;
+    if (!/^[a-z0-9-]+\.trycloudflare\.com$/i.test(host)) return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+export function isSafePublicBase(value) {
+  return Boolean(normalizePublicUrl(value));
 }
 
 export function webappBaseUrl() {
-  const env = process.env;
-  let url =
-    env.WEBAPP_URL ||
-    env.PUBLIC_URL ||
-    env.RENDER_EXTERNAL_URL ||
-    (env.RAILWAY_PUBLIC_DOMAIN ? `https://${env.RAILWAY_PUBLIC_DOMAIN}` : null) ||
-    (env.RAILWAY_STATIC_URL ? `https://${env.RAILWAY_STATIC_URL}` : null) ||
-    (env.KOYEB_PUBLIC_DOMAIN ? `https://${env.KOYEB_PUBLIC_DOMAIN}` : null) ||
-    (env.FLY_APP_NAME ? `https://${env.FLY_APP_NAME}.fly.dev` : null) ||
-    (env.VERCEL_URL ? `https://${env.VERCEL_URL}` : null) ||
-    (env.HEROKU_APP_NAME ? `https://${env.HEROKU_APP_NAME}.herokuapp.com` : null) ||
-    // رابط IP:port الخفيف المكتشف من منفذ الاستضافة
-    globalThis.__STABLE_BASE__ ||
-    // رابط النفق — opt-in فقط
-    (tunnelEnabled() ? globalThis.__FW_PUBLIC_URL : null) ||
-    null;
-  if (url) {
-    url = String(url).trim().replace(/\/+$/, "");
-    if (!/^https?:\/\//i.test(url)) url = "https://" + url;
-  }
-  return url;
+  if (!tunnelEnabled() || globalThis.__FW_PUBLIC_TRUSTED !== true) return null;
+  return normalizePublicUrl(globalThis.__FW_PUBLIC_URL);
 }
 
 export function webappUrlFor(uid) {
   const tok = tokenForUser(uid);
   const base = webappBaseUrl();
-  const stable = globalThis.__STABLE_BASE__;
-  // الرابط الثابت لا يحتاج علم tunnel-trusted؛ علم الثقة يخص النفق وحده.
-  if (base && (base === stable || globalThis.__FW_PUBLIC_TRUSTED !== false)) {
-    return `${base}/webapp?token=${tok}`;
-  }
-  return null;
+  if (!base) return null;
+  return `${base}/webapp?token=${tok}`;
 }
 
 /** الرابط العام الموحّد لأي صفحة (كل أزرار البوت تستخدمه). */
 export function publicUrlFor(path = "/webapp", token = null) {
   const base = webappBaseUrl();
-  const stable = globalThis.__STABLE_BASE__;
-  if (base !== stable && globalThis.__FW_PUBLIC_TRUSTED === false) return null;
   if (!base) return null;
-  const p = String(path || "/").startsWith("/") ? path : "/" + path;
+  const rawPath = String(path || "/");
+  if (/^https?:\/\//i.test(rawPath) || rawPath.includes("//") || rawPath.includes("#")) return null;
+  const p = rawPath.startsWith("/") ? rawPath : "/" + rawPath;
   const sep = p.includes("?") ? "&" : "?";
   return token ? `${base}${p}${sep}token=${encodeURIComponent(token)}` : `${base}${p}`;
 }
 
-// رابط محلي (fallback عند غياب رابط عام) — يُعرض كنص للمستخدم
-export function webappLocalUrlFor(uid, port) {
-  const p = port || process.env.PORT || 3000;
-  return `http://localhost:${p}/webapp?token=${tokenForUser(uid)}`;
+// لا يوجد fallback إلى localhost أو IP:port؛ قبل جاهزية النفق تكون النتيجة null.
+export function webappLocalUrlFor() {
+  return null;
 }
 
 // ═══════════════════════════════════════════════════════════════════

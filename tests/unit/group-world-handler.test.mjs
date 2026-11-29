@@ -7,6 +7,7 @@ import { setGroupWorldDeps, handleGroupWorldMessage, sameWhatsAppIdentity } from
 import { createGroupWorldService } from "../../dist/services/groups/group-world-service.mjs";
 import { createGroupWorldStore } from "../../dist/services/groups/group-world-store.mjs";
 import { setInteractiveBaileysForTests } from "../../services/interactive.js";
+import { enableTestPublicLink, disableTestPublicLink } from "./public-link-fixture.mjs";
 
 const identity = (value) => value;
 let generatedMessageId = 0;
@@ -279,7 +280,7 @@ test('XO resumes the stuck game and text fallback works if button relay fails', 
 });
 
 test('group XO command sends a shared game to the group without private messages', async t=>{
-  const {service,sock,sent}=await setup(t);const old=process.env.WEBAPP_URL;process.env.WEBAPP_URL='https://example.test';t.after(()=>{if(old===undefined)delete process.env.WEBAPP_URL;else process.env.WEBAPP_URL=old});
+  const {service,sock,sent}=await setup(t);enableTestPublicLink();t.after(()=>disableTestPublicLink());
   const destinations=[];const relay=sock.relayMessage,send=sock.sendMessage;
   sock.relayMessage=async(j,...args)=>{destinations.push(j);return relay(j,...args)};
   sock.sendMessage=async(j,...args)=>{destinations.push(j);return send(j,...args)};
@@ -290,6 +291,6 @@ test('group XO command sends a shared game to the group without private messages
   assert.equal((await service.getGroup(GROUP)).games.filter(g=>g.status==='active').length,0);
 });
 
-test('group .لودو sends the rich multiplayer game to the group',async t=>{const {sock,sent}=await setup(t);const old=process.env.WEBAPP_URL;process.env.WEBAPP_URL='https://example.test';t.after(()=>{if(old===undefined)delete process.env.WEBAPP_URL;else process.env.WEBAPP_URL=old});const dest=[];const relay=sock.relayMessage,send=sock.sendMessage;sock.relayMessage=async(j,...x)=>{dest.push(j);return relay(j,...x)};sock.sendMessage=async(j,...x)=>{dest.push(j);return send(j,...x)};await handleGroupWorldMessage('web-owner',sock,message('ludo-command','.لودو'),'notify');assert(dest.length>=2);assert(dest.every(x=>x===GROUP));assert(sent.some(x=>x.rawInteractive?.botForwardedMessage));assert(sent.some(x=>x.text?.includes('/ludo#')))});
+test('group .لودو sends the rich multiplayer game to the group',async t=>{const {sock,sent}=await setup(t);enableTestPublicLink();t.after(()=>disableTestPublicLink());const dest=[];const relay=sock.relayMessage,send=sock.sendMessage;sock.relayMessage=async(j,...x)=>{dest.push(j);return relay(j,...x)};sock.sendMessage=async(j,...x)=>{dest.push(j);return send(j,...x)};await handleGroupWorldMessage('web-owner',sock,message('ludo-command','.لودو'),'notify');assert(dest.length>=2);assert(dest.every(x=>x===GROUP));assert(sent.some(x=>x.rawInteractive?.botForwardedMessage));assert(sent.some(x=>x.text?.includes('/ludo#')))});
 
 test('Seaavey slot and duel commands execute in group, disabled world blocks both',async t=>{const {service,sock,sent}=await setup(t);await handleGroupWorldMessage('web-owner',sock,message('slot-new','.سلوت',{fromMe:false,participant:MEMBER}), 'notify');assert.match(sent.at(-1).text,/ماكينة الحظ/);const challenge=message('duel-new','.مبارزة @249000000002',{fromMe:false,participant:OWNER_LID});challenge.message={extendedTextMessage:{text:'.مبارزة @249000000002',contextInfo:{mentionedJid:[MEMBER]}}};await handleGroupWorldMessage('web-owner',sock,challenge,'notify');assert.match(sent.at(-1).text,/تحدى/);await handleGroupWorldMessage('web-owner',sock,message('duel-accept','.مبارزة قبول',{fromMe:false,participant:MEMBER}),'notify');assert.match(sent.at(-1).text,/بدأت المبارزة/);await handleGroupWorldMessage('web-owner',sock,message('duel-move','.مبارزة هجوم',{fromMe:false,participant:OWNER_LID}),'notify');assert.match(sent.at(-1).text,/ضرر/);await service.setEnabled(GROUP,false,'web-owner');const n=sent.length;await handleGroupWorldMessage('web-owner',sock,message('slot-disabled','.سلوت',{fromMe:false,participant:MEMBER}),'notify');assert.equal(sent.length,n)});

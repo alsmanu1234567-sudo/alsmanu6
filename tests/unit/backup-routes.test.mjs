@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createBackupService } from '../../services/developer/backup-service.mjs';
 import { createDeveloperWeb } from '../../dist/developer-web.mjs';
+import { enableTestPublicLink, disableTestPublicLink } from './public-link-fixture.mjs';
 
 function harness() {
   const state = {
@@ -35,8 +36,7 @@ function harness() {
 }
 
 function mount(backup) {
-  const old = process.env.WEBAPP_URL;
-  process.env.WEBAPP_URL = 'https://example.org';
+  enableTestPublicLink();
   const routes = new Map();
   const app = { get: (p, ...h) => routes.set('GET ' + p, h), post: (p, ...h) => routes.set('POST ' + p, h) };
   const dev = createDeveloperWeb({
@@ -57,7 +57,7 @@ function mount(backup) {
     };
     const req = { method, headers: { 'x-developer-token': token }, body, query: {}, params: {} };
     await handlers[handlers.length - 1](req, res);
-    process.env.WEBAPP_URL = old;
+    disableTestPublicLink();
     return { code: res.code, data: res.payload };
   };
   return { call, token, dev };

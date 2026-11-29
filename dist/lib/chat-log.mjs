@@ -384,5 +384,17 @@ export function listUids() {
   } catch { return []; }
 }
 
+/** يفصل مرجع السوكت عن كل السجلات عند انتهاء عمره؛ الرسائل النصية تبقى متاحة. */
+export function detachSocket(sock) {
+  if (!sock) return 0;
+  let detached = 0;
+  for (const map of _chats.values()) {
+    for (const chat of map.values()) {
+      if (chat?.sock === sock) { chat.sock = null; detached++; }
+    }
+  }
+  return detached;
+}
+
 /** لأغراض الاختبارات. */
 export function _resetChatLog() { _chats.clear(); }

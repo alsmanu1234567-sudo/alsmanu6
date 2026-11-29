@@ -1,4 +1,4 @@
-// tests/unit/webapp-url.test.mjs — رابط عام خفيف موحّد لكل الويب آب
+// tests/unit/webapp-url.test.mjs — سياسة الرابط العام الموحد
 import test from "node:test";
 import assert from "node:assert/strict";
 import { webappUrlFor, webappBaseUrl, tokenForUser, publicUrlFor, tunnelEnabled } from "../../dist/webapp-auth.mjs";
@@ -11,13 +11,17 @@ const ENV_KEYS = [
 ];
 const savedEnv = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]));
 
-const clear = () => {
+function clear() {
   for (const key of ENV_KEYS) delete process.env[key];
-  delete globalThis.__STABLE_BASE__;
   delete globalThis.__FW_PUBLIC_URL;
   delete globalThis.__FW_PUBLIC_TRUSTED;
-  delete globalThis.__PUBLIC_LINK_KIND__;
-};
+  delete globalThis.__FW_TUNNEL_PROVIDER;
+}
+function verified(url = "https://abc123.trycloudflare.com") {
+  globalThis.__FW_PUBLIC_URL = url;
+  globalThis.__FW_PUBLIC_TRUSTED = true;
+  globalThis.__FW_TUNNEL_PROVIDER = "cloudflare-quick-tunnel";
+}
 
 test.after(() => {
   clear();
@@ -27,56 +31,69 @@ test.after(() => {
   }
 });
 
-test("الوضع الافتراضي لا يستخدم النفق ويجعل الرابط الثابت أولوية", () => {
+test("لا يوجد fallback من البيئة أو من منفذ محلي", () => {
   clear();
-  globalThis.__FW_PUBLIC_URL = "https://old-tunnel.example";
-  globalThis.__FW_PUBLIC_TRUSTED = true;
-  globalThis.__STABLE_BASE__ = "http://92.118.206.4:30242";
-
-  assert.equal(tunnelEnabled(), false);
-  assert.equal(webappBaseUrl(), "http://92.118.206.4:30242");
-  const url = webappUrlFor(UID);
-  assert.match(url, /^http:\/\/92\.118\.206\.4:30242\/webapp\?token=/);
-  assert.ok(url.includes(tokenForUser(UID)));
-});
-
-test("رابط الاستضافة المضبوط يسبق الرابط الثابت", () => {
-  clear();
-  process.env.WEBAPP_URL = "https://bot.example.com/";
-  globalThis.__STABLE_BASE__ = "http://92.118.206.4:30242";
-  assert.equal(webappBaseUrl(), "https://bot.example.com");
-  assert.match(webappUrlFor(UID), /^https:\/\/bot\.example\.com\/webapp\?token=/);
-});
-
-test("النفق لا يعود إلا مع ENABLE_TUNNEL=1 وبلا رابط ثابت", () => {
-  clear();
-  process.env.ENABLE_TUNNEL = "1";
-  globalThis.__FW_PUBLIC_URL = "https://alsmanu6.loca.lt";
-  globalThis.__FW_PUBLIC_TRUSTED = true;
+  process.env.WEBAPP_URL = "https://manual.example.com";
+  process.env.PUBLIC_URL = "http://127.0.0.1:5000";
   assert.equal(tunnelEnabled(), true);
-  assert.equal(webappBaseUrl(), "https://alsmanu6.loca.lt");
-  assert.match(webappUrlFor(UID), /^https:\/\/alsmanu6\.loca\.lt\/webapp\?token=/);
+  assert.equal(webappBaseUrl(), null);
+  assert.equal(webappUrlFor(UID), null);
 });
 
-test("رابط ميت معلن من النفق لا ينتج رابطاً عند فشل التحقق", () => {
+test("الرابط الموثّق من Cloudflare هو الأساس الوحيد لكل الصفحات", () => {
   clear();
-  process.env.ENABLE_TUNNEL = "1";
-  globalThis.__FW_PUBLIC_URL = "https://dead-tunnel.example";
+  verified();
+  assert.equal(webappBaseUrl(), "https://abc123.trycloudflare.com");
+  const web = webappUrlFor(UID);
+  assert.match(web, /^https:\/\/abc123\.trycloudflare\.com\/webapp\?token=/);
+  assert.ok(web.includes(tokenForUser(UID)));
+  assert.equal(publicUrlFor("/dev"), "https://abc123.trycloudflare.com/dev");
+  assert.equal(publicUrlFor("srv?k=x"), "https://abc123.trycloudflare.com/srv?k=x");
+  assert.equal(publicUrlFor("/webapp", "tok"), "https://abc123.trycloudflare.com/webapp?token=tok");
+});
+
+test("أي IP أو منفذ خام أو مزوّد آخر يُرفض حتى لو عُلّم الرابط موثوقاً", () => {
+  for (const url of [
+    "http://127.0.0.1:5000",
+    "https://127.0.0.1:5000",
+    "https://92.118.206.4:30242",
+    "https://localhost:5000",
+    "https://manual.example.com",
+    "https://abc123.trycloudflare.com:443",
+    "https://abc123.trycloudflare.com/path",
+    "https://user:pass@abc123.trycloudflare.com",
+  ]) {
+    clear();
+    verified(url);
+    assert.equal(webappBaseUrl(), null, url);
+    assert.equal(webappUrlFor(UID), null, url);
+  }
+});
+
+test("لا يُستخدم الرابط قبل نجاح الفحص أو بعد سقوطه", () => {
+  clear();
+  globalThis.__FW_PUBLIC_URL = "https://abc123.trycloudflare.com";
+  globalThis.__FW_PUBLIC_TRUSTED = false;
+  assert.equal(webappBaseUrl(), null);
+  assert.equal(publicUrlFor("/dev"), null);
+  verified();
+  assert.ok(webappUrlFor(UID));
   globalThis.__FW_PUBLIC_TRUSTED = false;
   assert.equal(webappUrlFor(UID), null);
 });
 
-test("publicUrlFor يستخدم نفس الأساس الخفيف لكل الصفحات", () => {
+test("لا يمكن تمرير رابط خارجي كمسار إلى publicUrlFor", () => {
   clear();
-  globalThis.__STABLE_BASE__ = "http://92.118.206.4:30242";
-  assert.equal(publicUrlFor("/dev"), "http://92.118.206.4:30242/dev");
-  assert.equal(publicUrlFor("developer-console#x"), "http://92.118.206.4:30242/developer-console#x");
-  assert.match(publicUrlFor("/webapp", "tok"), /\/webapp\?token=tok$/);
+  verified();
+  assert.equal(publicUrlFor("https://evil.example/"), null);
+  assert.equal(publicUrlFor("//evil.example/"), null);
 });
 
-test("بلا أي رابط عام يعيد null بدل رابط مكسور", () => {
+test("إيقاف المزوّد هو حالة fail-closed فقط", () => {
   clear();
-  assert.equal(webappUrlFor(UID), null);
+  process.env.ENABLE_TUNNEL = "0";
+  assert.equal(tunnelEnabled(), true);
+  process.env.DISABLE_TUNNEL = "1";
+  assert.equal(tunnelEnabled(), false);
   assert.equal(webappBaseUrl(), null);
-  assert.equal(publicUrlFor("/dev"), null);
 });

@@ -11,7 +11,7 @@
 
 import http from "http";
 import { randomBytes } from "crypto";
-import {webappBaseUrl} from "./webapp-auth.mjs";
+import {webappBaseUrl, isSafePublicBase} from "./webapp-auth.mjs";
 
 let _bot = null;
 export function setSiteGeneratorBot(bot) { _bot = bot; }
@@ -192,11 +192,11 @@ export function isCodeActive(code) { return _sites.has(code); }
 export function listSites() { return Array.from(_sites.values()); }
 
 export function sitePublicBaseUrl() {
-  const replit = (process.env.REPLIT_DOMAINS || '').split(',')[0].trim();
-  const base = webappBaseUrl() || (replit ? `https://${replit}` : '');
-  let url; try {url = new URL(base)} catch {throw new Error('لا يوجد رابط عام للموقع؛ اضبط WEBAPP_URL على عنوان HTTPS العام للبوت');}
-  if (!['http:','https:'].includes(url.protocol) || ['localhost','127.0.0.1','::1','[::1]','0.0.0.0'].includes(url.hostname)) throw new Error('اضبط WEBAPP_URL على عنوان عام يمكن للزوار الوصول إليه');
-  return base.replace(/\/+$/, '');
+  const base = webappBaseUrl();
+  let url;
+  try { url = new URL(base || ""); } catch { throw new Error('رابط HTTPS العام لم يجهز بعد؛ انتظر نجاح الفحص التلقائي'); }
+  if (!isSafePublicBase(url.origin)) throw new Error('رابط المزوّد العام غير صالح');
+  return url.origin;
 }
 
 export function generateRandomCode() {

@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
 import * as chatLogMod from "./lib/chat-log.mjs";
 import * as voRam from "./lib/vo-ram.mjs";
-import { tokenForUser, ownerUid } from "./webapp-auth.mjs";
+import { tokenForUser, ownerUid, webappBaseUrl, isSafePublicBase } from "./webapp-auth.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = join(__dirname, "..", "data");
@@ -261,7 +261,7 @@ document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{
 });
 async function boot(){
   try{const s=await api('/api/dev/state');
-    $('state').innerHTML='الإصدار <b>'+esc(s.version)+'</b> · تشغيل '+Math.round(s.uptimeSec/60)+' د · رسائل '+s.messages+' · محادثات '+s.chats+' · صنبور '+(s.tap&&s.tap.tapInstalled?'<span class="ok">✅</span>':'<span class="bad">❌</span>')+(s.stableBase?' · رابط ثابت <span class="ok">'+esc(s.stableBase)+'</span>':' · <span class="warn">بلا رابط ثابت</span>');
+    $('state').innerHTML='الإصدار <b>'+esc(s.version)+'</b> · تشغيل '+Math.round(s.uptimeSec/60)+' د · رسائل '+s.messages+' · محادثات '+s.chats+' · صنبور '+(s.tap&&s.tap.tapInstalled?'<span class="ok">✅</span>':'<span class="bad">❌</span>')+(s.publicBase?' · رابط HTTPS موثّق <span class="ok">'+esc(s.publicBase)+'</span>':' · <span class="warn">بانتظار رابط HTTPS موثّق</span>');
     await loadChats();
   }catch(e){$('state').innerHTML='<span class="bad">'+esc(e.message)+'</span>'}
 }
@@ -387,11 +387,11 @@ export function registerDevConsole(app, deps = {}) {
     // [v8.48.0] إعدادات المجموعة داخل اللوحة + رابط لوحة السيرفر الدائم
     let _webToken = "";
     try { _webToken = tokenForUser(ownerUid()) || ""; } catch { }
-    // [v8.52.0] النفق أولاً — رابط واحد لكل الويب آب
-    const _base = globalThis.__FW_PUBLIC_URL || globalThis.__STABLE_BASE__ || "";
+    // رابط واحد موثّق من Cloudflare Quick Tunnel لكل الواجهات.
+    const _base = webappBaseUrl() || "";
     res.end(pageHtml(key, {
       groupsUrl: _base && _webToken ? `${_base}/group-world?token=${_webToken}` : "",
-      srvUrl: `${_base || ""}/srv?k=${key}`,
+      srvUrl: _base ? `${_base}/srv?k=${key}` : null,
     }));
   });
 
@@ -408,7 +408,7 @@ export function registerDevConsole(app, deps = {}) {
       chats: chats.length,
       messages: chats.reduce((n, c) => n + (c.count || 0), 0),
       tap,
-      stableBase: globalThis.__STABLE_BASE__ || null,
+      publicBase: webappBaseUrl() || null,
       voRam: (() => { try { return voRam.stats(); } catch { return null; } })(),
       autoHits: globalThis.__DEV_AUTO_HITS__ || 0,
     };
@@ -576,20 +576,25 @@ export function registerDevConsole(app, deps = {}) {
 }
 
 // ─── أمر تيليجرام /panel وأمر /devkey ─────────────────────────────
-export function panelCommandText({ base, username, key } = {}) {
+export function panelCommandText({ base, key } = {}) {
   const k = key || devKey();
-  const entry = username ? `https://t.me/${String(username).replace(/^@/, "")}?start=panel` : null;
-  const lines = ["🖥️ *روابطك الدائمة*"];
-  if (base) {
-    lines.push("", `🛠️ *لوحة المطوّر:* ${base}/dev?k=${k}`);
-    lines.push(`🖥️ *لوحة السيرفر الأصلية (إيقاف/تشغيل/ملفات):* ${globalThis.__PANEL_ENTRY__ ? globalThis.__PANEL_ENTRY__() : base + "/srv?k=" + k}`);
+  let safeBase = null;
+  try {
+    if (isSafePublicBase(base)) safeBase = new URL(String(base)).origin;
+  } catch {}
+  const lines = ["🖥️ *روابط الواجهات الحالية*"];
+  if (safeBase) {
+    lines.push("", `🛠️ *لوحة المطوّر:* ${safeBase}/dev?k=${k}`);
+    const panel = globalThis.__PANEL_ENTRY__ ? globalThis.__PANEL_ENTRY__() : safeBase + "/srv?k=" + k;
+    let safePanel = null;
+    try { const u = new URL(String(panel || "")); if (u.protocol === "https:" && !u.port && !u.username && !u.password && isSafePublicBase(u.origin)) safePanel = u.href; } catch {}
+    if (safePanel) lines.push(`🖥️ *لوحة السيرفر الأصلية (إيقاف/تشغيل/ملفات):* ${safePanel}`);
     let _wt = "";
     try { _wt = tokenForUser(ownerUid()) || ""; } catch { }
-    if (_wt) lines.push(`📱 *الويب آب (المجموعات والردود):* ${base}/webapp?token=${_wt}`);
+    if (_wt) lines.push(`📱 *الويب آب (المجموعات والردود):* ${safeBase}/webapp?token=${_wt}`);
   }
   else lines.push("", "⚠️ لا يوجد رابط عام الآن — البوت يحاول إنشاء واحد، وسيصلك تلقائياً.");
-  if (entry) lines.push("", `📌 *مدخل ثابت لا يتغيّر أبداً:* ${entry}`, "افتحه في أي وقت وسيرسل لك الرابط الحالي.");
-  lines.push("", "ℹ️ الرابط الثابت (منفذ الاستضافة) لا يتغيّر إلا عند تغيّر IP السيرفر أو توقّف البوت.");
+  lines.push("", "ℹ️ الرابط المرسل هنا HTTPS موثّق من المزوّد المجاني؛ عند تجديد النفق يُلغى القديم ويُرسل الرابط الجديد فقط.");
   return lines.join("\n");
 }
 

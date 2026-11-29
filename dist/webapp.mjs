@@ -9,7 +9,7 @@ import { createZip, readZip } from "../services/zip-lite.mjs";
 // تعمل داخل نفس خادم البوت — لا تحتاج أي شيء خارجي
 // كل مستخدم يرى بياناته فقط عبر token خاص به
 // ═══════════════════════════════════════════════════════════════════
-import { userForToken, resolveUid, webappOpenWithoutToken, ownerUid } from "./webapp-auth.mjs";
+import { userForToken, resolveUid, webappOpenWithoutToken, ownerUid, webappBaseUrl } from "./webapp-auth.mjs";
 import * as MemberCard from "./lib/member-card.mjs";
 import * as TgSend from "./lib/tg-send.mjs";
 import {
@@ -1083,23 +1083,23 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     }
   });
 
-  // [v8.52.0] تشخيص الرابط الموحّد — افتحه لتعرف أي رابط يُستخدم فعلاً
+  // تشخيص الرابط الموحّد — لا يعرض أي أساس محلي أو IP:PORT.
   app.get("/api/webapp/link", async (_req, res) => {
-    const out = { ok: true, tunnel: null, stable: null, base: null, kind: null, probe: null, providers: {} };
+    const out = { ok: true, base: null, provider: null, verified: false, probe: null };
     try {
       const T = await import("./tunnel.mjs");
-      out.tunnel = T.tunnelUrl?.() || null;
-      out.providers = { provider: T.tunnelProvider?.() || null, health: T.tunnelHealth?.() || null };
-    } catch (e) { out.providers = { error: String(e?.message || e) }; }
-    try { out.stable = globalThis.__STABLE_BASE__ || null; } catch {}
-    try { out.base = webappBaseUrl(); } catch {}
-    out.kind = out.tunnel ? "tunnel" : out.stable ? "ip-port" : null;
-    if (out.base) {
+      out.provider = T.tunnelProvider?.() || null;
+      out.base = webappBaseUrl();
+      out.verified = Boolean(out.base && T.tunnelHealth?.().verified === true);
+    } catch (e) { out.error = String(e?.message || e); }
+    if (out.base && out.verified) {
       try {
         const t0 = Date.now();
         const r = await fetch(out.base + "/healthz", { signal: AbortSignal.timeout(8000) });
-        out.probe = { status: r.status, ms: Date.now() - t0 };
-      } catch (e) { out.probe = { error: String(e?.message || e) }; }
+        const body = await r.json().catch(() => null);
+        out.probe = { status: r.status, ok: body?.ok === true, ms: Date.now() - t0 };
+        if (!r.ok || body?.ok !== true) { out.base = null; out.verified = false; }
+      } catch (e) { out.base = null; out.verified = false; out.probe = { error: String(e?.message || e) }; }
     }
     res.json(out);
   });

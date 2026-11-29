@@ -1,6 +1,6 @@
 import {randomBytes} from 'node:crypto';
 import {quickReply,urlButton,sendInteractive} from './interactive.js';
-import {webappBaseUrl} from '../dist/webapp-auth.mjs';
+import {webappBaseUrl,isSafePublicBase} from '../dist/webapp-auth.mjs';
 
 const TTL=30*60*1000, MAX=500;
 const code=()=>randomBytes(18).toString('base64url');
@@ -21,7 +21,7 @@ async function privateLink(g,p){
   if(g.fallback!==false) await g.sock.sendMessage(p.jid,{text:String(g.fallbackText||fallbackDefault).replaceAll('_get',link)});
 }
 export async function startMultiplayer({sock,chatId,ownerId,playerId,playerName,opponentId,opponentName,baseUrl=webappBaseUrl(),fallback=true,fallbackText='',hooks=null}){
-  prune();if(!baseUrl || !/^https:\/\//i.test(baseUrl))throw Error('اللعبة تحتاج رابط ويب عام HTTPS يعمل من الهاتف');
+  prune();if(!baseUrl || !isSafePublicBase(baseUrl))throw Error('اللعبة تحتاج رابط HTTPS موثّقاً من المزوّد العام');
   if(!chatId?.endsWith('@g.us'))throw Error('اللعبة بين شخصين تحتاج مجموعة ومنشن للخصم');
   if(!playerId||!opponentId||same(playerId,opponentId))throw Error('منشن عضواً آخر للعب');
   if(games.size>=MAX)throw Error('عدد الألعاب كبير؛ حاول لاحقاً');

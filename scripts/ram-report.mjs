@@ -55,7 +55,7 @@ function nodeProcesses() {
       if (!/^\d+$/.test(pid)) continue;
       let cmd = "";
       try { cmd = readFileSync(`/proc/${pid}/cmdline`, "utf8").replace(/\0/g, " ").trim(); } catch { continue; }
-      if (!/node|cloudflared|lt\b|localtunnel/i.test(cmd)) continue;
+      if (!/node|cloudflared/i.test(cmd)) continue;
       list.push({ pid: Number(pid), rssMb: readRssMb(pid), cmd: cmd.slice(0, 110) });
     }
   } catch { }

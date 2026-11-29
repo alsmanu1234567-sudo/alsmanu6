@@ -3,7 +3,7 @@
 //
 // المشكلة: لوحة السيرفر (bol/server-control) تعمل على منفذ داخلي لا يُرى من
 // الخارج إلا عبر نفق مؤقت يموت ⇒ رابطها يتغيّر دائماً.
-//   الحل: البوت نفسه (على الرابط الثابت) يخدمها عبر /srv:
+//   الحل: البوت نفسه (على رابط HTTPS الموحّد) يخدمها عبر /srv:
 //     • /srv          — لوحة دائمة: حالة + إيقاف/تشغيل/إعادة تشغيل.
 //     • /srv/panel/*  — وكيل كامل للوحة السيرفر الأصلية (يحقن توكن التحكم).
 //   نفس المفتاح الثابت (?k=) الذي يفتح لوحة المطوّر.
@@ -13,6 +13,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { devKey } from "./dev-console.mjs";
+import { webappBaseUrl } from "./webapp-auth.mjs";
 import { detectPanelPort, readConfig as readKeepaliveConfig, writeConfig as writeKeepaliveConfig, listListeningPorts } from "./lib/panel-keepalive.mjs";
 
 const PANEL_DIR = () => process.env.BOT_SERVER_CONTROL_DIR || "/home/container/bol/server-control";
@@ -281,8 +282,8 @@ a.btn{display:inline-block;text-decoration:none;background:#243052;color:var(--t
 .ok{color:var(--ok)}.bad{color:var(--err)}
 #out{font-size:12.5px;color:var(--mut);margin-top:9px;white-space:pre-wrap}
 </style></head><body>
-<h1>🖥️ لوحة السيرفر — دائمة</h1>
-<div class="mut">هذه الصفحة يعمل منها البوت نفسه ⇒ رابطها لا يتغيّر مع النفق.</div>
+<h1>🖥️ لوحة السيرفر — الرابط الموحد</h1>
+<div class="mut">تعمل هذه الصفحة فوق رابط HTTPS العام الحالي نفسه؛ عند التجديد سيُرسل الرابط الجديد الموثّق فقط.</div>
 
 <div class="card" style="margin-top:11px">
   <div id="state" class="mut">جارٍ القراءة…</div>
@@ -290,7 +291,7 @@ a.btn{display:inline-block;text-decoration:none;background:#243052;color:var(--t
 
 <div class="card">
   <b>لوحة السيرفر الأصلية</b>
-  <div class="mut">كل أدواتها (ملفات/سجل/طرفية/تشغيل) عبر هذا الرابط الدائم نفسه.</div>
+  <div class="mut">كل أدواتها (ملفات/سجل/طرفية/تشغيل) عبر الرابط HTTPS الموثّق نفسه.</div>
   <div class="row">
     <a class="btn" id="lnk-panel" target="_blank" rel="noopener">فتح اللوحة الأصلية</a>
     <button onclick="act('panel-restart')">🔄 إعادة تشغيل اللوحة</button>
@@ -354,7 +355,7 @@ async function refresh(){
       '<div class="k"><span>الذاكرة (RSS)</span><b>'+j.bot.rssMb+' MB</b></div>'+
       '<div class="k"><span>مجلد البوت</span><b style="font-size:11.5px">'+j.paths.bot+'</b></div>'+
       '<div class="k"><span>لوحة السيرفر</span><b class="'+(j.panel.alive?'ok':'bad')+'">'+(j.panel.alive?('تعمل · منفذ '+j.panel.port):'متوقفة')+'</b></div>'+
-      '<div class="k"><span>الرابط الثابت</span><b dir="ltr" style="font-size:11.5px">'+(j.stable.base||'—')+'</b></div>';
+      '<div class="k"><span>رابط HTTPS الموثّق</span><b dir="ltr" style="font-size:11.5px">'+(j.publicLink.base||'بانتظار المزوّد')+'</b></div>';
     $('lnk-panel').href=P('/srv/panel/?k='+encodeURIComponent(KEY));
     $('lnk-dev').href=P('/dev');
     $('lnk-web').href=(j.links.web||'#');
@@ -371,7 +372,7 @@ export function registerServerHub(app, deps = {}) {
   try { mainPort = Number(process.env.PORT || 5000); } catch {}
   const startedAt = Date.now();
 
-  // [v8.48.5] /srv = اللوحة الأصلية نفسها (هي التي تتحكم بالسيرفر كاملاً).
+  // /srv = اللوحة الأصلية نفسها، على رابط HTTPS الموحّد (هي التي تتحكم بالسيرفر كاملاً).
   // مركز الحالة/الأزرار الذي بنيته سابقاً انتقل إلى /hub (ثانوي).
   app.get("/srv", async (req, res) => {
     if (!_keyOk(req)) return res.status(401).send("مفتاح المطوّر مطلوب: أضف ?k=<KEY>");
@@ -440,7 +441,7 @@ export function registerServerHub(app, deps = {}) {
       const auth = await import("./webapp-auth.mjs");
       webToken = auth.tokenForUser(auth.ownerUid()) || "";
     } catch {}
-    const base = globalThis.__FW_PUBLIC_URL || globalThis.__STABLE_BASE__ || "";
+    const base = webappBaseUrl() || "";
     res.json({
       ok: true,
       bot: {
@@ -451,7 +452,7 @@ export function registerServerHub(app, deps = {}) {
         node: process.version,
       },
       panel: { port, alive, tokenSet: Boolean(panelToken()) },
-      stable: { base, kind: globalThis.__FW_PUBLIC_URL ? "tunnel" : globalThis.__STABLE_BASE__ ? "port" : null },
+      publicLink: { base, provider: base ? "cloudflare-quick-tunnel" : null },
       paths: { bot: BOT_DIR(), panel: PANEL_DIR() },
       links: {
         dev: base ? `${base}/dev?k=${key}` : null,
@@ -592,9 +593,9 @@ export function registerServerHub(app, deps = {}) {
     app.get("/sc" + f, (req, res) => _proxy({ ...req, originalUrl: f, url: f }, res, "").catch(() => {}));
   }
 
-  // رابط دخول جاهز للوحة الأصلية (مفتاح المطوّر + توكن اللوحة في #hash)
+  // رابط دخول جاهز للوحة الأصلية (مفتاح المطوّر + توكن اللوحة في #hash) على النفق الموحّد
   globalThis.__PANEL_ENTRY__ = () => {
-    const base = globalThis.__FW_PUBLIC_URL || globalThis.__STABLE_BASE__ || "";
+    const base = webappBaseUrl() || "";
     if (!base) return null;
     const t = panelToken();
     return `${base}/sc?k=${key}${t ? "#" + t : ""}`;

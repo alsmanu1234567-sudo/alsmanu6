@@ -173,10 +173,16 @@ test("installAutomation لا يرمي إن لم يكن الصنبور جاهزا
   assert.doesNotThrow(() => installAutomation({}));
 });
 
-test("panelCommandText يضم الرابط والمدخل الدائم", () => {
-  const txt = panelCommandText({ base: "http://1.2.3.4:30242", username: "MyBot", key: "k123" });
-  assert.match(txt, /http:\/\/1\.2\.3\.4:30242\/dev\?k=k123/);
-  assert.match(txt, /https:\/\/t\.me\/MyBot\?start=panel/);
-  const noBase = panelCommandText({ base: null, username: null, key: "k" });
+test("panelCommandText لا يطبع رابط IP:PORT ويستخدم Cloudflare فقط", () => {
+  const blocked = panelCommandText({ base: "http://1.2.3.4:30242", key: "k123" });
+  assert.doesNotMatch(blocked, /1\.2\.3\.4|30242/);
+  assert.match(blocked, /لا يوجد رابط عام/);
+  const txt = panelCommandText({ base: "https://abc123.trycloudflare.com", key: "k123" });
+  assert.match(txt, /https:\/\/abc123\.trycloudflare\.com\/dev\?k=k123/);
+  const oldPanelEntry = globalThis.__PANEL_ENTRY__;
+  globalThis.__PANEL_ENTRY__ = () => "https://evil.example/panel";
+  try { assert.doesNotMatch(panelCommandText({ base: "https://abc123.trycloudflare.com", key: "k123" }), /evil\.example/); }
+  finally { if (oldPanelEntry === undefined) delete globalThis.__PANEL_ENTRY__; else globalThis.__PANEL_ENTRY__ = oldPanelEntry; }
+  const noBase = panelCommandText({ base: null, key: "k" });
   assert.match(noBase, /لا يوجد رابط عام/);
 });

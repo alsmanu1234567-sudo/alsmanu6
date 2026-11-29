@@ -29,8 +29,5 @@
   "overrides": {
     "form-data": "^4.0.0",
     "request": "npm:@cypress/request@^3.0.0"
-  },
-  "optionalDependencies": {
-    "tunnelmole": "^2.4.3"
   }
 }

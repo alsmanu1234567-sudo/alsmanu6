@@ -2,13 +2,14 @@
 // The WhatsApp rich-response format is undocumented and may not render on all clients.
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { webappBaseUrl } from '../dist/webapp-auth.mjs';
+import { webappBaseUrl, isSafePublicBase } from '../dist/webapp-auth.mjs';
 
 let htmlPromise;
 export function loadXoUltraHtml() {
   return htmlPromise ||= readFile(new URL('../public/xo-ultra.html', import.meta.url), 'utf8');
 }
 export async function sendXoUltra(sock, chatId, {baseUrl = webappBaseUrl(), fallback = true, fallbackText = ""} = {}) {
+  if (baseUrl && !isSafePublicBase(baseUrl)) baseUrl = null;
   const html = await loadXoUltraHtml();
   let richSent = false;
   try { await sendRichXoHtml(sock, chatId, html, '❌⭕ XO ULTRA'); richSent = true; }

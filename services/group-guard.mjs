@@ -2128,6 +2128,46 @@ function registerGuardSocket(userId, sock) {
   }
 }
 
+/** إزالة سوكت مفصول من قائمة التقارير اليومية حتى لا يبقى مرجع قوي له. */
+export function detachGroupGuard({ userId, sock } = {}) {
+  if (!sock) return false;
+  let removed = false;
+  const wanted = userId == null ? null : String(userId);
+  const keys = wanted == null ? [...guardSockets.keys()] : [wanted];
+  for (const key of keys) {
+    const set = guardSockets.get(key);
+    if (!set) continue;
+    if (set.delete(sock)) removed = true;
+    if (!set.size) guardSockets.delete(key);
+  }
+  const byUser = guardListeners.get(sock);
+  if (byUser) {
+    for (const [key, listeners] of [...byUser.entries()]) {
+      if (wanted != null && key !== wanted) continue;
+      for (const [event, listener] of listeners || []) {
+        try { sock.ev?.off?.(event, listener); } catch { }
+      }
+      byUser.delete(key);
+      const set = attached.get(sock);
+      if (set) {
+        set.delete(key);
+        if (!set.size) attached.delete(sock);
+      }
+      removed = true;
+    }
+    if (!byUser.size) guardListeners.delete(sock);
+  } else if (wanted != null) {
+    const set = attached.get(sock);
+    if (set?.delete(wanted)) removed = true;
+    if (set && !set.size) attached.delete(sock);
+  }
+  if (!guardSockets.size && dailyReportTimer) {
+    try { clearInterval(dailyReportTimer); } catch { }
+    dailyReportTimer = null;
+  }
+  return removed;
+}
+
 /** قرار الإرسال: مفعّل + الساعة الآن + لم يُرسل اليوم */
 export function shouldSendDailyReport(cfg, now = new Date(), lastReportDay = "") {
   if (!cfg?.dailyReport) return false;
@@ -2180,6 +2220,7 @@ async function runDailyReports() {
 }
 
 const attached = new WeakMap();
+const guardListeners = new WeakMap(); // sock -> Map(userId -> [[event, listener]])
 
 export function attachGroupGuard({ userId, sock, logger }) {
   if (!sock?.ev?.on) return;
@@ -2188,8 +2229,16 @@ export function attachGroupGuard({ userId, sock, logger }) {
   existing.add(String(userId));
   attached.set(sock, existing);
   registerGuardSocket(userId, sock);
+  const listeners = [];
+  const on = (event, listener) => {
+    sock.ev.on(event, listener);
+    listeners.push([event, listener]);
+  };
+  const byUser = guardListeners.get(sock) || new Map();
+  byUser.set(String(userId), listeners);
+  guardListeners.set(sock, byUser);
 
-  sock.ev.on("messages.upsert", (event) => {
+  on("messages.upsert", (event) => {
     for (const message of event?.messages || []) {
       const groupJid = message?.key?.remoteJid;
       if (!groupJid?.endsWith("@g.us")) continue;
@@ -2236,7 +2285,7 @@ export function attachGroupGuard({ userId, sock, logger }) {
     }
   });
 
-  sock.ev.on("group-participants.update", (event) => {
+  on("group-participants.update", (event) => {
     void handleParticipants({ userId, sock, event, logger }).catch((error) => {
       try { logger?.warn?.({ err: String(error?.message || error).slice(0, 160) }, "[GROUP-GUARD] فشل معالجة حدث الأعضاء"); } catch { }
     });

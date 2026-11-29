@@ -783,15 +783,8 @@ export async function handleForwardCallback(query) {
     const readyUrl = webappUrlFor(uid);
     if (readyUrl && readyUrl.startsWith("https://")) {
       ans("✅ الرابط جاهز");
-      let note = "";
-      try {
-        const t = await import("./tunnel.mjs");
-        if (t.tunnelProvider?.() === "localtunnel" && t.tunnelPassword?.()) {
-          note = "\n\n⚠️ عند أول فتح قد تظهر صفحة تطلب كلمة مرور — أدخل:\n`" + t.tunnelPassword() + "`\n(تُدخل مرة واحدة فقط)";
-        }
-      } catch {}
       await edit(
-        "🌐 *إدارة التحويلات عبر الويب*\n\nالرابط جاهز! اضغط الزر بالأسفل لفتح لوحة الإدارة." + note + "\n\n_رابطك خاص بك — لا تشاركه مع أحد._",
+        "🌐 *إدارة التحويلات عبر الويب*\n\nالرابط HTTPS الموثّق جاهز! اضغط الزر بالأسفل لفتح لوحة الإدارة.\n\n_رابطك خاص بك — لا تشاركه مع أحد._",
         { inline_keyboard: [
           [{ text: "🌐 فتح لوحة الإدارة", web_app: { url: readyUrl } }],
           backHome("fw_menu"),
@@ -1623,11 +1616,61 @@ export async function subscribeForwardChannels(sock) {
 
 // إعادة اشتراك دورية — مدة الاشتراك 90 ثانية فقط
 // [FIX-PER-USER] مؤقّت لكل سوكت بدل مؤقت عام واحد (كان آخر رقم متصل يقتل تجديد البقية)
-const _renewTimers = new Map();
+const _renewTimers = new Map(); // key -> { sock, timer }
+const _renewTimerKeys = new WeakMap();
+let _renewSeq = 0;
+function _renewKey(sock) {
+  if (!sock) return "default";
+  let key = _renewTimerKeys.get(sock);
+  if (!key) {
+    key = _ownNumberOfSock(sock) || `sock-${++_renewSeq}`;
+    _renewTimerKeys.set(sock, key);
+  }
+  return key;
+}
+
+export function stopNewsletterRenewal(sock) {
+  if (!sock) return false;
+  const key = _renewTimerKeys.get(sock) || _ownNumberOfSock(sock) || "default";
+  const entry = _renewTimers.get(key);
+  if (!entry || entry.sock !== sock) return false;
+  try { clearInterval(entry.timer); } catch { }
+  _renewTimers.delete(key);
+  _renewTimerKeys.delete(sock);
+  return true;
+}
+
+/** إزالة كل مراجع سوكت مفصول من سجل التحويلات والنفق العام. */
+export function unregisterForwardSockForSocket(sock, ownerUid = null) {
+  if (!sock) return 0;
+  let removed = 0;
+  for (const [phone, entry] of [..._socksByNumber.entries()]) {
+    if (entry?.sock !== sock) continue;
+    if (ownerUid != null && entry.ownerUid && String(entry.ownerUid) !== String(ownerUid)) continue;
+    _socksByNumber.delete(phone);
+    removed++;
+  }
+  if (_sock === sock) {
+    const next = _socksByNumber.values().next().value;
+    _sock = next?.sock || null;
+  }
+  try {
+    const global = globalThis.__FW_SOCKS;
+    if (global instanceof Map) {
+      for (const [key, value] of [...global.entries()]) if (value === sock) global.delete(key);
+    }
+  } catch { }
+  stopNewsletterRenewal(sock);
+  return removed;
+}
+
 export function startNewsletterRenewal(sock) {
-  const key = _ownNumberOfSock(sock) || "default";
+  if (!sock) return null;
+  const key = _renewKey(sock);
   const prev = _renewTimers.get(key);
-  if (prev) clearInterval(prev);
+  if (prev) {
+    try { clearInterval(prev.timer); } catch { }
+  }
   const timer = setInterval(async () => {
     if (!sock?.subscribeNewsletterUpdates) return;
     const owner = _ownerOfSock(sock);
@@ -1639,7 +1682,9 @@ export function startNewsletterRenewal(sock) {
       try { await sock.subscribeNewsletterUpdates(ch.id); } catch {}
     }
   }, 60 * 1000);
-  _renewTimers.set(key, timer);
+  try { timer.unref?.(); } catch { }
+  _renewTimers.set(key, { sock, timer });
+  return timer;
 }
 
 export function isForwardSession(uid) {

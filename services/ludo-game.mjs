@@ -1,6 +1,6 @@
 import { randomBytes, randomInt } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import {webappBaseUrl} from '../dist/webapp-auth.mjs';
+import {webappBaseUrl,isSafePublicBase} from '../dist/webapp-auth.mjs';
 import {sendRichXoHtml} from './xo-ultra.mjs';
 const secret=()=>randomBytes(32).toString('base64url');
 const SAFE=new Set([0,8,13,21,26,34,39,47]), COLORS=['red','green','yellow','blue'], FINISH=56;
@@ -49,7 +49,7 @@ let ludoHtmlPromise;
 export function loadLudoHtml(){return ludoHtmlPromise ||= (async()=>{const root=new URL('../public/',import.meta.url);const html=await readFile(new URL('ludo.html',root),'utf8');const paths={pawn:'pawn-source.png',cry:'sticker-cry.svg',laugh:'sticker-laugh.svg',love:'sticker-love.svg',wow:'sticker-wow.svg',party:'sticker-party.svg',click:'click.mp3',roll:'son-roll.mp3',move:'move.mp3',home:'son-home.mp3',win:'son-win.mp3',winOther:'son-win-other.mp3',step:'son-step.mp3',star:'son-star.mp3',capture:'son-capture.mp3',msg:'msg.mp3',crySound:'crySound.mp3',laughSound:'laughSound.mp3',loveSound:'loveSound.mp3',wowSound:'wowSound.mp3',partySound:'partySound.mp3'};const assets={};await Promise.all(Object.entries(paths).map(async([key,name])=>{const content=await readFile(new URL('ludo-assets/'+name,root));assets[key]=`data:${name.endsWith('.gif')?'image/gif':name.endsWith('.png')?'image/png':name.endsWith('.svg')?'image/svg+xml':'audio/mpeg'};base64,${content.toString('base64')}`}));return html.replace('/*LUDO_ASSETS*/',`window.LUDO_ASSETS=${JSON.stringify(assets)};`);})();}
 
 export async function sendLudoGame({sock,chatId,baseUrl=webappBaseUrl(),fallback=true,fallbackText=''}){
- if(!baseUrl||!/^https:\/\//i.test(baseUrl))throw Error('لودو تحتاج رابط ويب عام HTTPS');if(!chatId?.endsWith('@g.us'))throw Error('لعبة لودو الجماعية متاحة في المجموعات');
+ if(!baseUrl||!isSafePublicBase(baseUrl))throw Error('لودو تحتاج رابط HTTPS موثّقاً من المزوّد العام');if(!chatId?.endsWith('@g.us'))throw Error('لعبة لودو الجماعية متاحة في المجموعات');
  const base=String(baseUrl).replace(/\/+$/,''),id=ludoEngine.allocate(),link=`${base}/ludo#${id}`;
  try{let html=await loadLudoHtml();const config=JSON.stringify({base,id}).replace(/</g,'\\u003c');html=html.replace('<head>','<head><script>window.LUDO_CONFIG='+config+';</script>');try{await sendRichXoHtml(sock,chatId,html,'🎲 LUDO ROYALE');}catch(err){if(fallback===false)throw err}if(fallback!==false)await sock.sendMessage(chatId,{text:String(fallbackText||'🎲 إذا لم تظهر لودو، افتح الرابط: _get').replaceAll('_get',link)});return {id}}catch(err){ludoEngine.remove(id);throw err}
 }

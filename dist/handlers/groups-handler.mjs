@@ -31,8 +31,10 @@ export const pluginManifest = {
 
 let _deps = null;
 const _listeners = new WeakSet();
+const _listenerRefs = new WeakMap(); // sock -> Map(userId -> [[event, listener]])
 const _groupWorldMessageListeners = new WeakSet();
 const _groupWorldParticipantListeners = new WeakSet();
+const _groupWorldListenerRefs = new WeakMap(); // sock -> Map(userId -> [[event, listener]])
 const _warningTimes = new Map();
 const _inviteCache = new Map();
 let _listenerRecoveryTimer = null;
@@ -954,8 +956,13 @@ function connectedSocketPhone(sock) {
 
 function ensureGroupWorldListeners(userId, sock) {
   if (!sock?.ev?.on) return;
+  const listeners = [];
+  const on = (event, listener) => {
+    sock.ev.on(event, listener);
+    listeners.push([event, listener]);
+  };
   if (!_groupWorldMessageListeners.has(sock)) {
-    sock.ev.on("messages.upsert", (event) => {
+    on("messages.upsert", (event) => {
       for (const message of event?.messages || []) {
         if (!isMessageAfterCutoff(userId, message)) continue;
         const guarded = guardMessageSocket(sock, userId, message, getMessageCutoff(userId));
@@ -970,10 +977,15 @@ function ensureGroupWorldListeners(userId, sock) {
     _groupWorldMessageListeners.add(sock);
   }
   if (!_groupWorldParticipantListeners.has(sock)) {
-    sock.ev.on("group-participants.update", (event) => {
+    on("group-participants.update", (event) => {
       void handleGroupWorldParticipants(String(userId), sock, event).catch(() => {});
     });
     _groupWorldParticipantListeners.add(sock);
+  }
+  if (listeners.length) {
+    const byUser = _groupWorldListenerRefs.get(sock) || new Map();
+    byUser.set(String(userId), listeners);
+    _groupWorldListenerRefs.set(sock, byUser);
   }
 }
 
@@ -1388,15 +1400,17 @@ function ensureModerationListener(userId, sock = findSocket(userId)) {
       void handleModeratedMessage(String(userId), guarded, message).catch(() => {});
     }
   };
-  sock.ev.on("messages.upsert", listener);
-  sock.ev.on("group-participants.update", (event) => {
+  const participantListener = (event) => {
     void handleGroupParticipantUpdate(String(userId), sock, event).catch((error) => {
       _deps?.logger?.warn?.(
         { err: String(error?.message || error), groupId: event?.id },
         "Could not process group participant update"
       );
     });
-  });
+  };
+  sock.ev.on("messages.upsert", listener);
+  sock.ev.on("group-participants.update", participantListener);
+  _listenerRefs.set(sock, new Map([[String(userId), [["messages.upsert", listener], ["group-participants.update", participantListener]]]]));
   _listeners.add(sock);
 }
 
@@ -1957,6 +1971,32 @@ export function stopModerationListenerRecovery() {
   _groupWorldRewardsSweepInFlight = false;
   _groupLockScheduleSweepInFlight = false;
   _groupReminderSweepInFlight = false;
+}
+
+/** يفصل كل مستمعات إدارة المجموعات المرتبطة بسوكت منتهي العمر. */
+export function detachSocket({ userId, sock } = {}) {
+  if (!sock) return 0;
+  const wanted = userId == null ? null : String(userId);
+  let removed = 0;
+  const removeMap = (map) => {
+    const byUser = map.get(sock);
+    if (!byUser) return;
+    for (const [uid, refs] of [...byUser.entries()]) {
+      if (wanted != null && uid !== wanted) continue;
+      for (const [event, listener] of refs || []) {
+        try { sock.ev?.off?.(event, listener); } catch { }
+        removed++;
+      }
+      byUser.delete(uid);
+    }
+    if (!byUser.size) map.delete(sock);
+  };
+  removeMap(_listenerRefs);
+  removeMap(_groupWorldListenerRefs);
+  _listeners.delete(sock);
+  _groupWorldMessageListeners.delete(sock);
+  _groupWorldParticipantListeners.delete(sock);
+  return removed;
 }
 
 function controlsKeyboard(userId, groupId) {

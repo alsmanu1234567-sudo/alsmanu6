@@ -38,6 +38,20 @@ const LANE_NEWSLETTER = new Queue({ maxConcurrent: 2, maxRetries: 0,            
 const CAP_NOTIFY     = 200;
 const CAP_NEWSLETTER = 50;
 
+// [SOCKET-LIFECYCLE] لكل سوكت هوية مستقلة حتى نُلغي مهامه ومراقبه
+// دون مسح طوابير سوكتات أرقام أخرى للمستخدم نفسه.
+let _socketSeq = 0;
+const _socketIds = new WeakMap();
+const _socketCleanups = new WeakMap();
+function _socketId(sock) {
+  let id = _socketIds.get(sock);
+  if (!id) {
+    id = `s${++_socketSeq}`;
+    _socketIds.set(sock, id);
+  }
+  return id;
+}
+
 // ── إحصائيات عامة ────────────────────────────────────────────────
 const _stats = { received: 0, commands: 0, notify: 0, newsletter: 0, dropped: 0 };
 
@@ -73,7 +87,7 @@ const _cmdPending = new Map();
 /** @type {Map<string, number>} */
 const _cmdInflight = new Map();
 
-function _execCommandDirect(sock, userId, msg, applyForward, mainHandler) {
+function _execCommandDirect(sock, userId, msg, applyForward, mainHandler, socketId = _socketId(sock)) {
   const cur = _cmdInflight.get(userId) || 0;
   if (cur >= CMD_INFLIGHT_MAX) {
     // فيضان غير طبيعي — الفائض يذهب للطابور القديم (لا يُفقد)
@@ -87,7 +101,7 @@ function _execCommandDirect(sock, userId, msg, applyForward, mainHandler) {
     let queued = true;
     const decrement = () => { if (!queued) return; queued = false; const n = (_cmdPending.get(userId) || 1) - 1; if (n <= 0) _cmdPending.delete(userId); else _cmdPending.set(userId, n); };
     LANE_COMMAND.push(
-      `cmd:${userId}:${msg.key?.remoteJid || ""}`,
+      `cmd:${userId}:${socketId}:${msg.key?.remoteJid || ""}`,
       () => { decrement(); return _processMsg(sock, userId, msg, applyForward, mainHandler); },
       10
     ).catch(() => {}).finally(decrement);
@@ -142,13 +156,21 @@ if (typeof _wdTimer.unref === "function") _wdTimer.unref();
  * يُسجّل messages.upsert على السوكت ويوجّه الرسائل عبر الـ lanes.
  */
 export function setupMsgPipeline(sock, userId, applyForward, mainHandler, hooks = {}) {
+  if (!sock?.ev?.on) return () => {};
+  const existing = _socketCleanups.get(sock);
+  if (existing) return existing;
+
+  const uid = String(userId);
+  const socketId = _socketId(sock);
   const { heartbeat = () => {}, resetRetries = () => {}, onSocketSilent = () => {} } = hooks;
+  let stopped = false;
 
   // [WA-SOCKET-WATCHDOG] كانت السوكت تموت بصمت: لا حدث close ولا إعادة اتصال،
   // فيبقى البوت «شغّالاً» على تيليجرام ولا يستقبل أي رسالة واتساب إلى الأبد.
   // نراقب readyState فعلياً ونطلب إعادة الاتصال بعد ثلاث فحوصات متتالية.
   let _silentChecks = 0, _deadReported = false;
   const _sockWatch = setInterval(() => {
+    if (stopped) return;
     const ws = sock.ws;
     if (!ws) return; // لم تُفتح بعد — close handler سيتولى الفشل
     const state = typeof ws.readyState === "number" ? ws.readyState : 1;
@@ -162,10 +184,12 @@ export function setupMsgPipeline(sock, userId, applyForward, mainHandler, hooks 
     }
   }, Number(process.env.WA_WATCHDOG_MS) || 20000);
   if (typeof _sockWatch.unref === "function") _sockWatch.unref();
-  const _stopWatch = () => clearInterval(_sockWatch);
-  sock.ev.on("connection.update", (u) => { if (u?.connection === "close") _stopWatch(); });
 
-  sock.ev.on("messages.upsert", ({ messages, type }) => {
+  const onConnectionUpdate = (u) => {
+    if (u?.connection === "close") cleanup();
+  };
+  const onMessagesUpsert = ({ messages = [], type } = {}) => {
+    if (stopped) return;
     _stats.received++;
     // [WA-RAW-TAP v8.46.0] نقطة التقاط مضمونة: هذه الدالة حيّة دائماً (تمرّ منها كل الأوامر).
     // أي مستهلك يسجّل نفسه في globalThis.__WA_RAW_TAP__ يرى **كل** رسالة بكل أنواع الإشعارات
@@ -184,9 +208,48 @@ export function setupMsgPipeline(sock, userId, applyForward, mainHandler, hooks 
 
     for (const msg of messages) {
       const messageIsNewsletter = type === "append" && (msg.key?.remoteJid || "").endsWith("@newsletter");
-      if (type === "notify" || messageIsNewsletter) _routeMessage(sock, userId, msg, type, messageIsNewsletter, applyForward, mainHandler);
+      if (type === "notify" || messageIsNewsletter) _routeMessage(sock, userId, msg, type, messageIsNewsletter, applyForward, mainHandler, socketId);
     }
-  });
+  };
+
+  // [SOCKET-LIFECYCLE] نحتفظ بمراجع المستمعين لنزيلها حتمياً قبل إغلاق السوكت.
+  sock.ev.on("connection.update", onConnectionUpdate);
+  sock.ev.on("messages.upsert", onMessagesUpsert);
+  const cleanup = () => {
+    if (stopped) return false;
+    stopped = true;
+    clearInterval(_sockWatch);
+    try { sock.ev.off?.("connection.update", onConnectionUpdate); } catch { }
+    try { sock.ev.off?.("messages.upsert", onMessagesUpsert); } catch { }
+    _socketCleanups.delete(sock);
+    _clearSocketQueues(uid, socketId);
+    return true;
+  };
+  _socketCleanups.set(sock, cleanup);
+  return cleanup;
+}
+
+function _clearSocketQueues(userId, socketId) {
+  const uid = String(userId);
+  const token = String(socketId || "");
+  if (!token) return 0;
+  let n = 0;
+  const clear = (queue, prefix) => {
+    if (typeof queue?.clearByLabel !== "function") return 0;
+    try { return Number(queue.clearByLabel(prefix)) || 0; } catch { return 0; }
+  };
+  n += clear(LANE_COMMAND, `cmd:${uid}:${token}:`);
+  n += clear(LANE_NOTIFY, `ntf:${uid}:${token}:`);
+  n += clear(LANE_NEWSLETTER, `nl:${uid}:${token}:`);
+  return n;
+}
+
+/** إيقاف مراقب السوكت ومسح مهامه المعلّقة الخاصة به فقط. */
+export function teardownSocket(sock, userId) {
+  if (!sock) return 0;
+  const cleanup = _socketCleanups.get(sock);
+  if (cleanup) { cleanup(); return 1; }
+  return _clearSocketQueues(userId, _socketIds.get(sock));
 }
 
 /**
@@ -219,7 +282,7 @@ export function getProcessingErrors() { return _handlerErrors; }
 
 // ── التوجيه الداخلي ──────────────────────────────────────────────
 
-function _routeMessage(sock, userId, msg, type, isNewsletter, applyForward, mainHandler) {
+function _routeMessage(sock, userId, msg, type, isNewsletter, applyForward, mainHandler, socketId = _socketId(sock)) {
   const jid = msg.key?.remoteJid || "";
   noteIncoming(userId);
   if (!jid || !isMessageAfterCutoff(userId, msg)) {
@@ -234,7 +297,7 @@ function _routeMessage(sock, userId, msg, type, isNewsletter, applyForward, main
   // لا يمكن لأي تراكم رسائل أو مستخدمين آخرين أن يمنع أمرك من التنفيذ
   if (type === "notify" && msg.key?.fromMe) {
     _stats.commands++; us.commands++;
-    _execCommandDirect(sock, userId, msg, applyForward, mainHandler);
+    _execCommandDirect(sock, userId, msg, applyForward, mainHandler, socketId);
     return;
   }
 
@@ -250,7 +313,7 @@ function _routeMessage(sock, userId, msg, type, isNewsletter, applyForward, main
     }
     _stats.newsletter++; us.newsletter++;
     LANE_NEWSLETTER.push(
-      `nl:${userId}:${jid}`,
+      `nl:${userId}:${socketId}:${jid}`,
       () => _processMsg(sock, userId, msg, applyForward, mainHandler),
       1
     ).catch(() => {});
@@ -265,7 +328,7 @@ function _routeMessage(sock, userId, msg, type, isNewsletter, applyForward, main
   }
   _stats.notify++; us.notify++;
   LANE_NOTIFY.push(
-    `ntf:${userId}:${jid}`,
+    `ntf:${userId}:${socketId}:${jid}`,
     () => _processMsg(sock, userId, msg, applyForward, mainHandler),
     5
   ).catch(() => {});

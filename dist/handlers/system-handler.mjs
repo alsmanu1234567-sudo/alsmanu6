@@ -1,6 +1,8 @@
 // dist/handlers/system-handler.mjs
 // Domain: System — /start /help /cancel /info + navigation callbacks
 
+import { webappBaseUrl } from '../webapp-auth.mjs';
+
 import {
   needsNumberPick,
   setActiveNumber,
@@ -189,9 +191,11 @@ export async function handleCallback(bot, query) {
     let state = { url: null, provider: null };
     try {
       const t = await import('../tunnel.mjs');
-      state = { url: t.tunnelUrl?.() || null, provider: t.tunnelProvider?.() || null };
+      const verified = webappBaseUrl();
+      const health = t.tunnelHealth?.();
+      state = health?.verified === true ? { url: verified, provider: t.tunnelProvider?.() || null } : state;
     } catch (error) {
-      _deps.logger?.warn?.({ error: String(error?.message || error) }, '[WEBAPP-LINK] تعذّر قراءة النفق');
+      _deps.logger?.warn?.({ error: String(error?.message || error) }, '[WEBAPP-LINK] تعذّر قراءة الرابط الموحّد');
     }
     if (!state.url) {
       await bot.sendMessage(chatId,

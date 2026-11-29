@@ -37,17 +37,20 @@ test('قراءة الذاكرة تعمل على لينكس ولا ترمي', () 
   if (existsSync('/proc/meminfo')) assert.ok(readMemAvailableMb() > 0);
 });
 
-test('لوحة السيرفر لا تبدأ نفقاً منفصلاً في الوضع الخفيف إلا مع ENABLE_TUNNEL', () => {
+test('لوحة السيرفر لا تبدأ نفقاً أو رابطاً منفصلاً', () => {
   const launcher = readFileSync(new URL('../../services/developer/server-control-launcher.mjs', import.meta.url), 'utf8');
-  assert.match(launcher, /localOnly: !\(process\.env\.ENABLE_TUNNEL === "1" && process\.env\.DISABLE_TUNNEL !== "1"\)/);
+  assert.match(launcher, /localOnly: true/);
   const server = readFileSync(new URL('../../server-control/server.mjs', import.meta.url), 'utf8');
-  assert.match(server, /settings\.localOnly===true \|\| !\(process\.env\.ENABLE_TUNNEL === '1' && process\.env\.DISABLE_TUNNEL !== '1'\)/);
+  assert.match(server, /const url=null/);
+  assert.doesNotMatch(server, /http:\/\/127\.0\.0\.1:\$\{port\}/);
 });
 
-test('اللوحة تربط إيقاف النفق مع إغلاقها (لا أيتام cloudflared)', () => {
+test('إغلاق اللوحة يبقى آمناً ولا يترك مزوداً عاماً منفصلاً', () => {
   const tunnel = readFileSync(new URL('../../server-control/tunnel.mjs', import.meta.url), 'utf8');
   assert.match(tunnel, /export function stopTunnel/);
   assert.match(tunnel, /process\.once\("exit", \(\) => stopTunnel\(\)\)/);
+  assert.match(tunnel, /export async function startTunnel/);
+  assert.match(tunnel, /return null/);
   const server = readFileSync(new URL('../../server-control/server.mjs', import.meta.url), 'utf8');
   assert.match(server, /stopTunnel/);
   assert.match(server, /startMonitors/);

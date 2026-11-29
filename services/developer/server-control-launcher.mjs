@@ -1,13 +1,15 @@
 // services/developer/server-control-launcher.mjs
 // ────────────────────────────────────────────────────────────────
-// يشغّل لوحة السيرفر المستقلة (عملية Node منفصلة + نفق عام).
+// يشغّل لوحة السيرفر محلياً (عملية Node منفصلة فقط).
+// الرابط العام canonical هو /srv و /sc فوق Cloudflare Quick Tunnel الخاص بالبوت؛
+// هذه الخدمة لا تنشئ نفقاً ولا تعيد عنوان loopback إلى المستخدم.
 //
 // [PANEL-RAM-GUARD] لماذا كانت اللوحة «تأكل الرام» وتوقف البوت؟
-//  1. كل لوحة = عملية Node كاملة (~45–60MB) + نفق cloudflared (~25–60MB).
+//  1. كل لوحة = عملية Node كاملة (~45–60MB) وكانت تتراكم بلا تنظيف.
 //  2. كانت تبقى حية حتى انتهاء المدة (حتى 7 أيام) بلا أي خمول.
-//  3. لو أُغلق الرابط/انقطع، كان ممكن تبقى نسخ يتيمة (panel + cloudflared) تتراكم.
+//  3. لو أُغلق الرابط، كان ممكن تبقى نسخ يتيمة تتراكم.
 // الإصلاح: كشف مسار صحيح + نسخة واحدة فقط + حدّ ذاكرة للوحة + إغلاق تلقائي بالخمول
-// + إيقاف النفق مع اللوحة + فحص ذاكرة حرة قبل التشغيل.
+// + تنظيف العملية مع اللوحة + فحص ذاكرة حرة قبل التشغيل.
 import { fork } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdir, writeFile, readFile, unlink } from "node:fs/promises";
@@ -152,7 +154,8 @@ async function launchInner({ directory, base, minutes, idleMinutes }) {
     stdio: ["ignore", "ignore", "ignore", "ipc"],
     // [PANEL-RAM-GUARD] سقف ذاكرة للوحة نفسها بدل أن تنمو بلا حد
     execArgv: [`--max-old-space-size=${PANEL_HEAP_MB}`, "--max-semi-space-size=2"],
-    env: { PATH: process.env.PATH, HOME: process.env.HOME, LANG: process.env.LANG || "C.UTF-8", BOT_BASE_DIR: process.env.BOT_BASE_DIR || "", ENABLE_TUNNEL: process.env.ENABLE_TUNNEL || "", DISABLE_TUNNEL: process.env.DISABLE_TUNNEL || "" },
+    // الخدمة المحلية لا تحصل على نفق مستقل؛ /srv هو المسار العام الوحيد.
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, LANG: process.env.LANG || "C.UTF-8", BOT_BASE_DIR: process.env.BOT_BASE_DIR || "" },
   });
   child.unref();
 
@@ -171,9 +174,8 @@ async function launchInner({ directory, base, minutes, idleMinutes }) {
         base: resolve(process.env.BOT_BASE_DIR || base || process.cwd()),
         logPath: process.env.BOT_SERVER_CONTROL_LOG || join(dir, "bot.log"),
         idleMinutes: Number(idleMinutes) || DEFAULT_IDLE_MINUTES,
-        // [LIGHT-PUBLIC-LINK] لوحة السيرفر نفسها تُخدم عبر /srv على الرابط
-        // الثابت للبوت؛ لا نشغّل نفقاً منفصلاً إلا بطلب صريح.
-        localOnly: !(process.env.ENABLE_TUNNEL === "1" && process.env.DISABLE_TUNNEL !== "1"),
+        // [UNIFIED-PUBLIC-LINK] /srv و /sc يعملان فوق نفق البوت الموحد.
+        localOnly: true,
       });
     });
     await writeFile(statePath(dir), JSON.stringify({
@@ -181,7 +183,7 @@ async function launchInner({ directory, base, minutes, idleMinutes }) {
       idleMinutes: Number(idleMinutes) || DEFAULT_IDLE_MINUTES, createdAt: Date.now(),
     }), { mode: 0o600 });
     child.disconnect();
-    return { url: result.url + "/#" + token, expiry, provider: result.provider, password: result.password, pid: child.pid, idleMinutes: Number(idleMinutes) || DEFAULT_IDLE_MINUTES };
+    return { url: result.url ? result.url + "/#" + token : null, expiry, provider: result.provider, password: null, pid: child.pid, idleMinutes: Number(idleMinutes) || DEFAULT_IDLE_MINUTES };
   } catch (e) {
     try { killTree(child.pid); } catch { }
     throw e;
@@ -197,18 +199,13 @@ export async function serverControlStatus(directory) {
   const state = await readState(resolve(directory));
   if (!state) return { running: false };
   const running = Number.isInteger(state.pid) ? pidAlive(state.pid) : false;
-  return { running, pid: state.pid, port: state.port, expiry: state.expiry, url: state.url };
+  // لا نعيد رابطاً محفوظاً؛ الرابط العام الوحيد هو /srv فوق نفق البوت الموحد.
+  return { running, pid: state.pid, port: state.port, expiry: state.expiry, url: null };
 }
 
-export async function getServerControlLink(directory) {
-  let s;
-  try { s = JSON.parse(await readFile(statePath(resolve(directory)), "utf8")); } catch { return null; }
-  if (!s.url || typeof s.token !== "string" || !Number.isFinite(s.expiry) || s.expiry <= Date.now()) return null;
-  try {
-    const u = new URL(s.url);
-    if (u.protocol !== "https:" || u.username || u.password) return null;
-    return u.origin + "/#" + s.token;
-  } catch { return null; }
+export async function getServerControlLink() {
+  // /srv و /sc يعملان فوق رابط البوت الموحد؛ لا نعيد جلسة قديمة أو رابطاً مستقلاً.
+  return null;
 }
 
 export const PANEL_LIMITS = Object.freeze({ heapMb: PANEL_HEAP_MB, minFreeMb: MIN_FREE_MB, idleMinutes: DEFAULT_IDLE_MINUTES });
