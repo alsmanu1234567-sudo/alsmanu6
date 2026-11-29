@@ -1,7 +1,7 @@
 // ═══════════════════════════════════════════════════════════════════
-// tunnel.mjs — إنشاء رابط عام تلقائياً للاستضافات التي لا توفر رابطاً
-// سلسلة احتياطية: Cloudflare Tunnel (الأفضل) ← localtunnel (احتياطي)
-// بدون حساب، بدون إعداد، بدون أي تدخل من المستخدم
+// tunnel.mjs — مزوّد اختياري فقط عند ENABLE_TUNNEL=1.
+// الوضع الافتراضي لا يشغّل Cloudflare/tunnelmole/localtunnel؛ الرابط العام
+// يأتي من WEBAPP_URL/PUBLIC_URL أو من stable-link عبر منفذ الاستضافة.
 // ═══════════════════════════════════════════════════════════════════
 import { existsSync, mkdirSync, chmodSync, createWriteStream, statSync, renameSync, copyFileSync } from "fs";
 import { join, dirname } from "path";
@@ -357,8 +357,8 @@ export async function startTunnel(port, logger, onUrl) {
   // [v8.48.1] النفق لم يبقَ مصدر الرابط الدائم: الرابط الثابت (منفذ الاستضافة)
   // هو الدائم، والنفق يخدم غرضاً واحداً — منح تيليجرام رابطاً https لأزرار
   // web_app. إن مات النفق لا يتأثر شيء (اللوحات على الرابط الثابت).
-  if (process.env.DISABLE_TUNNEL === "1" || globalThis.__SKIP_TUNNEL__) {
-    try { (logger?.info ? (m) => logger.info(m) : console.log)("[TUNNEL] النفق معطّل (DISABLE_TUNNEL)"); } catch { }
+  if (process.env.ENABLE_TUNNEL !== "1" || process.env.DISABLE_TUNNEL === "1" || globalThis.__SKIP_TUNNEL__) {
+    try { (logger?.info ? (m) => logger.info(m) : console.log)("[TUNNEL] النفق معطّل افتراضياً — فعّل ENABLE_TUNNEL=1 صراحةً"); } catch { }
     return null;
   }
 

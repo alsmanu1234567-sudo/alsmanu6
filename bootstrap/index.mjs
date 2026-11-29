@@ -41,7 +41,9 @@ const EXTERNAL_NODE_MODULES_DIR = join(EXTERNAL_DEPS_DIR, "node_modules");
 const NO_INSTALL = process.argv.includes("--no-install");
 const RUNTIME_DIR = join(BASE_DIR, ".runtime");
 const PID_FILE = join(RUNTIME_DIR, "bootstrap.pid");
-const DEPS_STAMP = join(RUNTIME_DIR, "dependencies.sha256");
+// المشروع يُنزّل من جديد عند بعض الاستضافات، لذلك يجب أن يبقى ختم التبعيات
+// في المخزن الخارجي الدائم لا داخل مجلد المشروع المؤقت.
+const DEPS_STAMP = join(EXTERNAL_DEPS_DIR, ".dependencies.sha256");
 const TMP_DIRS = [join(BASE_DIR, "tmp"), join(BASE_DIR, "temp"), join(BASE_DIR, "downloads")];
 const BUNDLE_PATCH_MARKER = "// RUNTIME_BAILEYS_EXTERNAL_PATCH_V3";
 const REQUIRED_PACKAGES = [

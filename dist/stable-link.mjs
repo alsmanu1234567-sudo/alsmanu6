@@ -45,6 +45,8 @@ function _candidatePorts() {
     process.env.PUBLIC_PORT,
     process.env.SRV_PORT,
     process.env.SERVER_PORT_2,
+    process.env.PORT,
+    _mainPort,
     ...(String(process.env.EXTRA_PUBLIC_PORTS || "").split(/[,\s]+/)),
     // منافذ شائعة تخصّصها لوحات الاستضافة
     30242, 8081, 8001, 8000, 8080, 3000, 4000, 5001,
@@ -52,7 +54,10 @@ function _candidatePorts() {
   const out = [];
   for (const r of raw) {
     const p = Number(String(r || "").trim());
-    if (Number.isFinite(p) && p > 1 && p < 65536 && p !== _mainPort && !out.includes(p)) out.push(p);
+    // قد يكون منفذ التطبيق نفسه هو المنفذ العام في Orihost/Pterodactyl؛
+    // نختبره خارجياً بدلاً من استبعاده افتراضياً. إن لم يكن عاماً سيفشل probe
+    // سريعاً وننتقل إلى المرشحين الآخرين.
+    if (Number.isFinite(p) && p > 1 && p < 65536 && !out.includes(p)) out.push(p);
   }
   return out;
 }

@@ -332837,22 +332837,27 @@ async function main() {
     const ka = await import("./lib/panel-keepalive.mjs");
     try { ka.ensureConfigFile(); } catch { }
     const cfg = ka.readConfig() || {};
-    if (cfg.enabled !== false) {
+    // لا نفحص منافذ اللوحة دورياً إذا لم يطلبها صاحب الاستضافة؛ هذا الحارس
+    // كان يستهلك طلبات ومهلاً بلا فائدة ويضيف ضجيجاً عندما لا توجد لوحة محلية.
+    const keepaliveEnabled = cfg.enabled !== false && (
+      process.env.PANEL_KEEPALIVE === "1" || cfg.enabled === true || Boolean(cfg.url)
+    );
+    if (keepaliveEnabled) {
       ka.startPanelKeepalive({ logger, publicUrl: cfg.url || "", token: cfg.token || "", intervalMs: cfg.intervalMinutes ? Number(cfg.intervalMinutes) * 60000 : undefined });
     } else {
-      logger.info("[PANEL-KEEPALIVE] معطّل من panel-keepalive.json");
+      logger.info("[PANEL-KEEPALIVE] معطّل افتراضياً — لا يوجد رابط لوحة مضبوط");
     }
   } catch (error) {
     try { logger.warn({ error: String(error?.message || error) }, "[PANEL-KEEPALIVE] تعذّر البدء"); } catch { }
   }
 
-  // [TUNNEL] إنشاء رابط عام تلقائياً للاستضافات بدون رابط — يعمل في الخلفية
-  // لا يعطّل إقلاع البوت أبداً حتى لو فشل
-  // [v8.47.0] إذا وُجد رابط ثابت (منفذ الاستضافة) لا نُنشئ نفقاً إطلاقاً.
-  // [v8.48.1] الرابط الثابت (http) يخدم اللوحات، لكن أزرار تيليجرام تحتاج https
-  // ⇒ نُشغّل النفق دائماً كمزوّد https إضافي (إن عاش). فشله لا يضرّ: الرابط الثابت باقٍ.
-  if (process.env.DISABLE_TUNNEL === "1") {
-    try { logger.info("[TUNNEL] معطّل بـ DISABLE_TUNNEL=1"); } catch { }
+  // [PUBLIC-LINK] الرابط الخفيف من رابط الاستضافة/المنفذ هو المسار الافتراضي.
+  // لا نشغّل Cloudflare/tunnelmole/localtunnel داخل البوت إلا عند ضبط
+  // ENABLE_TUNNEL=1 صراحةً؛ هذا يمنع عملية إضافية واختبارات شبكة دورية تستهلك
+  // الذاكرة وتحوّل رابط لوحة المطوّر إلى رابط بطيء أو ميت.
+  const _tunnelEnabled = process.env.ENABLE_TUNNEL === "1" && process.env.DISABLE_TUNNEL !== "1";
+  if (!_tunnelEnabled) {
+    try { logger.info("[PUBLIC-LINK] الوضع الخفيف: لا نفق — استخدم WEBAPP_URL/PUBLIC_URL أو الرابط الثابت من منفذ الاستضافة"); } catch { }
   } else
   import("./tunnel.mjs")
     .then((t) => {

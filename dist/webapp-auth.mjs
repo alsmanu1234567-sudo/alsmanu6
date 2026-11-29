@@ -43,8 +43,14 @@ export function userForToken(token) {
   return tokens[String(token)] || null;
 }
 
-// اكتشاف رابط الاستضافة تلقائياً من متغيرات البيئة الشائعة — بدون أي إعداد خارجي
-// وإن لم يوجد: يُستخدم رابط النفق التلقائي (tunnel.mjs) الذي ينشئه البوت بنفسه
+// اكتشاف رابط الاستضافة تلقائياً من متغيرات البيئة الشائعة — بدون أي إعداد خارجي.
+// الوضع الخفيف لا يستخدم Cloudflare/tunnelmole/localtunnel افتراضياً؛ الرابط
+// الثابت المكتشف من منفذ الاستضافة يتقدم دائماً، والنفق لا يُستخدم إلا إذا
+// فعّل المشغّل ENABLE_TUNNEL=1 صراحةً.
+export function tunnelEnabled() {
+  return process.env.ENABLE_TUNNEL === "1" && process.env.DISABLE_TUNNEL !== "1";
+}
+
 export function webappBaseUrl() {
   const env = process.env;
   let url =
@@ -57,7 +63,10 @@ export function webappBaseUrl() {
     (env.FLY_APP_NAME ? `https://${env.FLY_APP_NAME}.fly.dev` : null) ||
     (env.VERCEL_URL ? `https://${env.VERCEL_URL}` : null) ||
     (env.HEROKU_APP_NAME ? `https://${env.HEROKU_APP_NAME}.herokuapp.com` : null) ||
-    globalThis.__FW_PUBLIC_URL || // رابط النفق التلقائي المنشأ من البوت
+    // رابط IP:port الخفيف المكتشف من منفذ الاستضافة
+    globalThis.__STABLE_BASE__ ||
+    // رابط النفق — opt-in فقط
+    (tunnelEnabled() ? globalThis.__FW_PUBLIC_URL : null) ||
     null;
   if (url) {
     url = String(url).trim().replace(/\/+$/, "");
@@ -68,18 +77,20 @@ export function webappBaseUrl() {
 
 export function webappUrlFor(uid) {
   const tok = tokenForUser(uid);
-  // [v8.52.0] رابط واحد لكل الويب آب: النفق (https سريع) أولاً؛
-  // وIP:port صار احتياطاً أخيراً فقط (ثقيل وبطيء من شبكات الجوال).
   const base = webappBaseUrl();
-  if (base && globalThis.__FW_PUBLIC_TRUSTED !== false) return `${base}/webapp?token=${tok}`;
   const stable = globalThis.__STABLE_BASE__;
-  if (stable) return `${stable}/webapp?token=${tok}`;
+  // الرابط الثابت لا يحتاج علم tunnel-trusted؛ علم الثقة يخص النفق وحده.
+  if (base && (base === stable || globalThis.__FW_PUBLIC_TRUSTED !== false)) {
+    return `${base}/webapp?token=${tok}`;
+  }
   return null;
 }
 
-/** [v8.52.0] الرابط العام الموحّد لأي صفحة (كل أزرار البوت تستخدمه). */
+/** الرابط العام الموحّد لأي صفحة (كل أزرار البوت تستخدمه). */
 export function publicUrlFor(path = "/webapp", token = null) {
-  const base = webappBaseUrl() || globalThis.__STABLE_BASE__ || null;
+  const base = webappBaseUrl();
+  const stable = globalThis.__STABLE_BASE__;
+  if (base !== stable && globalThis.__FW_PUBLIC_TRUSTED === false) return null;
   if (!base) return null;
   const p = String(path || "/").startsWith("/") ? path : "/" + path;
   const sep = p.includes("?") ? "&" : "?";
