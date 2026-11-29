@@ -80,12 +80,28 @@ try {
     types: { ..._waTap.types },
     uptimeSec: Math.round((Date.now() - _waTap.startedAt) / 1000),
     ramMedia: (() => { try { return _voRamMod.stats(); } catch { return null; } })(),
+    encryptedTemp: (() => { try { return _devMediaStore.config(); } catch { return null; } })(),
     last: _waTap.last.slice(-6),
     errors: _waTap.captureErrors.slice(-3),
   });
 } catch { }
-import * as _voRamMod from './lib/vo-ram.mjs';              // [NO-DISK v8.41.0] كاش وسائط في الرام فقط
+import * as _voRamMod from './lib/vo-ram.mjs';              // [HOT-CACHE] كاش سريع في الرام (المصدر الدائم للتشخيص مشفّر)
+import { createEncryptedTempMediaStore as _createEncryptedTempMediaStore } from './lib/encrypted-temp-media.mjs';
 import * as _forensics from './lib/media-forensics.mjs';  // [COPY-G v8.42.0] محرّك التشخيص العملاق
+
+// [DEV-ENCRYPTED-TEMP] البايتات الملتقطة للتشخيص تُحفظ مشفّرة مؤقتاً، مع
+// TTL افتراضي 24 ساعة (يمكن ضبطه عبر DEV_MEDIA_TTL_HOURS)، ولا تُعرض إلا
+// من خلال جلسة لوحة المطوّر الموثّقة. voRam يبقى طبقة ساخنة قصيرة المدى للتوافق.
+const _devMediaStore = _createEncryptedTempMediaStore({ root: __botRootJoin(BOT_DATA_DIR, 'developer-media') });
+function _devMediaJid(jid) {
+  const raw = String(jid || '').trim();
+  const at = raw.lastIndexOf('@');
+  if (at < 1) return raw;
+  let left = raw.slice(0, at);
+  const domain = raw.slice(at + 1).toLowerCase();
+  if (domain === 'g.us' || domain === 's.whatsapp.net' || domain === 'c.us') left = left.replace(/:(?:device|\d+)$/i, '');
+  return `${left}@${domain === 'c.us' ? 's.whatsapp.net' : domain}`;
+}
 import * as _arMod from './auto-reply.mjs'; // PATCH_AUTO_REPLY_SPLIT_APPLIED
 import * as _wmMod from './worker-manager.mjs'; // PATCH_WORKER_MANAGER_SPLIT_APPLIED
 import * as _kaMod from './keepalive.mjs'; // PATCH_KEEPALIVE_SPLIT_APPLIED
@@ -172,6 +188,7 @@ async function _copyDiagnose({ sock, jid, msg, myS, userId }) {
   const ramMedia = (() => { try { return _voRamMod.getMedia(jid, qid); } catch { return null; } })();
   const legacyMsg = (() => { try { return _rcStoreMod.loadMessage(userId, jid, qid)?.message || null; } catch { return null; } })();
   const legacyMedia = (() => { try { return _rcStoreMod.loadMedia(userId, jid, qid); } catch { return null; } })();
+  const encryptedMedia = await _devMediaStore.get(userId, _devMediaJid(jid), qid).catch(() => null);
   const ingress = (() => {
     try {
       return _waTap.last.slice().reverse().find((x) => x?.jid === jid && String(x?.id) === String(qid)) || null;
@@ -186,6 +203,7 @@ async function _copyDiagnose({ sock, jid, msg, myS, userId }) {
     ramMedia: { found: Boolean(ramMedia?.buffer?.length), hasMediaKey: true, hasUrl: true, bytes: ramMedia?.buffer?.length || 0, at: ramMedia?.ts || 0 },
     legacyStore: { ...nodeFacts(legacyMsg), at: 0 },
     legacyMedia: { found: Boolean(legacyMedia?.length), hasMediaKey: true, hasUrl: true, bytes: legacyMedia?.length || 0, at: 0 },
+    encryptedTemp: { found: Boolean(encryptedMedia?.buffer?.length), hasMediaKey: true, hasUrl: true, bytes: encryptedMedia?.buffer?.length || 0, at: encryptedMedia?.meta?.createdAt || 0, encrypted: true, expiresAt: encryptedMedia?.meta?.expiresAt || 0 },
   };
 
   // ── ② اختيار أغنى نسخة ──────────────────────────────────────────────────
@@ -217,8 +235,8 @@ async function _copyDiagnose({ sock, jid, msg, myS, userId }) {
 
   // ── ③ مصفوفة محاولات التنزيل ────────────────────────────────────────────
   const attempts = [];
-  let buffer = ramMedia?.buffer || legacyMedia || null;
-  let via = buffer ? (ramMedia?.buffer ? "ram-cache" : "legacy-cache") : null;
+  let buffer = encryptedMedia?.buffer || ramMedia?.buffer || legacyMedia || null;
+  let via = buffer ? (encryptedMedia?.buffer ? "encrypted-temp" : (ramMedia?.buffer ? "ram-cache" : "legacy-cache")) : null;
   if (buffer) attempts.push({ method: "ram/legacy-cache", ok: true, bytes: buffer.length, ms: 0 });
   const tryDownload = async (method, fn) => {
     const started = Date.now();
@@ -330,7 +348,10 @@ async function _copyDiagnose({ sock, jid, msg, myS, userId }) {
     } catch (err) { resend.methods.push(`fetchMessageHistory ✖ ${String(err?.message || err).slice(0, 80)}`); }
   }
 
-  if (buffer?.length) { try { _voRamMod.setMedia(jid, qid, buffer, { kind: infoOf(chosen)?.kind || null, mimetype: nodeOf(chosen)?.mimetype }); } catch { } }
+  if (buffer?.length) {
+    try { await _devMediaStore.put(userId, _devMediaJid(jid), qid, buffer, { kind: infoOf(chosen)?.kind || null, mimetype: nodeOf(chosen)?.mimetype, source: via || "copy-diagnose" }); } catch { }
+    try { _voRamMod.setMedia(jid, qid, buffer, { kind: infoOf(chosen)?.kind || null, mimetype: nodeOf(chosen)?.mimetype }); } catch { }
+  }
 
   // ── ⑤ التقرير ───────────────────────────────────────────────────────────
   const finalInfo = infoOf(chosen);
@@ -383,6 +404,7 @@ async function _copyDiagnose({ sock, jid, msg, myS, userId }) {
       caption: `📎 المحتوى كمِلَف (بدون غلاف) — عبر ${via}${finalInfo?.viewOnce ? "\n👁️ كان «عرض مرة واحدة»" : ""}`,
     }).catch((err) => logger.warn({ err: String(err?.message || err) }, "[/copy g] تعذّر إرسال الملف"));
   }
+  _voTracePush({ ts: Date.now(), jid, id: qid, keys: ["<copy-diagnose>", ...attempts.slice(-6).map((x) => `${x.method}:${x.ok ? "ok" : "fail"}`)], vo: `${report.diagnosis.code}${buffer?.length ? ` via:${via}` : " no-bytes"}` });
   logger.info({ userId, jid, id: qid, verdict: report.diagnosis.code, confidence: report.diagnosis.confidence, ok: Boolean(buffer?.length), via, elapsedMs: Date.now() - t0 }, "[/copy g] تشخيص مكتمل");
   return true;
 }
@@ -576,7 +598,15 @@ async function _voSendToTelegram(bot, chatId, { buffer, kind, caption, mimetype,
 /** تنزيل بايتات «عرض مرة واحدة» بسلّم المصادر + تكرار. */
 async function _voDownloadBytes({ sock, msg, jid, id, userId, info }) {
   const kind = info?.kind || "image";
-  const stored = () => _voRamMod.getMedia(jid, id)?.buffer || _rcStoreMod.loadMedia(userId, jid, id);
+  // المصدر الدائم للتشخيص أولاً: ملف AES-256-GCM المؤقت، ثم الكاش الساخن
+  // والمخزن القديم كمسارات توافق/استرداد فقط.
+  const stored = async () => {
+    try {
+      const encrypted = await _devMediaStore.get(userId, _devMediaJid(jid), id);
+      if (encrypted?.buffer?.length) return encrypted.buffer;
+    } catch { }
+    return _voRamMod.getMedia(jid, id)?.buffer || _rcStoreMod.loadMedia(userId, jid, id);
+  };
   const library = async () => {
     const original = { key: msg?.key, message: msg?.message, sourceJid: jid };
     return await _reactCopyMod.downloadWithFallbacks(sock, null, original, info?.node);
@@ -584,10 +614,21 @@ async function _voDownloadBytes({ sock, msg, jid, id, userId, info }) {
   const direct = async () => {
     const node = info?.node;
     if (!node) return null;
-    // نحذف الـ url القصير الأجل لنجبر المسار على directPath (رابط بديل لنفس الملف)
+    // نحذف الـurl القصير الأجل أولاً لنجبر المسار على directPath، ثم
+    // نجرّب HTTP المباشر كآخر حل إذا فشل فك التشفير الذاتي.
     const fresh = { ...node, url: undefined };
-    const out = await _waMediaMod.downloadAndDecryptMedia(fresh, { type: kind === "ptt" ? "audio" : kind, logger });
-    return out?.buffer || null;
+    let selfError = null;
+    try {
+      const out = await _waMediaMod.downloadAndDecryptMedia(fresh, { type: kind === "ptt" ? "audio" : kind, logger });
+      if (out?.buffer?.length) return out.buffer;
+    } catch (err) { selfError = err; }
+    if (node.url) {
+      const r = await fetch(node.url, { headers: { "User-Agent": "WhatsApp/2.24.6.74 A", Accept: "*/*" }, signal: AbortSignal.timeout(20000) });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return Buffer.from(await r.arrayBuffer());
+    }
+    if (selfError) throw selfError;
+    return null;
   };
   return await _viewOnceMod.obtainViewOnceBuffer({ stored, download: library, direct, logger });
 }
@@ -605,20 +646,21 @@ function _voScheduleRetry(args, tries) {
  * الالتقاط الكامل: حفظ → تنزيل → إرسال (اختياري) → إعادة محاولة في الخلفية.
  * لا يرمي أبداً — يعيد تقريراً دائماً.
  */
-async function _captureViewOnce({ sock, msg, userId, jid, isGroup, senderName, botRef: bot, deliver = true, retryTries = 0 }) {
+async function _captureViewOnce({ sock, msg, userId, jid, isGroup, senderName, botRef: bot, deliver = true, retryTries = 0, force = false }) {
   const id = msg?.key?.id;
   const info = _viewOnceMod.unwrapViewOnce(msg?.message);
   if (!info || !id) return { ok: false, reason: "ليست رسالة وسائط" };
   // [WA-TAP v8.43.0] منع الالتقاط المزدوج (dispatcher + الصنبور الخام) ⇒ لا رسالتين في تيليجرام
   const _flightKey = `${userId}|${jid}|${id}`;
   const _flight = _voInFlight.get(_flightKey);
-  if (_flight && Date.now() - _flight < 60000) return { ok: false, reason: "duplicate" };
+  if (_flight && Date.now() - _flight < 60000 && !force) return { ok: false, reason: "duplicate" };
   _voInFlight.set(_flightKey, Date.now());
   if (_voInFlight.size > 500) { for (const [k, t] of _voInFlight) if (Date.now() - t > 120000) _voInFlight.delete(k); }
   _pruneViewOnceMaps();
   const groupName = isGroup ? (_voGroupSubject(userId, jid) || null) : null;
   // ① حفظ فوري للرسالة (بلا بايتات) — بوابة الاستخراج المتأخر
-  // [NO-DISK v8.41.0] لا حفظ على القرص: الرسالة في الرام فقط (٣٠ دقيقة) لخدمة الويب آب و/copy
+  // الرسالة نفسها تبقى في الذاكرة/سجل المحادثة؛ البايتات عند نجاح استخراجها
+  // تُحفظ في encrypted-temp، بينما voRam مجرد طبقة ساخنة قصيرة المدى.
   try { _voRamMod.setMessage(jid, id, msg.message, msg.key); } catch { }
   // ①.٥ [VO-RESEND v8.40.0] نسخة فقيرة (بلا mediaKey/url) ⇒ نطلب من واتساب إعادة إرسال الوسائط
   if (!info.hasMediaKey || !info.hasUrl) {
@@ -645,6 +687,8 @@ async function _captureViewOnce({ sock, msg, userId, jid, isGroup, senderName, b
   catch (err) { dl.errors.push(String(err?.message || err).slice(0, 160)); }
   if (dl.buffer?.length) {
     _voPending.delete(`${userId}|${id}`);
+    // [DEV-ENCRYPTED-TEMP] حفظ مشفّر قبل أي إرسال؛ لا نعتمد على RAM وحدها
+    try { await _devMediaStore.put(userId, _devMediaJid(jid), id, dl.buffer, { kind: info.kind, mimetype: info.node?.mimetype, source: dl.via || "capture" }); } catch (err) { try { logger.warn({ err: String(err?.message || err) }, "[DEV-ENCRYPTED-TEMP] تعذّر حفظ الوسيط المشفّر"); } catch { } }
     try { _voRamMod.setMedia(jid, id, dl.buffer, { kind: info.kind, mimetype: info.node?.mimetype }); } catch { }
     try { logger.info({ jid, id, kind: info.kind, via: dl.via, bytes: dl.buffer.length, attempts: dl.attempts }, "[VIEW-ONCE] ✅ تم استخراج المحتوى بدون غلاف"); } catch { }
   } else {
@@ -672,7 +716,7 @@ async function _captureViewOnce({ sock, msg, userId, jid, isGroup, senderName, b
     sent = { ok: false, method: null, errors: [`المجموعة «${groupName || jid}» ليست ضمن الفلاتر`], skipped: true };
   }
   // [v8.47.1] إن تُخطّي الإرسال بلا سبب واضح ⇒ سجّله وأبلغ مرة واحدة
-  if (!sent.ok && sent.skipped) {
+  if (!sent.ok && sent.skipped && deliver) {
     const _why = (sent.errors || ["سبب غير معروف"])[0];
     try {
       logger.warn({ jid, id, kind: info.kind, deliver, enabled: sett.enabled, allowed, group: groupName, reason: _why },
@@ -685,6 +729,7 @@ async function _captureViewOnce({ sock, msg, userId, jid, isGroup, senderName, b
     _voScheduleRetry({ sock, msg, userId, jid, isGroup, senderName, botRef: bot, deliver, retryTries: retryTries - 1 }, retryTries - 1);
   }
   const _voRep = { ts: Date.now(), id, jid, kind: info.kind, ok: Boolean(dl.buffer?.length), via: dl.via, attempts: dl.attempts, bytes: dl.buffer?.length || 0, sent: sent.ok ? sent.method : null, sentErr: sent.ok ? null : (sent.errors || []).slice(0, 2).join(" | "), skipped: Boolean(sent.skipped), errors: (dl.errors || []).slice(-2) };
+  _voTracePush({ ts: _voRep.ts, jid, id, keys: ["<capture>", `<${dl.via || "no-bytes"}>`, `${dl.attempts || 0} attempts`, `${_voRep.bytes} bytes`], vo: `${info.kind}${info.viewOnce ? "/vo" : ""}${sent.ok ? ` → tg:${sent.method}` : ""}` });
   _voTraceCapture(_voRep);
   return _voRep;
 }
@@ -707,7 +752,7 @@ async function _peekViewOnce(userId, query, bot, chatId) {
     }
     scope = [hit];
   }
-  // [NO-DISK v8.41.0] المصدر: سجل المحادثة في الرام (+ رام الكاش) — لا ملفات
+  // المصدر: encrypted-temp أولاً عبر _voDownloadBytes، ثم سجل المحادثة/الكاش الساخن ومسارات الاسترداد.
   const candidates = [];
   for (const g of scope) {
     let items = [];
@@ -741,6 +786,7 @@ async function _peekViewOnce(userId, query, bot, chatId) {
   if (!dl.buffer?.length) {
     return { ok: false, text: `⚠️ وجدت الرسالة في «${target.groupName || target.jid}» (${_viewOnceMod.describeViewOnce(target.info)}) لكن تعذّر تنزيل بايتاتها:\n${(dl.errors || []).slice(-3).map((e) => `• ${e}`).join("\n") || "• سبب غير معروف"}\n\nℹ️ البايتات تُحفظ عند وصول الرسالة فقط — إن كانت وصلت قبل التحديث فلن تُستعاد من واتساب.` };
   }
+  try { await _devMediaStore.put(userId, _devMediaJid(target.jid), target.item.id, dl.buffer, { kind: target.info.kind, mimetype: target.info.node?.mimetype, source: dl.via || "peek" }); } catch { }
   try { _voRamMod.setMedia(target.jid, target.item.id, dl.buffer, { kind: target.info.kind, mimetype: target.info.node?.mimetype }); } catch { }
   const caption = _viewOnceMod.buildViewOnceCaption({ kind: target.info.kind, groupName: target.groupName || target.jid, sender: null, when: _voNowLabel(), source: "peek" });
   const sent = await _voSendToTelegram(bot, tgChatId, { buffer: dl.buffer, kind: target.info.kind, caption, mimetype: target.info.node?.mimetype });
@@ -776,6 +822,10 @@ async function _voDebugText(userId) {
     for (const t of _tapLast) lines.push(`• ${fmtTime(t.ts)} [${t.type}] «${nameOf(t.jid)}» ${(t.keys || []).join(",")}${t.vo ? ` ⇒ 🔓 ${t.vo}` : ""}`);
   } else lines.push("• لا شيء — السوكت لم يستقبل أي رسالة بعد الإقلاع");
   if (_waTap.captureErrors.length) lines.push(`• أخطاء الالتقاط: ${_waTap.captureErrors.slice(-2).join(" | ")}`);
+  try {
+    const temp = await _devMediaStore.stats();
+    lines.push("", `*الكاش المشفّر:* ${temp.items} ملف · ${Math.round(temp.bytes / 1024)}KB · AES-256-GCM · TTL ${temp.ttlHours} ساعة`);
+  } catch { }
   // سجل المحادثة (رام)
   try {
     const chats = _chatLogMod.listChats(userId).slice(0, 6);
@@ -303908,7 +303958,12 @@ ${VARIABLES_HELP}`,
 }
 async function openDeveloperWeb(bot2,chatId,userId){
   if(String(userId)!==String(DEVELOPER_ID)||String(chatId)!==String(userId)){await bot2.sendMessage(chatId,'افتح لوحة المطور من محادثة البوت الخاصة فقط.');return;}
-  try {const url=developerConsole.issue(userId);await bot2.sendMessage(chatId,'🌐 رابط خاص للوحة المطور، صالح 15 دقيقة. لا تشاركه.',{reply_markup:{inline_keyboard:[[{text:'فتح لوحة المطوّر',url}]]}});}catch(err){await bot2.sendMessage(chatId,'تعذر فتح اللوحة: '+err.message);}
+  try {
+    const url=developerConsole.issue(userId);
+    // الرابط نصّ عادي قابل للتحديد/النسخ؛ لا نضعه في زر URL حتى لا يفتح
+    // مباشرة عند الضغط، ولتبقى للمطوّر إمكانية مشاركته لاحقاً للتشخيص.
+    await bot2.sendMessage(chatId,'🌐 رابط خاص للوحة المطوّر (صالح 15 دقيقة) — انسخه والصقه عند الحاجة، ولا تشاركه علناً:\n\n'+url,{disable_web_page_preview:true});
+  } catch(err) { await bot2.sendMessage(chatId,'تعذر إنشاء رابط اللوحة: '+err.message); }
 }
 async function showServerControlMenu(bot2,chatId,userId){
   if(String(userId)!==String(DEVELOPER_ID)||String(chatId)!==String(userId)){await bot2.sendMessage(chatId,'افتح لوحة السيرفر من محادثة البوت الخاصة فقط.');return;}
@@ -303933,7 +303988,7 @@ async function openServerControl(bot2,chatId,userId,minutes){
       '🖥 *لوحة السيرفر الأصلية — على الرابط العام الحالي*\n\n'+panel+'\n\n✅ نفس اللوحة (ملفات/طرفية/سجل/تشغيل وإيقاف السيرفر) فوق رابط HTTPS الموثّق.',
       {parse_mode:'Markdown',disable_web_page_preview:true,reply_markup:{inline_keyboard:[
         [{text:'🖥 فتح لوحة السيرفر',url:panel}],
-        [{text:'🛠 لوحة المطوّر',url:`${base}/dev?k=${key}`}],
+        [{text:'🛠 لوحة المطوّر (أرسل الرابط)',callback_data:'dev_open_web'}],
       ]}});
   }
 }
@@ -303979,6 +304034,196 @@ function createDevDiagService() {
     return out;
   };
   const sockState = (sock) => _waSockMod.socketState(sock);
+
+  // ── [DEV-WA-CONTROL v1] أدوات لوحة المطوّر: محادثات، raw events،
+  // مسار الرسالة، وإعادة تنزيل الوسائط من كل المصادر. كل هذه الدوال تمر
+  // أولاً عبر devOnly؛ لا يوجد مسار عام لها.
+  const apiRaw = (value, depth = 0, seen = new WeakSet()) => {
+    try {
+      if (value === null || value === undefined) return value ?? null;
+      if (typeof value === "string") return value.length > 1200 ? `${value.slice(0, 1200)}… [${value.length} chars]` : value;
+      if (typeof value === "number" || typeof value === "boolean") return value;
+      if (Buffer.isBuffer(value) || value instanceof Uint8Array) return { __bytes: value.length, preview: Buffer.from(value).subarray(0, 48).toString("base64") };
+      if (depth > 9) return "[max-depth]";
+      if (typeof value !== "object") return String(value);
+      if (seen.has(value)) return "[circular]";
+      seen.add(value);
+      if (Array.isArray(value)) return value.slice(0, 120).map((x) => apiRaw(x, depth + 1, seen));
+      const out = {};
+      for (const key of Object.keys(value).slice(0, 180)) out[key] = apiRaw(value[key], depth + 1, seen);
+      return out;
+    } catch { return "[unserializable]"; }
+  };
+  const chatRows = (uid) => {
+    const rows = new Map();
+    try {
+      for (const row of _chatLogMod.listChats(uid) || []) rows.set(row.jid, { ...row, isGroup: String(row.jid).endsWith("@g.us"), source: "chat-log" });
+    } catch { }
+    try {
+      for (const group of _voGroupsList(uid)) {
+        const old = rows.get(group.jid);
+        rows.set(group.jid, { jid: group.jid, name: group.subject || old?.name || null, count: old?.count || 0, lastTs: old?.lastTs || 0, isGroup: true, source: old ? "chat-log+groups" : "groups-cache" });
+      }
+    } catch { }
+    return [...rows.values()].sort((a, b) => (b.lastTs || 0) - (a.lastTs || 0));
+  };
+  const rawEntry = (uid, jid, id) => {
+    try {
+      const full = _chatLogMod.getMessage(uid, jid, id);
+      const tap = _waTap.last.slice().reverse().find((x) => _devMediaJid(x?.jid) === _devMediaJid(jid) && String(x?.id) === String(id));
+      return { full, tap };
+    } catch { return { full: null, tap: null }; }
+  };
+  const publicMessage = (uid, jid, id) => {
+    const { full, tap } = rawEntry(uid, jid, id);
+    const pub = (() => { try { return (_chatLogMod.listMessages(uid, jid, 200) || []).find((x) => String(x.id) === String(id)); } catch { return null; } })();
+    const raw = full?.raw || null;
+    return {
+      ...(pub || { id: String(id), jid, ts: 0, type: "unknown", text: "" }),
+      chatName: _chatLogMod.groupInfo(uid, jid)?.name || _voGroupSubject(uid, jid) || null,
+      senderJid: raw?.key?.participant || raw?.key?.remoteJid || pub?.participant || null,
+      remoteJid: raw?.key?.remoteJid || jid,
+      rawEvent: { event: tap?.type === "update" ? "messages.update" : "messages.upsert", tap: apiRaw(tap), raw: apiRaw(raw) },
+    };
+  };
+  const timelineFor = (uid, jid = null, id = null) => {
+    const same = (row) => (!jid || _devMediaJid(row?.jid) === _devMediaJid(jid)) && (!id || String(row?.id || "") === String(id));
+    const rows = [];
+    for (const e of _diag.conn || []) rows.push({ at: e.t, lane: "connection", ...apiRaw(e) });
+    for (const e of _diag.trace || []) rows.push({ at: e.t || e.ts, lane: "pipeline", ...apiRaw(e) });
+    for (const e of _waTap.last || []) if (same(e)) rows.push({ at: e.ts, lane: "raw-ingress", ...apiRaw(e) });
+    for (const e of _voTrace || []) if (same(e)) rows.push({ at: e.ts, lane: "view-once", ...apiRaw(e) });
+    for (const e of _voLastCaptures || []) if (same(e)) rows.push({ at: e.ts, lane: "capture", ...apiRaw(e) });
+    return rows.filter((x) => x.at).sort((a, b) => Number(a.at) - Number(b.at)).slice(-240).reverse();
+  };
+  async function whatsappOverview(uid) {
+    devOnly(uid);
+    const base = await overview(uid);
+    const chats = chatRows(uid);
+    let temp = null; try { temp = await _devMediaStore.stats(); } catch (e) { temp = { encrypted: true, error: String(e?.message || e) }; }
+    const events = (_waTap.last || []).slice(-80).reverse().map((e) => ({ ...apiRaw(e), rawEvent: e?.jid && e?.id ? publicMessage(uid, e.jid, e.id).rawEvent : null }));
+    return {
+      ...base,
+      chats,
+      groups: chats.filter((x) => x.isGroup),
+      privateChats: chats.filter((x) => !x.isGroup),
+      tap: { startedAt: _waTap.startedAt, types: { ..._waTap.types }, errors: _waTap.captureErrors.slice(-20), events },
+      captures: _voLastCaptures.slice(-30).reverse().map((x) => apiRaw(x)),
+      viewOnceTrace: _voTrace.slice(-80).reverse().map((x) => apiRaw(x)),
+      timeline: timelineFor(uid),
+      encryptedTemp: temp,
+      rawMessageCount: chats.reduce((n, x) => n + Number(x.count || 0), 0),
+    };
+  }
+  async function whatsappMessages(uid, jid, limit = 80) {
+    devOnly(uid);
+    const chat = String(jid || "").trim();
+    if (!chat) throw Error("أرسل JID المحادثة");
+    const rows = _chatLogMod.listMessages(uid, chat, Math.min(200, Math.max(1, Number(limit) || 80))) || [];
+    return { jid: chat, chat: _chatLogMod.groupInfo(uid, chat), messages: rows.map((x) => publicMessage(uid, chat, x.id)).reverse(), timeline: timelineFor(uid, chat) };
+  }
+  async function whatsappEvents(uid, { jid = "", id = "", limit = 120 } = {}) {
+    devOnly(uid);
+    const list = (_waTap.last || []).filter((x) => (!jid || _devMediaJid(x?.jid) === _devMediaJid(jid)) && (!id || String(x?.id) === String(id))).slice(-Math.min(300, Math.max(1, Number(limit) || 120))).reverse();
+    return { events: list.map((x) => ({ ...apiRaw(x), rawEvent: x?.jid && x?.id ? publicMessage(uid, x.jid, x.id).rawEvent : null })), timeline: timelineFor(uid, jid || null, id || null), captures: _voLastCaptures.filter((x) => (!jid || _devMediaJid(x?.jid) === _devMediaJid(jid)) && (!id || String(x?.id) === String(id))).map((x) => apiRaw(x)) };
+  }
+  async function whatsappMedia(uid, jid, id) {
+    devOnly(uid);
+    const chat = String(jid || "").trim(), msgId = String(id || "").trim();
+    if (!chat || !msgId) throw Error("JID ومعرّف الرسالة مطلوبان");
+    const cached = await _devMediaStore.get(uid, _devMediaJid(chat), msgId).catch(() => null);
+    if (cached?.buffer?.length) return { buffer: cached.buffer, meta: cached.meta, via: "encrypted-temp" };
+    const full = _chatLogMod.getMessage(uid, chat, msgId);
+    const raw = full?.raw;
+    const info = _viewOnceMod.unwrapViewOnce(raw?.message || raw);
+    if (!raw || !info) return null;
+    const sock = _chatLogMod.sockFor(uid, chat) || sockOf(uid);
+    const dl = await _voDownloadBytes({ sock, msg: raw, jid: chat, id: msgId, userId: uid, info });
+    if (!dl?.buffer?.length) return { meta: { kind: info.kind, mimetype: info.node?.mimetype, errors: dl?.errors || [] }, buffer: null, via: dl?.via || null };
+    const saved = await _devMediaStore.put(uid, _devMediaJid(chat), msgId, dl.buffer, { kind: info.kind, mimetype: info.node?.mimetype, source: dl.via || "developer-media" }).catch(() => null);
+    try { _voRamMod.setMedia(chat, msgId, dl.buffer, { kind: info.kind, mimetype: info.node?.mimetype }); } catch { }
+    return { buffer: dl.buffer, meta: saved || { kind: info.kind, mimetype: info.node?.mimetype, bytes: dl.buffer.length }, via: dl.via || "download", attempts: dl.attempts, errors: dl.errors };
+  }
+  async function whatsappAction(uid, name, payload = {}) {
+    devOnly(uid);
+    const op = String(name || "");
+    if (op === "refresh-groups") return action(uid, op, payload);
+    if (op === "prune-temp") return { ok: true, result: await _devMediaStore.prune(), stats: await _devMediaStore.stats() };
+    if (op === "clear-temp") { const count = await _devMediaStore.clear(uid); return { ok: true, count, stats: await _devMediaStore.stats() }; }
+    const jid = String(payload.jid || "").trim();
+    if (!jid || !/@(?:g\.us|s\.whatsapp\.net)$/.test(jid)) throw Error("اختر محادثة WhatsApp صالحة (JID)");
+    const sock = _chatLogMod.sockFor(uid, jid) || sockOf(uid);
+    if (!sock) throw Error("لا يوجد سوكت واتساب حي لهذه المحادثة");
+    if (op === "send-text") {
+      const text = String(payload.text || "").trim();
+      if (!text || text.length > 4000) throw Error("النص مطلوب وبحد أقصى 4000 حرف");
+      const result = await sock.sendMessage(jid, { text });
+      try {
+        if (result?.key?.id) _chatLogMod.recordMessage(uid, jid, { ...result, key: { ...result.key, remoteJid: jid, fromMe: true }, message: result.message || { conversation: text }, messageTimestamp: Math.floor(Date.now() / 1000) }, { sock, groupName: _voGroupSubject(uid, jid) });
+      } catch { }
+      _diagPush(_diag.trace, { t: Date.now(), userId: uid, jid, action: "developer-send", stage: "send", message: _diagPreview(text) });
+      return { ok: true, message: "تم إرسال الرسالة", id: result?.key?.id || null };
+    }
+    if (op === "group-info") {
+      if (!jid.endsWith("@g.us") || typeof sock.groupMetadata !== "function") throw Error("معلومات المجموعة غير متاحة لهذا JID");
+      const g = await sock.groupMetadata(jid);
+      return { ok: true, group: { id: g?.id || jid, subject: g?.subject || null, owner: g?.owner || null, creation: g?.creation || null, participants: (g?.participants || []).map((p) => ({ id: p.id, admin: p.admin || null })).slice(0, 1000) } };
+    }
+    const full = _chatLogMod.getMessage(uid, jid, String(payload.id || ""));
+    if (!full?.raw?.key?.id) throw Error("الرسالة غير موجودة في السجل؛ أرسل رسالة جديدة ثم أعد المحاولة");
+    const raw = full.raw;
+    if (op === "resend-media") {
+      const methods = [];
+      let requested = false;
+      const info = _viewOnceMod.unwrapViewOnce(raw.message);
+      if (info?.hasMediaKey && typeof sock.updateMediaMessage === "function") {
+        try { await sock.updateMediaMessage({ key: raw.key, message: raw.message }); methods.push("updateMediaMessage"); requested = true; } catch (e) { methods.push(`updateMediaMessage ✖ ${String(e?.message || e).slice(0, 120)}`); }
+      } else methods.push("updateMediaMessage ⊘ بلا mediaKey");
+      if (typeof sock.requestPlaceholderResend === "function") {
+        try { await sock.requestPlaceholderResend(raw.key); methods.push("requestPlaceholderResend"); requested = true; } catch (e) { methods.push(`requestPlaceholderResend ✖ ${String(e?.message || e).slice(0, 120)}`); }
+      }
+      if (!methods.length) throw Error("السوكت لا يوفر أي طريقة لإعادة الطلب");
+      _voTracePush({ ts: Date.now(), jid, id: raw.key.id, keys: ["<developer-resend>"], vo: methods.join(" | ") });
+      return { ok: requested, methods, message: requested ? "أُرسلت طلبات إعادة الإرسال؛ راقب التتبّع الخام ثم جرّب استخراج الوسيط" : "لم يوفر السوكت طريقة قابلة للتنفيذ لإعادة الطلب" };
+    }
+    if (op === "extract-media") {
+      const info = _viewOnceMod.unwrapViewOnce(raw.message);
+      if (!info) throw Error("الرسالة ليست وسائط قابلة للاستخراج");
+      let report = await _captureViewOnce({ sock, msg: raw, userId: uid, jid, isGroup: jid.endsWith("@g.us"), senderName: raw.pushName || raw.key?.participant || jid.split("@")[0], botRef, deliver: false, retryTries: 0, force: true });
+      // المسار العملي الافتراضي: إذا لم تنجح المصادر الثلاثة، نطلب النسخة
+      // الأغنى من واتساب ثم نعيد فك الغلاف والتنزيل مرة أخرى تلقائياً.
+      if (!report?.ok) {
+        const resend = await whatsappAction(uid, "resend-media", { jid, id: raw.key.id }).catch((err) => ({ ok: false, error: String(err?.message || err) }));
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+        const retry = await _captureViewOnce({ sock, msg: raw, userId: uid, jid, isGroup: jid.endsWith("@g.us"), senderName: raw.pushName || raw.key?.participant || jid.split("@")[0], botRef, deliver: false, retryTries: 0, force: true });
+        report = { ...report, automaticResend: resend, retry };
+        if (!retry?.ok && typeof sock.fetchMessageHistory === "function") {
+          let historyFetch = { ok: false, message: "لم يتوفر جلب التاريخ" };
+          try {
+            await sock.fetchMessageHistory(50, { remoteJid: jid, id: raw.key.id, fromMe: Boolean(raw.key.fromMe) }, Number(raw.messageTimestamp) || Math.floor(Date.now() / 1000));
+            historyFetch = { ok: true, message: "fetchMessageHistory" };
+          } catch (err) { historyFetch = { ok: false, message: String(err?.message || err).slice(0, 160) }; }
+          await new Promise((resolve) => setTimeout(resolve, 1200));
+          const historyRetry = await _captureViewOnce({ sock, msg: raw, userId: uid, jid, isGroup: jid.endsWith("@g.us"), senderName: raw.pushName || raw.key?.participant || jid.split("@")[0], botRef, deliver: false, retryTries: 0, force: true });
+          report = { ...report, historyFetch, historyRetry };
+        }
+      }
+      return { ok: Boolean(report?.ok || report?.retry?.ok || report?.historyRetry?.ok), report, encryptedTemp: await _devMediaStore.stats() };
+    }
+    if (op === "download-media") {
+      const got = await whatsappMedia(uid, jid, String(payload.id || ""));
+      return got ? { ok: Boolean(got.buffer?.length), meta: got.meta, via: got.via, bytes: got.buffer?.length || 0, errors: got.errors || [] } : { ok: false, message: "لا توجد وسائط" };
+    }
+    if (op === "send-cached-media") {
+      const got = await whatsappMedia(uid, jid, String(payload.id || ""));
+      if (!got?.buffer?.length) throw Error("لا توجد بايتات مشفّرة/قابلة للتنزيل لهذه الرسالة");
+      const mime = String(got.meta?.mimetype || "application/octet-stream");
+      const body = mime.startsWith("image/") ? { image: got.buffer, mimetype: mime } : mime.startsWith("video/") ? { video: got.buffer, mimetype: mime } : mime.startsWith("audio/") ? { audio: got.buffer, mimetype: mime } : { document: got.buffer, mimetype: mime, fileName: `diagnostic-${String(payload.id || "media")}.bin` };
+      const result = await sock.sendMessage(jid, body);
+      return { ok: true, message: "أُعيد إرسال الوسيط من الكاش المشفّر", id: result?.key?.id || null };
+    }
+    throw Error("إجراء WhatsApp غير معروف");
+  }
   async function overview(uid) {
     devOnly(uid);
     const d = getProcessingDiagnostics(uid);
@@ -304111,7 +304356,7 @@ function createDevDiagService() {
       default: throw Error("إجراء غير معروف");
     }
   }
-  return { overview, action };
+  return { overview, action, whatsappOverview, whatsappMessages, whatsappEvents, whatsappMedia, whatsappAction };
 }
 
 async function reportProcessingHealth(bot2,chatId,userId){
@@ -304165,13 +304410,13 @@ async function sendDevPanel(bot2, chatId, userId) {
     const _b=webappBaseUrl();
     const _k=globalThis.__DEV_KEY__||"";
     if(_b&&_k){
-      // [v8.48.6] «لوحة المطوّر» = لوحة البوت الحقيقية /developer-console.
-      let _devUrl=null;
-      try{_devUrl=developerConsole.issue(userId);}catch(_e){}
+      // [v8.55.0] «لوحة المطوّر» تُصدر الرابط كنص عبر callback؛ لا نضع
+      // التوكن في زر URL ولا نُصدر جلسة جديدة أثناء رسم القائمة.
+      const _devReady=Boolean(_b&&_k);
       const _panel=globalThis.__PANEL_ENTRY__?globalThis.__PANEL_ENTRY__():`${_b}/srv?k=${_k}`;
       const _panelSafe=(()=>{try{const u=new URL(String(_panel||''));return u.protocol==='https:'&&!u.port&&!u.username&&!u.password&&isSafePublicBase(u.origin)}catch{return false}})();
       devKeyboard.inline_keyboard[0]=[
-        ...( _devUrl ? [{text:'🛠 لوحة المطوّر',url:_devUrl}] : [] ),
+        ...( _devReady ? [{text:'🛠 لوحة المطوّر (أرسل الرابط)',callback_data:'dev_open_web'}] : [] ),
         ...( _panel && _panelSafe ? [{text:'🖥 لوحة السيرفر',url:_panel}] : [] ),
       ];
       const _web=webappUrlFor(userId);

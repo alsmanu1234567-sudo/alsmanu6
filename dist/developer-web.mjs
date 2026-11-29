@@ -23,6 +23,16 @@ export function createDeveloperWeb({developerId,github,ai,texts,stats,sites,admi
   app.get('/api/developer/diagnostics',auth,guarded(async()=>{if(!diagnostics)throw Error('التشخيص غير متاح');return diagnostics.snapshot()}));
   app.get('/api/developer/reply-diag/overview',auth,guarded(async()=>{if(!replyDiag)throw Error('تشخيص الرد غير متاح');return replyDiag.overview(developerId)}));
   app.post('/api/developer/reply-diag/action',auth,guarded(async req=>{if(!replyDiag)throw Error('تشخيص الرد غير متاح');return replyDiag.action(developerId,req.body?.name,req.body?.payload||{})}));
+  // [DEV-WA-CONTROL] مركز واتساب الخام: المحادثات، الرسائل، الأحداث،
+  // المسار الزمني، وإجراءات الإرسال/إعادة الطلب/الاستخراج — خلف نفس توكن المطوّر.
+  if(replyDiag?.whatsappOverview){
+   app.get('/api/developer/whatsapp/overview',auth,guarded(async()=>replyDiag.whatsappOverview(developerId)));
+   app.get('/api/developer/whatsapp/chats',auth,guarded(async()=>replyDiag.whatsappOverview(developerId).then(x=>({chats:x.chats||[],groups:x.groups||[],privateChats:x.privateChats||[]}))));
+   app.get('/api/developer/whatsapp/messages',auth,guarded(async req=>replyDiag.whatsappMessages(developerId,req.query?.jid,req.query?.limit)));
+   app.get('/api/developer/whatsapp/events',auth,guarded(async req=>replyDiag.whatsappEvents(developerId,{jid:req.query?.jid,id:req.query?.id,limit:req.query?.limit})));
+   app.post('/api/developer/whatsapp/action',auth,guarded(async req=>replyDiag.whatsappAction(developerId,req.body?.name,req.body?.payload||{})));
+   app.get('/api/developer/whatsapp/media',auth,async(req,res)=>{try{const out=await replyDiag.whatsappMedia(developerId,req.query?.jid,req.query?.id);if(!out?.buffer?.length)return res.status(404).json({error:out?.meta?.errors?.join(' | ')||'الوسيط غير متاح'});res.setHeader('Cache-Control','no-store');res.setHeader('Content-Type',out.meta?.mimetype||'application/octet-stream');res.setHeader('Content-Disposition',`inline; filename="diagnostic-${String(req.query?.id||'media').replace(/[^a-zA-Z0-9_.-]/g,'_')}"`);res.setHeader('X-Media-Source',String(out.via||'unknown'));res.end(out.buffer)}catch(e){res.status(400).json({error:String(e?.message||'تعذر تنزيل الوسيط').slice(0,300)})}});
+  }
   app.get('/api/developer/server-files',auth,guarded(async req=>serverFiles.list(req.query?.path||undefined)));
   app.get('/api/developer/server-file',auth,guarded(async req=>serverFiles.read(req.query?.path)));
   app.post('/api/developer/server-file/save',auth,guarded(async req=>serverFiles.save(req.body?.path,req.body?.content,req.body?.hash)));
