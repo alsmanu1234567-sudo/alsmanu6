@@ -151,7 +151,7 @@ async function _voWaitForRicher(jid, id, timeoutMs = 8000, userId = "") {
   while (Date.now() - started < timeoutMs) {
     const candidates = [
       _voRamMod.getMessage(jid, id)?.message,
-      _chatLogMod.getMessage(jid, id)?.raw?.message,
+      _chatLogMod.getMessage(userId, jid, id)?.raw?.message,
       (() => { try { return _rcStoreMod.loadMessage(userId, jid, id)?.message; } catch { return null; } })(),
     ];
     for (const cand of candidates) {
@@ -159,6 +159,33 @@ async function _voWaitForRicher(jid, id, timeoutMs = 8000, userId = "") {
       if (hit) return hit;
     }
     await new Promise((r) => setTimeout(r, 400));
+  }
+  return null;
+}
+
+// [VO-STUB-RECOVERY] قد يصل View Once أولاً كـ placeholder بلا message.
+// نبحث في كل مخازن الرسالة عن نسخة أغنى، بما فيها نسخة messages.update أو
+// استجابة fetchMessageHistory، قبل أن نحكم بأن الوسيط غير قابل للاستخراج.
+async function _devWaitForViewOnceMessage(userId, jid, id, timeoutMs = 12000) {
+  const asRaw = (candidate, fallbackKey = null) => {
+    try {
+      if (!candidate) return null;
+      const raw = candidate?.message ? candidate : { key: fallbackKey || { remoteJid: jid, id }, message: candidate };
+      return _viewOnceMod.unwrapViewOnce(raw.message) ? raw : null;
+    } catch { return null; }
+  };
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    const candidates = [
+      (() => { try { return _chatLogMod.getMessage(userId, jid, id)?.raw; } catch { return null; } })(),
+      (() => { try { const hit = _voRamMod.getMessage(jid, id); return hit ? { key: hit.key, message: hit.message } : null; } catch { return null; } })(),
+      (() => { try { const hit = _rcStoreMod.loadMessage(userId, jid, id); return hit ? { key: hit.key, message: hit.message } : null; } catch { return null; } })(),
+    ];
+    for (const candidate of candidates) {
+      const raw = asRaw(candidate);
+      if (raw) return raw;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 400));
   }
   return null;
 }
@@ -304189,16 +304216,49 @@ function createDevDiagService() {
       return { ok: requested, methods, message: requested ? "أُرسلت طلبات إعادة الإرسال؛ راقب التتبّع الخام ثم جرّب استخراج الوسيط" : "لم يوفر السوكت طريقة قابلة للتنفيذ لإعادة الطلب" };
     }
     if (op === "extract-media") {
-      const info = _viewOnceMod.unwrapViewOnce(raw.message);
-      if (!info) throw Error("الرسالة ليست وسائط قابلة للاستخراج");
-      let report = await _captureViewOnce({ sock, msg: raw, userId: uid, jid, isGroup: jid.endsWith("@g.us"), senderName: raw.pushName || raw.key?.participant || jid.split("@")[0], botRef, deliver: false, retryTries: 0, force: true });
+      // قد تكون الرسالة في السجل مجرد placeholder بلا message؛ لا نرفضها
+      // مباشرةً، بل نطلب النسخة الأغنى ثم نجرب جلب التاريخ عند الحاجة.
+      let working = raw;
+      let info = _viewOnceMod.unwrapViewOnce(working.message);
+      const recovery = [];
+      if (!info) {
+        if (typeof sock.requestPlaceholderResend === "function") {
+          try {
+            await sock.requestPlaceholderResend(raw.key, raw);
+            recovery.push("requestPlaceholderResend");
+          } catch (err) {
+            recovery.push(`requestPlaceholderResend ✖ ${String(err?.message || err).slice(0, 160)}`);
+          }
+        }
+        let refreshed = await _devWaitForViewOnceMessage(uid, jid, raw.key.id, 10000);
+        if (!refreshed && typeof sock.fetchMessageHistory === "function") {
+          try {
+            await sock.fetchMessageHistory(50, { remoteJid: jid, id: raw.key.id, fromMe: Boolean(raw.key.fromMe) }, Number(raw.messageTimestamp) || Math.floor(Date.now() / 1000));
+            recovery.push("fetchMessageHistory");
+          } catch (err) {
+            recovery.push(`fetchMessageHistory ✖ ${String(err?.message || err).slice(0, 160)}`);
+          }
+          refreshed = await _devWaitForViewOnceMessage(uid, jid, raw.key.id, 10000);
+        }
+        if (refreshed) {
+          working = refreshed;
+          info = _viewOnceMod.unwrapViewOnce(working.message);
+          recovery.push("richer-message-arrived");
+        }
+      }
+      if (!info) {
+        return { ok: false, reason: "لم تصل نسخة View Once تحتوي على عقدة الوسائط بعد", recovery, encryptedTemp: await _devMediaStore.stats() };
+      }
+      const sender = working.pushName || working.key?.participant || jid.split("@")[0];
+      let report = await _captureViewOnce({ sock, msg: working, userId: uid, jid, isGroup: jid.endsWith("@g.us"), senderName: sender, botRef, deliver: false, retryTries: 0, force: true });
       // المسار العملي الافتراضي: إذا لم تنجح المصادر الثلاثة، نطلب النسخة
       // الأغنى من واتساب ثم نعيد فك الغلاف والتنزيل مرة أخرى تلقائياً.
       if (!report?.ok) {
         const resend = await whatsappAction(uid, "resend-media", { jid, id: raw.key.id }).catch((err) => ({ ok: false, error: String(err?.message || err) }));
         await new Promise((resolve) => setTimeout(resolve, 1200));
-        const retry = await _captureViewOnce({ sock, msg: raw, userId: uid, jid, isGroup: jid.endsWith("@g.us"), senderName: raw.pushName || raw.key?.participant || jid.split("@")[0], botRef, deliver: false, retryTries: 0, force: true });
-        report = { ...report, automaticResend: resend, retry };
+        const retryRaw = await _devWaitForViewOnceMessage(uid, jid, raw.key.id, 2500) || working;
+        const retry = await _captureViewOnce({ sock, msg: retryRaw, userId: uid, jid, isGroup: jid.endsWith("@g.us"), senderName: retryRaw.pushName || sender, botRef, deliver: false, retryTries: 0, force: true });
+        report = { ...report, automaticResend: resend, retry, recovery };
         if (!retry?.ok && typeof sock.fetchMessageHistory === "function") {
           let historyFetch = { ok: false, message: "لم يتوفر جلب التاريخ" };
           try {
@@ -304206,7 +304266,8 @@ function createDevDiagService() {
             historyFetch = { ok: true, message: "fetchMessageHistory" };
           } catch (err) { historyFetch = { ok: false, message: String(err?.message || err).slice(0, 160) }; }
           await new Promise((resolve) => setTimeout(resolve, 1200));
-          const historyRetry = await _captureViewOnce({ sock, msg: raw, userId: uid, jid, isGroup: jid.endsWith("@g.us"), senderName: raw.pushName || raw.key?.participant || jid.split("@")[0], botRef, deliver: false, retryTries: 0, force: true });
+          const historyRaw = await _devWaitForViewOnceMessage(uid, jid, raw.key.id, 2500) || working;
+          const historyRetry = await _captureViewOnce({ sock, msg: historyRaw, userId: uid, jid, isGroup: jid.endsWith("@g.us"), senderName: historyRaw.pushName || sender, botRef, deliver: false, retryTries: 0, force: true });
           report = { ...report, historyFetch, historyRetry };
         }
       }
