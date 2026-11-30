@@ -101,7 +101,7 @@ function dependencyProblems() {
     const installed = readPackageVersion(name);
     const expected = declared[name];
     if (!installed) return [`${name} غير مثبتة`];
-    if (name === "@whiskeysockets/baileys" && expected && installed !== expected) {
+    if (name === "@whiskeysockets/baileys" && expected && !String(expected).startsWith("file:") && installed !== expected) {
       return [`${name} قديمة (${installed}) والمطلوب ${expected}`];
     }
     return [];
