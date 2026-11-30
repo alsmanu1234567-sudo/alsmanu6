@@ -330895,6 +330895,7 @@ try {
     logger.warn({ error }, "[SETTINGS-BACKUP] تعذر تشغيل المجدول");
   }
 } catch (e) {logger.warn({e}, "[DEVELOPER WEB] mount failed");}
+let _webAppRouteRegistered = false;
 try {
   const { createSiteGenWebService } = await import("./sitegen-web.mjs");
   const { registerWebApp } = await import("./webapp.mjs");
@@ -331054,6 +331055,7 @@ try {
         };
       } catch (e) { return { error: String(e?.message || e) }; }
     }, memberService:createGroupMemberManager({inMemoryDB,getUser,getBot:()=>botRef}), messagesService:createMessagesWebService({getUser,saveUser,getContacts,inMemoryDB}), replyService: createAutoReplyWebService({getUserReplies,inMemoryDB,persistReplies,getReplyStat,getUserNumbers,updateNumber,getUser,saveUser}), aiService:aiWebService, myMsgsService:createMyMsgsWebService({getUser,inMemoryDB}), siteGenService:createSiteGenWebService({developerId:DEVELOPER_ID}) });
+  _webAppRouteRegistered = true;
   // [SESSION-RESOLVER] ربط قسم التحويلات بمخزن جلسات البوت الرئيسي —
   // نفس الطريقة التي تجلب بها بقية أقسام البوت المجموعات (مفاتيح userId و userId_+رقم)
   const { setForwardSessionResolver, setForwardGroupsProvider } = await import("./forward.mjs");
@@ -331102,6 +331104,18 @@ try {
   logger.info("[WEBAPP] forward manager mounted at /fw");
 } catch (e) {
   logger.warn({ e }, "[WEBAPP] mount failed");
+  // The web UI must remain reachable even if an optional web service fails
+  // during startup. registerWebApp supplies a safe, text-only fallback route.
+  if (!_webAppRouteRegistered) {
+    try {
+      const { registerWebApp: registerFallbackWebApp } = await import("./webapp.mjs");
+      registerFallbackWebApp(app, {});
+      _webAppRouteRegistered = true;
+      logger.warn("[WEBAPP] fallback route mounted at /webapp");
+    } catch (fallbackError) {
+      logger.error({ err: fallbackError }, "[WEBAPP] fallback mount failed");
+    }
+  }
 }
 var app_default = app;
 
