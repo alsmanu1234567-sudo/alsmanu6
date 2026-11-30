@@ -292908,7 +292908,6 @@ var search_utils_exports = {};
 __export(search_utils_exports, {
   downloadInstagram: () => downloadInstagram,
   downloadMovie: () => downloadMovie,
-  generateAIImage: () => generateAIImage,
   searchAndDownloadInstagram: () => searchAndDownloadInstagram,
   searchAndDownloadTikTok: () => searchAndDownloadTikTok,
   searchAndDownloadYouTubeAudio: () => searchAndDownloadYouTubeAudio,
@@ -293967,22 +293966,6 @@ async function searchAndDownloadInstagram(query, count = 3) {
   }
   if (results.length === 0) throw new Error(`\u0644\u0645 \u0623\u062C\u062F \u0645\u0642\u0627\u0637\u0639 \u0625\u0646\u0633\u062A\u062C\u0631\u0627\u0645 \u0644\u0640 "${query}"`);
   return results;
-}
-async function generateAIImage(prompt) {
-  const models = ["flux", "turbo", "flux-realism"];
-  const encoded = encodeURIComponent(prompt);
-  for (const model of models) {
-    try {
-      const url = `https://image.pollinations.ai/prompt/${encoded}?model=${model}&width=1024&height=1024&seed=${Math.floor(Math.random() * 99999)}&nologo=true`;
-      const res = await fetch(url, { signal: AbortSignal.timeout(6e4) });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const buf = Buffer.from(await res.arrayBuffer());
-      if (buf.length > 5e3) return buf;
-    } catch (err) {
-      logger.warn({ err, model }, "[AI Image] model failed, trying next");
-    }
-  }
-  throw new Error("\u0641\u0634\u0644 \u062A\u0648\u0644\u064A\u062F \u0627\u0644\u0635\u0648\u0631\u0629 \u2014 \u062D\u0627\u0648\u0644 \u0645\u062C\u062F\u062F\u0627\u064B \u0628\u0639\u062F \u0642\u0644\u064A\u0644");
 }
 var execFileP, __dirname2, UA, _ytdlpPath, _ffmpegPath, _nodeBinPath;
 var init_search_utils = __esm({

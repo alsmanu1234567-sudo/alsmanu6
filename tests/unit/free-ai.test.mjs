@@ -137,6 +137,7 @@ test("imagine: يرسل الوصف إلى Meta AI ويعيد بايتات الص
   });
   assert.equal(sock.sent[0].jid, META_JID);
   assert.equal(sock.sent[0].payload.text, "قط أسود على سطح");
+  assert.equal(sock.sent.length, 1, "قائمة مساعد صريحة لا تُجرّب مرشحاً آخر تلقائياً");
   assert.equal(res.buffer.toString(), "IMG-DATA");
   assert.equal(res.mimetype, "image/png");
 });
@@ -205,8 +206,10 @@ test("index.mjs: القاطع قصير + الخيارات موصولة + مسا�
   assert.match(src, /keyless:\(text\)=>_freeAiReply/, "مساعد المطوّر بلا مفتاح");
   assert.match(src, /async function _metaImagineImage/, "إنشاء صورة عبر ميتا");
   assert.match(src, /async function _metaEditImage/, "تعديل صورة عبر ميتا");
-  assert.match(src, /let _out = await _metaImagineImage\(activeSock, prompt, _dlMedia, null, userId\)/, "ميتا أولاً ثم المزوّد المجاني");
-  assert.match(src, /_out = \{ buffer: await generateAIImage2\(prompt\) \}/, "بديل مضمون عند فشل ميتا");
+  assert.match(src, /const _out = await _metaImagineImage\(activeSock, prompt, _dlMedia, null, userId\)/, "مسار الصورة ينتظر Meta AI فقط");
+  assert.doesNotMatch(src, /generateAIImage2|image\.pollinations\.ai/, "لا Pollinations ولا بديل صوري لمسار Meta");
+  assert.match(src, /if \(!Buffer\.isBuffer\(_out\?\.buffer\) \|\| !_out\.buffer\.length\) throw/, "لا نجاح قبل وصول bytes موجبة");
+  assert.match(src, /image: _out\.buffer/, "يُرسل نفس Buffer الذي عاد من Meta");
   assert.match(src, /const _edited = await _metaEditImage\(activeSock, _srcBuf, prompt, _dlMedia, null, userId\)/, "الرد على صورة ⇒ تعديل");
   assert.match(src, /const httpReply = await _keylessReply\(/, "ميتا أولاً ثم المجاني بالتسلسل لا بالسباق");
   assert.match(src, /if \(_kc && !_kc\.blocked && !\(_kc\.nextSlotMs > 0\)\)/, "محاولة ثانية فقط خارج وقت الحصة");

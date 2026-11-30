@@ -35,8 +35,9 @@ export function createMyMsgsWebService({getUser,inMemoryDB,metaAiImage}){
   if(typeof metaAiImage!=='function')throw Error('ميزة إنشاء الصور عبر Meta غير جاهزة في الخادم');
   const to=imageTarget(input.to,number);
   const result=await metaAiImage({uid:String(uid),phone:number,to,prompt});
-  if(!result||!Number(result.bytes||result.buffer?.length))throw Error('لم تصل bytes صورة فعلية من Meta AI؛ لم يتم إعلان النجاح أو الإرسال');
-  return {ok:true,bytes:Number(result.bytes||result.buffer.length),to,via:'Meta AI'};
+  const buffer=Buffer.isBuffer(result?.buffer)?result.buffer:(result?.buffer?.length?Buffer.from(result.buffer):null);
+  if(!buffer?.length)throw Error('لم تصل bytes صورة فعلية من Meta AI؛ لم يتم إعلان النجاح أو الإرسال');
+  return {ok:true,bytes:buffer.length,to,via:'Meta AI'};
  }
  function reactCopy(uid,phone,input){const s=settings(uid,phone);const okJid=v=>!v||/^[A-Za-z0-9._:-]{3,128}@g\.us$/.test(v);const from=String(input.from||'').trim()||null,to=String(input.to||'').trim()||null;if(!okJid(from)||!okJid(to))throw Error('معرف المجموعة غير صالح');if(from&&to&&from===to)throw Error('لا يمكن أن تكون مجموعة المصدر هي نفسها الهدف');const rawEmoji=String(input.emoji||'').trim().slice(0,24);const emoji=rawEmoji;/* [RC-UI v8.22.0] ما تكتبه يُحفظ كما هو؛ الفراغ = 📌 وقت التشغيل فقط */if(input.enabled&&!to)throw Error('حدد مجموعة الهدف أولاً');save(uid,phone,{reactCopyEnabled:!!input.enabled,reactCopyEmoji:emoji,reactCopyFrom:from,reactCopyTo:to,reactCopyViewOnce:input.viewOnce===true,reactCopyAllSenders:!!input.allSenders,reactCopyDeleteOriginal:input.deleteOriginal===true});try{invalidateReactCopySettings(uid)}catch{}return {ok:true,emoji}}
  function reactCopyDiag(uid,phone){const s=settings(uid,phone);return {from:s.reactCopyFrom||'',to:s.reactCopyTo||'',emoji:s.reactCopyEmoji??'📌',allSenders:!!s.reactCopyAllSenders,viewOnce:s.reactCopyViewOnce===true,deleteOriginal:!!s.reactCopyDeleteOriginal,recent:getRecentReactions(5),viewOnceCache:viewOnceCacheStats(),store:persistentStoreStats(uid),lastMethod:lastViewOnceMethod()}}

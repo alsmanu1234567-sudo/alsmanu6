@@ -18,13 +18,15 @@
   .gcw-tools{display:flex;align-items:center;gap:7px;padding:9px max(14px,calc((100vw - 1040px)/2));background:#0c192a;border-bottom:1px solid #1a2b43;flex:none}.gcw-find{flex:1;min-width:0;border:1px solid #243854;border-radius:12px;background:#071321;color:#eaf3ff;padding:9px 11px;font:inherit;font-size:12px;outline:none}.gcw-find:focus{border-color:#38bdf8}.gcw-tools .hint{font-size:11px;color:#7f96b5;white-space:nowrap}
   .gcw-body{width:min(100%,1040px);margin:0 auto;flex:1;overflow-y:auto;overscroll-behavior:contain;padding:20px max(14px,calc((100vw - 1040px)/2)) 26px;display:flex;flex-direction:column;gap:9px;background:radial-gradient(80% 50% at 50% 0%,#12305220,transparent 70%),#07101d;scroll-behavior:smooth}
   .gcw-empty{width:100%;text-align:center;color:#8fa5c1;padding:54px 14px;font-size:13px;line-height:1.9}.gcw-empty .empty-icon{font-size:42px;display:block;margin-bottom:7px}.gcw-empty .empty-title{font-weight:900;color:#dbeafe;font-size:15px}.gcw-empty button{margin-top:14px}
-  .gcw-msg{position:relative;max-width:min(84%,640px);align-self:flex-start;padding:10px 12px 7px;border:1px solid #20344e;border-radius:18px 18px 18px 6px;background:linear-gradient(150deg,#14263d,#101d30);box-shadow:0 7px 18px #0206172e;font-size:14px;line-height:1.55;color:#e7f0fd;word-wrap:break-word;cursor:pointer;transition:transform .12s,filter .12s,border-color .12s}.gcw-msg.me{align-self:flex-end;border-color:#16654f;background:linear-gradient(150deg,#0c4c3a,#0d332c);border-radius:18px 18px 6px 18px}.gcw-msg:hover{border-color:#3b82f666}.gcw-msg.pending{opacity:.58}.gcw-msg.failed{border-color:#f87171aa;background:#4c1d2544}.gcw-msg.pressing{transform:scale(.975);filter:brightness(1.18);box-shadow:0 0 0 2px #34d39988}.gcw-msg .who{margin-bottom:3px;color:#67e8f9;font-size:11px;font-weight:900}.gcw-msg.me .who{color:#a7f3d0}.gcw-msg .tm{display:flex;align-items:center;justify-content:flex-start;gap:6px;margin-top:7px;color:#86a0bd;font-size:10px;direction:ltr;min-height:16px}.gcw-msg .kind{display:inline-flex;align-items:center;gap:5px;margin-bottom:6px;padding:4px 8px;border:1px solid #fbbf2438;border-radius:8px;background:#f59e0b16;color:#fcd34d;font-size:11px;font-weight:800}.gcw-msg .kind.vo{border-color:#fb718555;background:#be123c24;color:#fecdd3}.gcw-msg .rep{max-width:100%;margin-bottom:7px;padding:5px 8px;border-right:3px solid #38bdf8;border-radius:9px;background:#071321aa;color:#9cb1ca;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.gcw-msg .txt{white-space:normal}.gcw-tick{display:inline-block;font-size:12px;color:#a4b5c9;letter-spacing:-2px}.gcw-tick.read{color:#55c7f3}
+  .gcw-msg{position:relative;max-width:min(84%,640px);align-self:flex-start;padding:10px 12px 7px;border:1px solid #20344e;border-radius:18px 18px 18px 6px;background:linear-gradient(150deg,#14263d,#101d30);box-shadow:0 7px 18px #0206172e;font-size:14px;line-height:1.55;color:#e7f0fd;word-wrap:break-word;cursor:pointer;touch-action:pan-y;user-select:none;transition:transform .12s,filter .12s,border-color .12s}.gcw-msg.me{align-self:flex-end;border-color:#16654f;background:linear-gradient(150deg,#0c4c3a,#0d332c);border-radius:18px 18px 6px 18px}.gcw-msg:hover{border-color:#3b82f666}.gcw-msg.pending{opacity:.58}.gcw-msg.failed{border-color:#f87171aa;background:#4c1d2544}.gcw-msg.pressing{transform:scale(.975);filter:brightness(1.18);box-shadow:0 0 0 2px #34d39988}
+  .mbr-card>.mbr-shell-x{position:absolute;top:12px;left:12px;z-index:3;display:grid;place-items:center;width:36px;height:36px;border-radius:12px;background:#ffffff12;border:1px solid #ffffff2b;color:#f8fbff;font-size:18px;font-weight:900;box-shadow:0 6px 18px #02061766}.mbr-card>.mbr-shell-x:hover{background:#ffffff24;transform:rotate(90deg)}
+  .mbr-kicker{margin-bottom:5px;color:#67e8f9;font-size:10px;font-weight:900;letter-spacing:.04em}.mbr-name{padding-left:34px}.gcw-msg .who{margin-bottom:3px;color:#67e8f9;font-size:11px;font-weight:900}.gcw-msg.me .who{color:#a7f3d0}.gcw-msg .tm{display:flex;align-items:center;justify-content:flex-start;gap:6px;margin-top:7px;color:#86a0bd;font-size:10px;direction:ltr;min-height:16px}.gcw-msg .kind{display:inline-flex;align-items:center;gap:5px;margin-bottom:6px;padding:4px 8px;border:1px solid #fbbf2438;border-radius:8px;background:#f59e0b16;color:#fcd34d;font-size:11px;font-weight:800}.gcw-msg .kind.vo{border-color:#fb718555;background:#be123c24;color:#fecdd3}.gcw-msg .rep{max-width:100%;margin-bottom:7px;padding:5px 8px;border-right:3px solid #38bdf8;border-radius:9px;background:#071321aa;color:#9cb1ca;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.gcw-msg .txt{white-space:normal}.gcw-tick{display:inline-block;font-size:12px;color:#a4b5c9;letter-spacing:-2px}.gcw-tick.read{color:#55c7f3}
   .gcw-media{display:block;max-width:min(330px,70vw);max-height:330px;margin-top:7px;border-radius:13px;border:1px solid #ffffff16;object-fit:cover;background:#020617;cursor:zoom-in}.gcw-media.audio{width:min(290px,68vw);height:39px;cursor:default}.gcw-media.video{cursor:zoom-in}.gcw-file{display:flex;align-items:center;gap:9px;min-width:min(270px,64vw);margin-top:7px;padding:11px;border-radius:13px;background:#07132199;border:1px solid #ffffff16}.gcw-file .file-info{flex:1;min-width:0}.gcw-file b{display:block;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.gcw-file span{display:block;margin-top:2px;color:#8da3bf;font-size:10.5px}.gcw-file .gcw-dl{margin:0}.gcw-vo{display:flex;align-items:center;gap:10px;min-width:min(300px,72vw);margin-top:7px;padding:11px;border-radius:15px;background:linear-gradient(135deg,#4c1d3a88,#1e293b99);border:1px solid #fb718555;box-shadow:inset 0 1px 0 #ffffff12}.gcw-vo .vo-icon{width:43px;height:43px;display:grid;place-items:center;flex:none;border-radius:13px;background:#be123c33;color:#fecdd3;font-size:22px}.gcw-vo .vo-info{flex:1;min-width:0}.gcw-vo b{display:block;color:#ffe4e6;font-size:12px}.gcw-vo span{display:block;margin-top:3px;color:#fda4af;font-size:10.5px;line-height:1.5}.gcw-vo-thumb{width:42px;height:42px;border-radius:11px;object-fit:cover;flex:none}.gcw-dl{border:1px solid #34d39966;background:#064e3b66;color:#a7f3d0;border-radius:9px;padding:7px 9px;font:inherit;font-size:10.5px;font-weight:900;cursor:pointer;white-space:nowrap}.gcw-dl:hover{background:#05966966}.gcw-dl:disabled{opacity:.55;cursor:wait}
   .gcw-foot{width:min(100%,1040px);margin:0 auto;border-top:1px solid #203149;background:linear-gradient(180deg,#0e1b2c,#0b1727);padding:9px max(12px,calc((100vw - 1040px)/2)) 13px;flex:none;box-shadow:0 -12px 28px #02061744}.gcw-replybar{display:none;align-items:center;gap:8px;margin-bottom:8px;padding:8px 10px;border:1px solid #38bdf855;border-radius:12px;background:#08243a;color:#bdd4eb;font-size:11.5px}.gcw-replybar.on{display:flex}.gcw-replybar span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.gcw-replybar button{width:27px;height:27px;border:0;border-radius:8px;background:#ffffff12;color:#e5efff;cursor:pointer}.gcw-row{display:flex;align-items:flex-end;gap:7px}.gcw-in{flex:1;min-width:0;min-height:44px;max-height:130px;resize:none;border:1px solid #29415f;border-radius:14px;background:#071321;color:#eff7ff;padding:11px 12px;font:inherit;font-size:14px;line-height:1.45;outline:none}.gcw-in:focus{border-color:#38bdf8;box-shadow:0 0 0 3px #38bdf81a}.gcw-send{height:44px;padding:0 17px;border:0;border-radius:13px;background:linear-gradient(135deg,#34d399,#22c55e);color:#042f24;font:inherit;font-size:13px;font-weight:900;cursor:pointer;box-shadow:0 8px 20px #10b98135}.gcw-send:disabled{opacity:.5;cursor:wait}.gcw-ico{width:44px;height:44px;display:grid;place-items:center;flex:none;border:1px solid #ffffff18;border-radius:13px;background:#ffffff0a;color:#e7f1ff;font-size:18px;cursor:pointer}.gcw-ico:hover{background:#ffffff16}.gcw-ico.rec{background:#7f1d1d;border-color:#ef4444;animation:gcw-pulse 1s infinite}.gcw-note{text-align:center;margin-top:7px;color:#7f96b5;font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.gcw-note.ok{color:#86efac}.gcw-note.err{color:#fda4af}.gcw-note.warn{color:#fcd34d}
   .gcw-toast{position:fixed;right:50%;bottom:22px;z-index:10010;max-width:calc(100% - 28px);transform:translate(50%,18px);opacity:0;pointer-events:none;padding:11px 15px;border:1px solid #ffffff20;border-radius:13px;background:#10233aee;color:#ecf5ff;box-shadow:0 14px 30px #020617aa;font-size:12px;font-weight:800;transition:opacity .2s,transform .2s}.gcw-toast.on{opacity:1;transform:translate(50%,0)}
   @keyframes gcw-pulse{0%,100%{opacity:1}50%{opacity:.48}}
   .gcw-lb{position:fixed;inset:0;z-index:10000;display:flex;align-items:center;justify-content:center;padding:14px;background:#02040aee}.gcw-lb>*{max-width:100%;max-height:92vh;border-radius:15px;box-shadow:0 20px 70px #000}.gcw-lb video{background:#000}
-  .mbr-bg{position:fixed;inset:0;z-index:10001;display:none;align-items:center;justify-content:center;padding:16px;background:#020617aa;backdrop-filter:blur(14px)}.mbr-bg.open{display:flex;animation:gcw-in .16s ease-out}.mbr-card{position:relative;width:min(450px,100%);max-height:90vh;overflow:auto;border:1px solid #ffffff20;border-radius:24px;background:linear-gradient(160deg,#17283e,#0c1728 65%,#101a31);box-shadow:0 30px 85px #00000099}.mbr-top{display:flex;align-items:flex-start;gap:12px;padding:19px 17px 14px}.mbr-av{width:70px;height:70px;flex:none;padding:3px;border-radius:23px;background:conic-gradient(#34d399,#38bdf8,#a78bfa,#34d399)}.mbr-av img,.mbr-av .ph{width:100%;height:100%;display:grid;place-items:center;border-radius:19px;object-fit:cover;background:#081321;color:#8fa5c1;font-size:28px}.mbr-id{flex:1;min-width:0}.mbr-name{font-size:17px;font-weight:900;word-break:break-word}.mbr-num{margin-top:3px;color:#99aec9;font-size:12px;direction:ltr;text-align:right}.mbr-badges{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}.mbr-badge{padding:3px 8px;border:1px solid #ffffff18;border-radius:999px;background:#ffffff0b;color:#cbd9eb;font-size:10.5px;font-weight:800}.mbr-badge.admin{color:#a7f3d0;background:#34d3991b;border-color:#34d39955}.mbr-badge.super{color:#ddd6fe;background:#8b5cf61f;border-color:#a78bfa66}.mbr-badge.warn{color:#fde68a;background:#f59e0b1c;border-color:#fbbf2455}.mbr-x{width:32px;height:32px;border:1px solid #ffffff18;background:#ffffff0b;border-radius:10px;color:#e5efff;cursor:pointer}.mbr-sec{margin:5px 15px 0;padding:11px 12px;border:1px solid #ffffff12;border-radius:15px;background:#ffffff08}.mbr-sec h4{display:flex;justify-content:space-between;margin:0 0 6px;color:#9fb2cb;font-size:11px}.mbr-about{color:#dfebfa;font-size:12.5px;line-height:1.65;white-space:pre-wrap}.mbr-empty{color:#8fa5c1;font-size:12px}.mbr-vio{display:flex;gap:7px;padding:7px 0;border-top:1px dashed #ffffff14;color:#dbeafe;font-size:11.5px}.mbr-vio:first-of-type{border-top:0}.mbr-vio b{color:#fca5a5}.mbr-vio span{color:#8296b0;font-size:10px}.mbr-acts{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:13px 15px 17px}.mbr-btn{min-height:42px;border:1px solid #ffffff18;border-radius:12px;background:#ffffff0b;color:#e9f2ff;font:inherit;font-size:11px;font-weight:800;cursor:pointer}.mbr-btn:hover{background:#ffffff15}.mbr-btn.tg{color:#bae6fd;border-color:#38bdf855}.mbr-btn.pic{color:#ddd6fe;border-color:#a78bfa55}.mbr-btn.name{color:#a7f3d0;border-color:#34d39955}.mbr-btn.kick{grid-column:1/-1;color:#fecaca;border-color:#f8717155;background:#7f1d1d22}.mbr-btn:disabled{opacity:.5}.mbr-msg{display:none;margin:0 15px 11px;padding:9px 11px;border-radius:11px;font-size:11.5px;line-height:1.55}.mbr-msg.on{display:block}.mbr-msg.ok{color:#a7f3d0;background:#064e3b55;border:1px solid #34d39955}.mbr-msg.err{color:#fecaca;background:#7f1d1d55;border:1px solid #f8717155}.mbr-load{display:flex;align-items:center;justify-content:center;gap:9px;min-height:180px;padding:25px;color:#a9bad0;font-size:12px}.mbr-spin{width:18px;height:18px;border:2px solid #ffffff25;border-top-color:#34d399;border-radius:50%;animation:gcw-rotate .8s linear infinite}@keyframes gcw-rotate{to{transform:rotate(360deg)}}
+  .mbr-bg{position:fixed;inset:0;z-index:10001;display:none;align-items:center;justify-content:center;padding:16px;background:#020617aa;backdrop-filter:blur(14px);direction:rtl;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Tahoma,Arial,sans-serif}.mbr-bg.open{display:flex;animation:gcw-in .16s ease-out}.mbr-card{position:relative;width:min(450px,100%);max-height:90vh;overflow:auto;border:1px solid #ffffff20;border-radius:24px;background:linear-gradient(160deg,#17283e,#0c1728 65%,#101a31);color:#e7f0fd;box-shadow:0 30px 85px #00000099}.mbr-top{display:flex;align-items:flex-start;gap:12px;padding:19px 17px 14px}.mbr-av{width:70px;height:70px;flex:none;padding:3px;border-radius:23px;background:conic-gradient(#34d399,#38bdf8,#a78bfa,#34d399)}.mbr-av img,.mbr-av .ph{width:100%;height:100%;display:grid;place-items:center;border-radius:19px;object-fit:cover;background:#081321;color:#8fa5c1;font-size:28px}.mbr-id{flex:1;min-width:0}.mbr-name{font-size:17px;font-weight:900;word-break:break-word}.mbr-num{margin-top:3px;color:#99aec9;font-size:12px;direction:ltr;text-align:right}.mbr-badges{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}.mbr-badge{padding:3px 8px;border:1px solid #ffffff18;border-radius:999px;background:#ffffff0b;color:#cbd9eb;font-size:10.5px;font-weight:800}.mbr-badge.admin{color:#a7f3d0;background:#34d3991b;border-color:#34d39955}.mbr-badge.super{color:#ddd6fe;background:#8b5cf61f;border-color:#a78bfa66}.mbr-badge.warn{color:#fde68a;background:#f59e0b1c;border-color:#fbbf2455}.mbr-x{width:32px;height:32px;border:1px solid #ffffff18;background:#ffffff0b;border-radius:10px;color:#e5efff;cursor:pointer}.mbr-sec{margin:5px 15px 0;padding:11px 12px;border:1px solid #ffffff12;border-radius:15px;background:#ffffff08}.mbr-sec h4{display:flex;justify-content:space-between;margin:0 0 6px;color:#9fb2cb;font-size:11px}.mbr-about{color:#dfebfa;font-size:12.5px;line-height:1.65;white-space:pre-wrap}.mbr-empty{color:#8fa5c1;font-size:12px}.mbr-vio{display:flex;gap:7px;padding:7px 0;border-top:1px dashed #ffffff14;color:#dbeafe;font-size:11.5px}.mbr-vio:first-of-type{border-top:0}.mbr-vio b{color:#fca5a5}.mbr-vio span{color:#8296b0;font-size:10px}.mbr-acts{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:13px 15px 17px}.mbr-btn{min-height:42px;border:1px solid #ffffff18;border-radius:12px;background:#ffffff0b;color:#e9f2ff;font:inherit;font-size:11px;font-weight:800;cursor:pointer}.mbr-btn:hover{background:#ffffff15}.mbr-btn.tg{color:#bae6fd;border-color:#38bdf855}.mbr-btn.pic{color:#ddd6fe;border-color:#a78bfa55}.mbr-btn.name{color:#a7f3d0;border-color:#34d39955}.mbr-btn.kick{grid-column:1/-1;color:#fecaca;border-color:#f8717155;background:#7f1d1d22}.mbr-btn:disabled{opacity:.5}.mbr-msg{display:none;margin:0 15px 11px;padding:9px 11px;border-radius:11px;font-size:11.5px;line-height:1.55}.mbr-msg.on{display:block}.mbr-msg.ok{color:#a7f3d0;background:#064e3b55;border:1px solid #34d39955}.mbr-msg.err{color:#fecaca;background:#7f1d1d55;border:1px solid #f8717155}.mbr-load{display:flex;align-items:center;justify-content:center;gap:9px;min-height:180px;padding:25px;color:#a9bad0;font-size:12px}.mbr-spin{width:18px;height:18px;border:2px solid #ffffff25;border-top-color:#34d399;border-radius:50%;animation:gcw-rotate .8s linear infinite}@keyframes gcw-rotate{to{transform:rotate(360deg)}}
   @media(max-width:560px){.gcw-head{padding-inline:10px}.gcw-head .t b{font-size:14px}.gcw-state{max-width:92px}.gcw-state span{max-width:55px;overflow:hidden;text-overflow:ellipsis}.gcw-tools{padding-inline:10px}.gcw-tools .hint{display:none}.gcw-body{padding-top:14px}.gcw-msg{max-width:91%;font-size:13.5px}.gcw-media{max-width:74vw}.gcw-row{gap:5px}.gcw-ico{width:40px;height:40px}.gcw-send{height:40px;padding-inline:13px}.gcw-in{min-height:40px}.mbr-acts{grid-template-columns:1fr}.mbr-btn.kick{grid-column:auto}}
   `;
 
@@ -78,7 +80,7 @@
   const state = {
     jid:'', name:'', phoneNumber:'', reply:null, messages:[], filter:'', lastCount:-1,
     loading:false, sending:false, es:null, streamTimer:null, reconnectDelay:1200, streamGeneration:0,
-    pollTimer:null, rec:null, pending:new Map()
+    pollTimer:null, rec:null, pending:new Map(), memberRequest:0
   };
   const el = (id) => document.getElementById(id);
   const isAudio = (m) => m.type === 'audio' || m.type === 'ptt' || String(m.mimetype || '').startsWith('audio/');
@@ -105,6 +107,7 @@
   }
   function mediaUrl(message, download) {
     const query = new URLSearchParams({ jid: message.jid || state.jid, id: message.id });
+    if (state.phoneNumber) query.set('phoneNumber', state.phoneNumber);
     if (download) query.set('dl', '1');
     const token = tokenOf(); if (token) query.set('token', token);
     return '/api/wa/chat/media?' + query.toString();
@@ -135,7 +138,15 @@
     el('gcw-find').oninput = (event) => { state.filter = event.target.value.trim().toLowerCase(); render(state.messages, true); };
     el('gcw-in').addEventListener('keydown', (event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send(); } });
     el('gcw-in').addEventListener('input', () => { const node = el('gcw-in'); node.style.height = 'auto'; node.style.height = Math.min(130, node.scrollHeight) + 'px'; });
-    bg.addEventListener('keydown', (event) => { if (event.key === 'Escape') close(); });
+    bg.addEventListener('keydown', (event) => { if (event.key === 'Escape' && !el('mbr-bg')?.classList.contains('open')) close(); });
+    // لا نعتمد على تركيز عنصر داخل البطاقة: Escape يجب أن يغلقها حتى لو كان
+    // التركيز بقي على الرسالة أو على حقل البحث.
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      const sheet = el('mbr-bg');
+      if (sheet?.classList.contains('open')) { event.preventDefault(); event.stopPropagation(); closeMemberSheet(); }
+      else if (el('gcw-bg')?.classList.contains('open')) { event.preventDefault(); close(); }
+    }, true);
   }
 
   function setReply(message) {
@@ -153,17 +164,17 @@
 
   function mediaBlock(message) {
     if (message.localUrl) {
-      if (isAudio(message)) return '<audio class="gcw-media audio" controls src="' + esc(message.localUrl) + '"></audio>';
-      if (isVideo(message)) return '<video class="gcw-media video" controls src="' + esc(message.localUrl) + '"></video>';
+      if (isAudio(message)) return '<audio controls class="gcw-media audio" src="' + esc(message.localUrl) + '"></audio>';
+      if (isVideo(message)) return '<video controls class="gcw-media video" src="' + esc(message.localUrl) + '"></video>';
       if (isImage(message)) return '<img class="gcw-media" data-media="1" data-kind="img" src="' + esc(message.localUrl) + '" alt="">';
       return '<div class="gcw-file"><span>📄</span><div class="file-info"><b>' + esc(message.fileName || 'ملف') + '</b><span>جارٍ الإرسال…</span></div></div>';
     }
     if (message.viewOnce) return viewOnceBlock(message);
     if (!message.hasMedia && !message.thumb && message.type !== 'document') return '';
     const src = mediaUrl(message, false);
-    if (isAudio(message)) return '<audio class="gcw-media audio" controls preload="none" data-media="1" src="' + esc(src) + '"></audio>';
+    if (isAudio(message)) return '<audio controls class="gcw-media audio" preload="none" data-media="1" src="' + esc(src) + '"></audio>';
     if (isImage(message)) return '<img class="gcw-media" data-media="1" data-kind="img" data-id="' + esc(message.id) + '" loading="lazy" src="' + esc(src) + '" alt="صورة">';
-    if (isVideo(message)) return '<video class="gcw-media video" controls preload="metadata" data-media="1" data-kind="video" data-id="' + esc(message.id) + '" src="' + esc(src) + '"></video>';
+    if (isVideo(message)) return '<video controls class="gcw-media video" preload="metadata" data-media="1" data-kind="video" data-id="' + esc(message.id) + '" src="' + esc(src) + '"></video>';
     return '<div class="gcw-file"><span>📄</span><div class="file-info"><b>' + esc(message.fileName || 'ملف مرفق') + '</b><span>' + esc(message.mimetype || 'ملف') + '</span></div><button class="gcw-dl" data-dl="' + esc(message.id) + '">تيليجرام</button></div>';
   }
 
@@ -220,7 +231,7 @@
   async function sendToTelegram(button, id) {
     if (!button || button.disabled) return;
     button.disabled = true; const old = button.textContent; button.textContent = 'جارٍ الاستلام…';
-    try { await api('/api/wa/chat/to-telegram', { jid:state.jid, id }); button.textContent = '✅ أُرسل للمالك'; setNote('✅ تم استرجاع الوسيط وإرساله إلى محادثة المالك في تيليجرام', 'ok'); }
+    try { await api('/api/wa/chat/to-telegram', { jid:state.jid, id, phoneNumber:state.phoneNumber }); button.textContent = '✅ أُرسل للمالك'; setNote('✅ تم استرجاع الوسيط وإرساله إلى محادثة المالك في تيليجرام', 'ok'); }
     catch (error) { button.textContent = '❌ تعذّر'; setNote('❌ ' + error.message, 'err'); notify('تعذّر استرجاع الوسيط: ' + error.message); }
     setTimeout(() => { if (button.isConnected) { button.textContent = old; button.disabled = false; } }, 3000);
   }
@@ -241,6 +252,24 @@
     render(state.messages, true);
   }
   function removeMessage(id) { state.messages = state.messages.filter((item) => item.id !== id); render(state.messages, true); }
+  // دمج نتيجة التحميل مع ما وصل عبر SSE أثناء بقاء الطلب مفتوحاً؛ إعادة
+  // الرسم من نتيجة HTTP وحدها كانت تمحو رسالة وصلت في نفس اللحظة.
+  function mergeMessages(current, incoming) {
+    const map = new Map();
+    const put = (item) => {
+      if (!item || !item.id) return;
+      const key = String(item.id), old = map.get(key);
+      if (!old) { map.set(key, item); return; }
+      const preferred = item.updated || quality(item) >= quality(old) ? item : old;
+      const merged = { ...old, ...preferred };
+      merged.ack = Math.max(Number(old.ack || 0), Number(item.ack || 0));
+      if (old.pending && !item.pending) merged.pending = false;
+      map.set(key, merged);
+    };
+    (Array.isArray(current) ? current : []).forEach(put);
+    (Array.isArray(incoming) ? incoming : []).forEach(put);
+    return [...map.values()].sort((a, b) => Number(a.ts || 0) - Number(b.ts || 0));
+  }
 
   function onIncoming(message) {
     if (!message || !message.id) return;
@@ -277,10 +306,11 @@
     closeStream(false);
     const generation = state.streamGeneration;
     const query = new URLSearchParams({ jid:state.jid, token:tokenOf() });
+    if (state.phoneNumber) query.set('phoneNumber', state.phoneNumber);
     let stream;
     try { stream = new EventSource('/api/wa/chat/stream?' + query.toString()); } catch { scheduleReconnect(generation); return; }
     state.es = stream;
-    stream.onopen = () => { if (generation !== state.streamGeneration) return; state.reconnectDelay = 1200; setState('متصل مباشرة', 'live'); setNote('🟢 متصل مباشرة بواتساب — رسائل الأعضاء تظهر لحظياً', 'ok'); };
+    stream.onopen = () => { if (generation !== state.streamGeneration) return; state.reconnectDelay = 1200; setState('متصل مباشرة', 'live'); setNote('🟢 متصل مباشرة بواتساب — رسائل الأعضاء تظهر لحظياً', 'ok'); load(false); };
     stream.onmessage = (event) => { let data; try { data = JSON.parse(event.data); } catch { return; } if (data.type === 'message') onIncoming(data.message); else if (data.type === 'ack') applyAck(data.id, data.ack); };
     stream.onerror = () => { if (generation !== state.streamGeneration) return; try { stream.close(); } catch {} if (state.es === stream) state.es = null; scheduleReconnect(generation); };
   }
@@ -290,9 +320,11 @@
     state.loading = true;
     if (!state.messages.length) { const body = el('gcw-body'); if (body) body.innerHTML = '<div class="gcw-empty"><span class="empty-icon">⏳</span><span class="empty-title">جارٍ تحميل الرسائل</span></div>'; }
     try {
-      const out = await api('/api/wa/chat/messages?jid=' + encodeURIComponent(state.jid) + '&limit=150');
+      const out = await api('/api/wa/chat/messages?jid=' + encodeURIComponent(state.jid) + '&limit=150' + (state.phoneNumber ? '&phoneNumber=' + encodeURIComponent(state.phoneNumber) : ''));
       if (out.group) { state.name = out.group.name || state.name; state.phoneNumber = out.group.phoneNumber || state.phoneNumber; if (el('gcw-title')) el('gcw-title').textContent = state.name || 'المحادثة'; }
-      render(out.messages || [], Boolean(state.messages.length && !force));
+      const liveMessages = state.messages.slice();
+      const merged = mergeMessages(liveMessages, out.messages || []);
+      render(merged, Boolean(liveMessages.length && !force));
       if (out.group?.connected === false) { setState('الرقم غير جاهز', 'bad'); setNote('⚠️ المجموعة محفوظة، لكن الرقم المرتبط بها غير متصل حالياً', 'warn'); }
     } catch (error) {
       const body = el('gcw-body'); if (body) body.innerHTML = '<div class="gcw-empty"><span class="empty-icon">⚠️</span><span class="empty-title">تعذّر تحميل المحادثة</span><br>' + esc(error.message) + '<br><button class="gcw-send" id="gcw-retry">إعادة المحاولة</button></div>';
@@ -365,35 +397,91 @@
   function memberSheetShell(inner) {
     let bg = el('mbr-bg');
     if (!bg) { bg = document.createElement('div'); bg.id='mbr-bg'; bg.className='mbr-bg'; document.body.appendChild(bg); bg.addEventListener('click',(event)=>{if(event.target===bg)closeMemberSheet();}); }
-    bg.innerHTML = '<div class="mbr-card">' + inner + '</div>'; bg.classList.add('open'); return bg;
+    // زر الإغلاق جزء من غلاف البطاقة نفسه، لذلك يبقى موجوداً أثناء التحميل
+    // وحتى عند ظهور رسالة خطأ — لا تتحول البطاقة إلى نافذة بلا مخرج.
+    bg.innerHTML = '<div class="mbr-card" role="dialog" aria-modal="true" aria-label="بطاقة العضو"><button class="mbr-x mbr-shell-x" id="mbr-close" aria-label="إغلاق بطاقة العضو" title="إغلاق">✕</button>' + inner + '</div>';
+    bg.classList.add('open');
+    const closeButton = el('mbr-close');
+    closeButton?.addEventListener('click', closeMemberSheet);
+    try { closeButton?.focus({ preventScroll: true }); } catch { closeButton?.focus?.(); }
+    return bg;
   }
-  function closeMemberSheet() { el('mbr-bg')?.classList.remove('open'); }
-  function fmtDate(ts) { try { const date=new Date(ts); return date.toLocaleDateString('ar',{day:'2-digit',month:'short'})+' · '+date.toLocaleTimeString('ar',{hour:'2-digit',minute:'2-digit'}); } catch { return ''; } }
+  function closeMemberSheet() { state.memberRequest += 1; el('mbr-bg')?.classList.remove('open'); }
+  function fmtDate(ts) { try { const n=Number(ts); const date=new Date(Number.isFinite(n)&&n>0&&n<1e12?n*1000:ts); return date.toLocaleDateString('ar',{day:'2-digit',month:'short'})+' · '+date.toLocaleTimeString('ar',{hour:'2-digit',minute:'2-digit'}); } catch { return ''; } }
   const VIO_LABEL = { warned:'تحذير', kicked:'طرد', deleted:'حذف رسالة', join:'انضمام', left:'خروج' };
   function memberCardHTML(card) {
     const picture = card.pictureUrl ? '<img src="' + esc(card.pictureUrl) + '" alt="" onerror="this.outerHTML=\'<div class=\"ph\">👤</div>\'>' : '<div class="ph">👤</div>';
     const badge=(text,cls)=>'<span class="mbr-badge '+(cls||'')+'">'+esc(text)+'</span>';
     const badges=(card.isSuperAdmin?badge('👑 مالك المجموعة','super'):card.isAdmin?badge('🛡️ مشرف','admin'):badge('عضو'))+(card.isMe?badge('هذا أنت'):'')+(card.warnings?badge('⚠️ '+card.warnings+' تحذير','warn'):'');
     const violations=(card.violations||[]).length?(card.violations||[]).map((item)=>'<div class="mbr-vio"><b>'+esc(VIO_LABEL[item.kind]||item.kind||'حدث')+'</b><div style="flex:1">'+esc(item.reason||item.text||'—')+'</div><span>'+esc(fmtDate(item.at))+'</span></div>').join(''):'<div class="mbr-empty">لا مخالفات مسجّلة على هذا العضو ✅</div>';
-    return '<div class="mbr-top"><div class="mbr-av">'+picture+'</div><div class="mbr-id"><div class="mbr-name">'+esc(card.name||'عضو')+'</div><div class="mbr-num">+'+esc(card.number||'—')+'</div><div class="mbr-badges">'+badges+'</div></div><button class="mbr-x" id="mbr-close">✕</button></div>'+(card.about?'<div class="mbr-sec"><h4>الوصف / الحالة</h4><div class="mbr-about">'+esc(card.about)+'</div></div>':'')+'<div class="mbr-sec"><h4><span>المخالفات</span><span>'+((card.violations||[]).length)+'</span></h4>'+violations+'</div><div class="mbr-msg" id="mbr-msg"></div><div class="mbr-acts"><button class="mbr-btn tg" data-act="to-telegram">📩 إرسال البروفايل لتيليجرام</button><button class="mbr-btn pic" data-act="copy-pic">🖼️ نسخ صورته إلى صورتي</button><button class="mbr-btn name" data-act="copy-name">✏️ نسخ اسمه إلى اسمي</button>'+(card.isAdmin&&!card.isSuperAdmin?'<button class="mbr-btn" data-act="demote">⬇️ تنزيل من الإشراف</button>':'<button class="mbr-btn" data-act="promote">⬆️ رفع مشرف</button>')+'<button class="mbr-btn kick" data-act="kick">🚪 طرد من المجموعة</button></div>';
+    const number = card.number ? '+' + card.number : 'المعرّف: ' + (card.id || 'غير متاح');
+    const groupMeta = [card.subject, card.size ? card.size + ' عضواً' : '', card.joinedAt ? 'انضم: ' + fmtDate(card.joinedAt) : ''].filter(Boolean).join(' · ');
+    return '<div class="mbr-top"><div class="mbr-av">'+picture+'</div><div class="mbr-id"><div class="mbr-kicker">بطاقة عضو حقيقية · WhatsApp</div><div class="mbr-name">'+esc(card.name||'عضو')+'</div><div class="mbr-num">'+esc(number)+'</div><div class="mbr-badges">'+badges+'</div></div></div>'+(groupMeta?'<div class="mbr-sec"><h4><span>المجموعة</span><span>'+esc(groupMeta)+'</span></h4></div>':'')+(card.about?'<div class="mbr-sec"><h4>الوصف / الحالة</h4><div class="mbr-about">'+esc(card.about)+'</div></div>':'')+'<div class="mbr-sec"><h4><span>المخالفات وسجل الحماية</span><span>'+((card.violations||[]).length)+'</span></h4>'+violations+(card.kickedBefore?'<div class="mbr-empty" style="margin-top:7px;color:#fecaca">سبق تسجيل طرد هذا العضو من المجموعة</div>':'')+'</div><div class="mbr-msg" id="mbr-msg"></div><div class="mbr-acts"><button class="mbr-btn tg" data-act="to-telegram">📩 إرسال البروفايل لتيليجرام</button><button class="mbr-btn pic" data-act="copy-pic">🖼️ نسخ صورته إلى صورتي</button><button class="mbr-btn name" data-act="copy-name">✏️ نسخ اسمه إلى اسمي</button>'+(card.isAdmin&&!card.isSuperAdmin?'<button class="mbr-btn" data-act="demote">⬇️ تنزيل من الإشراف</button>':'<button class="mbr-btn" data-act="promote">⬆️ رفع مشرف</button>')+'<button class="mbr-btn kick" data-act="kick">🚪 طرد من المجموعة</button></div>';
   }
   function sheetMsg(text, kind) { const node=el('mbr-msg'); if(!node)return; node.className='mbr-msg on '+(kind==='err'?'err':'ok'); node.textContent=text; }
   function wireMemberCard(card) {
-    el('mbr-close').onclick=closeMemberSheet;
-    el('mbr-bg').querySelectorAll('[data-act]').forEach((button)=>button.onclick=async()=>{const action=button.dataset.act;if(action==='kick'&&!confirm('طرد '+(card.name||'العضو')+' من المجموعة؟'))return;const old=button.textContent;button.disabled=true;button.textContent='⏳ جارٍ التنفيذ…';try{const out=await api('/api/wa/chat/member/action',{jid:state.jid,id:card.id,action});sheetMsg(out.message||'تم التنفيذ ✅','ok');if(['promote','demote','kick'].includes(action)&&action==='kick')setTimeout(closeMemberSheet,1200);}catch(error){sheetMsg(error.message||'فشل الإجراء','err');}button.disabled=false;button.textContent=old;});
+    el('mbr-bg').querySelectorAll('[data-act]').forEach((button)=>button.onclick=async()=>{const action=button.dataset.act;if(action==='kick'&&!confirm('طرد '+(card.name||'العضو')+' من المجموعة؟'))return;const old=button.textContent;button.disabled=true;button.textContent='⏳ جارٍ التنفيذ…';try{const out=await api('/api/wa/chat/member/action',{jid:state.jid,id:card.id,phoneNumber:state.phoneNumber,action});sheetMsg(out.message||'تم التنفيذ ✅','ok');if(['promote','demote','kick'].includes(action)&&action==='kick')setTimeout(closeMemberSheet,1200);}catch(error){sheetMsg(error.message||'فشل الإجراء','err');}button.disabled=false;button.textContent=old;});
   }
   async function openMemberSheet(message) {
     if (!message || message.fromMe) { if(message?.fromMe) notify('هذه رسالتك — بطاقة العضو متاحة لرسائل الآخرين'); return; }
     const id=message.participant||message.author; if(!id){notify('لا يمكن تحديد صاحب الرسالة');return;}
+    const request=++state.memberRequest;
     memberSheetShell('<div class="mbr-load"><span class="mbr-spin"></span> جارٍ تحميل بطاقة العضو…</div>');
-    try { const card=await api('/api/wa/chat/member?jid='+encodeURIComponent(state.jid)+'&id='+encodeURIComponent(id)); card.id=id; if(card.pictureUrl){card.pictureUrl += (card.pictureUrl.includes('?')?'&':'?')+'token='+encodeURIComponent(tokenOf());} memberSheetShell(memberCardHTML(card)); wireMemberCard(card); }
-    catch(error){memberSheetShell('<div class="mbr-load">⚠️ '+esc(error.message||'تعذّر تحميل البطاقة')+'</div>');}
+    try {
+      const hintName=message.name&&message.name!==id?message.name:'';
+      const query='/api/wa/chat/member?jid='+encodeURIComponent(state.jid)+'&id='+encodeURIComponent(id)+(state.phoneNumber?'&phoneNumber='+encodeURIComponent(state.phoneNumber):'')+(hintName?'&name='+encodeURIComponent(hintName):'');
+      const card=await api(query);
+      if(request!==state.memberRequest||!state.jid)return;
+      card.id=id; if(hintName&&!card.name)card.name=hintName; if(card.pictureUrl){card.pictureUrl += (card.pictureUrl.includes('?')?'&':'?')+'token='+encodeURIComponent(tokenOf());} memberSheetShell(memberCardHTML(card)); wireMemberCard(card);
+    } catch(error) {
+      if(request!==state.memberRequest)return;
+      memberSheetShell('<div class="mbr-load">⚠️ '+esc(error.message||'تعذّر تحميل البطاقة')+'</div>');
+    }
   }
   function longPress(node, message) {
-    let timer=null, fired=false;
-    const start=()=>{fired=false;clearTimeout(timer);timer=setTimeout(()=>{fired=true;node.classList.add('pressing');try{navigator.vibrate?.(18);}catch{}openMemberSheet(message);},460);};
-    const cancel=()=>{clearTimeout(timer);timer=null;node.classList.remove('pressing');};
-    node.addEventListener('touchstart',start,{passive:true});node.addEventListener('touchmove',cancel,{passive:true});node.addEventListener('touchend',()=>{cancel();if(fired){node.dataset.skip='1';setTimeout(()=>delete node.dataset.skip,420);}});node.addEventListener('touchcancel',cancel);node.addEventListener('mousedown',(event)=>{if(event.button===0)start();});node.addEventListener('mouseup',cancel);node.addEventListener('mouseleave',cancel);node.addEventListener('contextmenu',(event)=>{event.preventDefault();openMemberSheet(message);});
+    let timer = null, fired = false, pointerId = null, startX = 0, startY = 0;
+    const markSkipClick = () => {
+      node.dataset.skip = '1';
+      clearTimeout(node._skipTimer);
+      node._skipTimer = setTimeout(() => { delete node.dataset.skip; }, 650);
+    };
+    const cancel = () => {
+      clearTimeout(timer); timer = null; pointerId = null;
+      node.classList.remove('pressing');
+    };
+    const open = (event) => {
+      fired = true;
+      node.classList.add('pressing');
+      markSkipClick();
+      try { event?.preventDefault?.(); } catch {}
+      try { navigator.vibrate?.(18); } catch {}
+      openMemberSheet(message);
+    };
+    const start = (event) => {
+      if (event.pointerType === 'mouse' && event.button !== 0) return;
+      cancel(); fired = false; pointerId = event.pointerId;
+      startX = event.clientX || 0; startY = event.clientY || 0;
+      timer = setTimeout(() => open(event), 460);
+    };
+    const move = (event) => {
+      if (pointerId !== null && event.pointerId !== pointerId) return;
+      const dx = (event.clientX || 0) - startX, dy = (event.clientY || 0) - startY;
+      if (Math.hypot(dx, dy) > 12) cancel();
+    };
+    const end = (event) => {
+      if (pointerId !== null && event.pointerId !== pointerId) return;
+      const wasLong = fired;
+      cancel();
+      if (wasLong) { markSkipClick(); try { event.preventDefault(); } catch {} }
+    };
+    node.addEventListener('pointerdown', start);
+    node.addEventListener('pointermove', move, { passive: true });
+    node.addEventListener('pointerup', end);
+    node.addEventListener('pointercancel', cancel);
+    node.addEventListener('pointerleave', (event) => { if (event.pointerType === 'mouse') cancel(); });
+    node.addEventListener('contextmenu', (event) => {
+      event.preventDefault(); cancel(); fired = true; markSkipClick(); openMemberSheet(message);
+    });
   }
 
   function open(jid, name, phoneNumber) {

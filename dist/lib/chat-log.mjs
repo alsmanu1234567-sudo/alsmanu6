@@ -22,7 +22,15 @@ export const CHAT_LOG_LIMITS = {
   ttlMs: 12 * 60 * 60 * 1000,
 };
 
-const _chats = new Map(); // uid -> Map(jid -> { name, number, sock, msgs: [] })
+const _chats = new Map(); // uid -> Map(jid -> { name, number, sock, socks, msgs: [] })
+
+function phoneOfSock(sock) {
+  try {
+    const raw = String(sock?.user?.id || sock?.user?.jid || "");
+    const number = raw.split(":")[0].split("@")[0].replace(/\D/g, "");
+    return number || "";
+  } catch { return ""; }
+}
 
 // [v8.53.0] توحيد مُعرّف المستخدم — سبب «الرسائل ما تجي في الويب آب»:
 // كان السجل يُكتب بمُعرّف البوت الداخلي (userId) ويُقرأ بمُعرّف تيليجرام
@@ -239,6 +247,7 @@ function contextInfoOf(message) {
 function entryFor(jid, msg, { sock = null, groupName = null, tsOverride = null } = {}) {
   const id = String(msg?.key?.id || "");
   const chatJid = canonJid(jid || msg?.key?.remoteJid || "");
+  const sourcePhone = phoneOfSock(sock);
   const rawMessage = msg?.message || {};
   const cls = classifyMessage(rawMessage);
   const node = cls.node || {};
@@ -250,6 +259,7 @@ function entryFor(jid, msg, { sock = null, groupName = null, tsOverride = null }
   return {
     id,
     jid: chatJid,
+    phoneNumber: sourcePhone || null,
     rawKeys: Object.keys(rawMessage || {}).slice(0, 6),
     ts,
     fromMe: Boolean(msg?.key?.fromMe),
@@ -290,21 +300,21 @@ export function recordMessage(uid, jid, msg, { sock = null, groupName = null } =
     const map = bucket(uid);
     let chat = map.get(chatJid);
     if (!chat) {
-      chat = { name: groupName || null, number: null, sock, msgs: [] };
+      chat = { name: groupName || null, number: null, sock: null, socks: new Map(), msgs: [] };
       map.set(chatJid, chat);
     }
+    if (!(chat.socks instanceof Map)) chat.socks = new Map();
     if (groupName) chat.name = groupName;
     if (sock) {
       chat.sock = sock;
-      try {
-        const sid = sock?.user?.id || "";
-        const num = String(sid).split(":")[0].split("@")[0];
-        if (num) chat.number = num;
-      } catch { }
+      const num = phoneOfSock(sock);
+      if (num) { chat.number = num; chat.socks.set(num, sock); }
     }
     const id = String(msg.key.id);
     const existing = chat.msgs.find((x) => x.id === id);
     if (existing) {
+      const sourcePhone = phoneOfSock(sock || chat.sock);
+      if (!existing.phoneNumber && sourcePhone) existing.phoneNumber = sourcePhone;
       const oldScore = messageScore(existing.raw);
       const nextScore = messageScore(msg);
       // merge updates/stubs instead of returning early on the first delivery
@@ -319,7 +329,7 @@ export function recordMessage(uid, jid, msg, { sock = null, groupName = null } =
       return true;
     }
 
-    const entry = entryFor(chatJid, msg, { sock, groupName });
+    const entry = entryFor(chatJid, msg, { sock: sock || chat.sock, groupName });
     chat.msgs.push(entry);
     if (chat.msgs.length > CHAT_LOG_LIMITS.perChat) chat.msgs.splice(0, chat.msgs.length - CHAT_LOG_LIMITS.perChat);
     prune(map);
@@ -357,7 +367,7 @@ export function setAck(uid, jid, id, ack) {
     const n = Number(ack) || 0;
     if (n <= (Number(e.ack) || 0)) return false;
     e.ack = n;
-    try { chatEvents.emit("ack", { uid: canonUid(uid), jid: chatJid, id: e.id, ack: n }); } catch {}
+    try { chatEvents.emit("ack", { uid: canonUid(uid), jid: chatJid, id: e.id, ack: n, phoneNumber: e.phoneNumber || null }); } catch {}
     return true;
   } catch { return false; }
 }
@@ -377,18 +387,29 @@ export function getMessage(uid, jid, id) {
 }
 
 /** معلومات المحادثة: الاسم، الرقم المستقبِل، السوكت. */
-export function groupInfo(uid, jid) {
+export function groupInfo(uid, jid, phoneNumber = "") {
   try {
     const chatJid = canonJid(jid);
     const chat = bucket(uid).get(chatJid);
     if (!chat) return { jid: chatJid, name: null, phoneNumber: null, count: 0 };
-    return { jid: chatJid, name: chat.name, phoneNumber: chat.number, count: chat.msgs.length, sock: chat.sock || null };
+    const wanted = String(phoneNumber || "").replace(/\D/g, "");
+    const selected = wanted && chat.socks instanceof Map ? (chat.socks.get(wanted) || null) : null;
+    const selectedPhone = wanted ? (selected ? wanted : null) : chat.number;
+    return { jid: chatJid, name: chat.name, phoneNumber: selectedPhone, count: chat.msgs.length, sock: wanted ? selected : (chat.sock || null) };
   } catch { return { jid: canonJid(jid), name: null, phoneNumber: null, count: 0, sock: null }; }
 }
 
-/** السوكت الذي استقبل رسائل هذه المجموعة (لتنزيل الوسائط). */
-export function sockFor(uid, jid) {
-  try { return bucket(uid).get(canonJid(jid))?.sock || null; } catch { return null; }
+/** السوكت الذي استقبل رسائل هذه المجموعة (لتنزيل الوسائط).
+ * عند تعدد الأرقام نفضّل الرقم المطلوب، ثم نعود للسوكت العام القديم.
+ */
+export function sockFor(uid, jid, phoneNumber = "") {
+  try {
+    const chat = bucket(uid).get(canonJid(jid));
+    if (!chat) return null;
+    const wanted = String(phoneNumber || "").replace(/\D/g, "");
+    if (wanted) return chat.socks instanceof Map ? (chat.socks.get(wanted) || null) : null;
+    return chat.sock || null;
+  } catch { return null; }
 }
 
 /** كل المحادثات المسجّلة (للاختيار السريع). */
@@ -422,7 +443,14 @@ export function detachSocket(sock) {
   let detached = 0;
   for (const map of _chats.values()) {
     for (const chat of map.values()) {
-      if (chat?.sock === sock) { chat.sock = null; detached++; }
+      let removed = false;
+      if (chat?.sock === sock) { chat.sock = null; removed = true; }
+      if (chat?.socks instanceof Map) {
+        for (const [number, candidate] of chat.socks) {
+          if (candidate === sock) { chat.socks.delete(number); removed = true; }
+        }
+      }
+      if (removed) detached++;
     }
   }
   return detached;

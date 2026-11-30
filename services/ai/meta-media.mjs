@@ -97,9 +97,13 @@ export async function askMetaMedia({
   if (!text && !image) return null;
   // [META-ASSISTANT v8.36.0] محادثة المساعد قد تكون «مساعد الأعمال» بمعرّف غير 13135550002
   const targets = (() => {
-    // المحادثة التي طلبها المستدعي (المثبَّتة/المرشحة) أولاً، والرقم المعروف كاحتياط
-    const primary = Array.isArray(jids) && jids.length ? jids : [META_AI_JID];
-    const list = [...primary, META_AI_JID].filter(Boolean);
+    // المحادثة التي طلبها المستدعي (المثبَّتة/المرشحة) أولاً؛ الرقم المعروف
+    // يُستخدم فقط عندما لا يمرر المستدعي قائمة صريحة.
+    const explicit = Array.isArray(jids) && jids.length;
+    const primary = explicit ? jids : [META_AI_JID];
+    // إذا حدّد التشغيل العادي مساعداً مثبتاً، لا نرسل نفس الطلب تلقائياً
+    // إلى مرشح آخر؛ ذلك كان يبدو كـ probing وقد يكرر إنشاء الصورة.
+    const list = [...primary, ...(explicit ? [] : [META_AI_JID])].filter(Boolean);
     const out = [];
     for (const t of list) if (!out.some((x) => sameChat(x, t))) out.push(String(t));
     return out;
@@ -144,9 +148,10 @@ async function _askOne({ sock, target, text, image, mimetype, download, logger, 
           }
           let buffer = null;
           try {
-            buffer = download
+            const rawBuffer = download
               ? await download(msg)
               : await _defaultDownload(sock, msg);
+            buffer = Buffer.isBuffer(rawBuffer) ? rawBuffer : (rawBuffer?.length ? Buffer.from(rawBuffer) : null);
           } catch (err) {
             try { logger?.warn?.({ err: String(err?.message || err).slice(0, 160) }, "[META-MEDIA] فشل تنزيل الوسائط"); } catch { }
           }

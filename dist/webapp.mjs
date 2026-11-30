@@ -815,9 +815,10 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
 
   app.get("/api/wa/chat/messages", guard(async (uid, req) => {
     const jid = canonChatJid(req.query?.jid);
+    const phoneNumber = String(req.query?.phoneNumber || "").trim();
     if (!jid.endsWith("@g.us")) throw new Error("اختر مجموعة أولاً");
     const limit = Math.min(150, Math.max(10, Number(req.query?.limit) || 80));
-    const info = CL().groupInfo(uid, jid);
+    const info = CL().groupInfo(uid, jid, phoneNumber);
     const saved = overviewGroupFor(uid, jid);
     return {
       group: {
@@ -825,7 +826,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
         name: info.name || saved?.name || null,
         phoneNumber: info.phoneNumber || saved?.phoneNumber || null,
         count: info.count,
-        connected: Boolean(info.sock || saved?.phoneNumber),
+        connected: Boolean(info.sock || (phoneNumber ? String(saved?.phoneNumber || "").replace(/\D/g, "") === String(phoneNumber).replace(/\D/g, "") : saved?.phoneNumber)),
       },
       messages: CL().listMessages(uid, jid, limit),
     };
@@ -840,20 +841,25 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   app.get("/api/wa/chat/member", guard(async (uid, req) => {
     const jid = String(req.query?.jid || "").trim();
     const id = String(req.query?.id || "").trim();
+    const phoneNumber = String(req.query?.phoneNumber || "").trim();
+    const hintName = String(req.query?.name || "").replace(/[\u0000-\u001F\u007F]/g, " ").trim().slice(0, 120);
     if (!jid.endsWith("@g.us")) throw new Error("معرّف المجموعة غير صالح");
     if (!id) throw new Error("معرّف العضو مطلوب");
-    const sock = CL().sockFor(uid, jid);
+    let sock = CL().sockFor(uid, jid, phoneNumber);
+    if (!sock) { try { sock = (await webResolveGroupSocket(uid, jid, phoneNumber || null)).sock; } catch { } }
     if (!sock) throw new Error("واتساب غير متصل");
-    const card = await MemberCard.getMemberCard({ uid, jid, id, sock, guard: _memberGuard() });
+    const card = await MemberCard.getMemberCard({ uid, jid, id, sock, guard: _memberGuard(), hintName });
     // صورة البروفايل بمسار مستقل حتى تبقى البطاقة خفيفة وسريعة
-    if (card.hasPicture) card.pictureUrl = `/api/wa/chat/member/pic?jid=${encodeURIComponent(jid)}&id=${encodeURIComponent(id)}&v=${card.pictureId || ""}`;
+    if (card.hasPicture) card.pictureUrl = `/api/wa/chat/member/pic?jid=${encodeURIComponent(jid)}&id=${encodeURIComponent(id)}&phoneNumber=${encodeURIComponent(phoneNumber)}&v=${card.pictureId || ""}`;
     return card;
   }));
 
   app.get("/api/wa/chat/member/pic", guard(async (uid, req, res) => {
     const jid = String(req.query?.jid || "").trim();
     const id = String(req.query?.id || "").trim();
-    const sock = CL().sockFor(uid, jid);
+    const phoneNumber = String(req.query?.phoneNumber || "").trim();
+    let sock = CL().sockFor(uid, jid, phoneNumber);
+    if (!sock) { try { sock = (await webResolveGroupSocket(uid, jid, phoneNumber || null)).sock; } catch { } }
     if (!sock) { res.status(404).json({ error: "واتساب غير متصل" }); return; }
     const pic = await MemberCard.memberPicture(sock, jid, id);
     if (!pic?.buffer?.length) { res.status(404).json({ error: "لا توجد صورة" }); return; }
@@ -865,10 +871,12 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   app.post("/api/wa/chat/member/action", parseJson, guard(async (uid, req) => {
     const jid = String(req.body?.jid || "").trim();
     const id = String(req.body?.id || "").trim();
+    const phoneNumber = String(req.body?.phoneNumber || "").trim();
     const action = String(req.body?.action || "").trim().toLowerCase();
     if (!jid.endsWith("@g.us")) throw new Error("معرّف المجموعة غير صالح");
     if (!id) throw new Error("معرّف العضو مطلوب");
-    const sock = CL().sockFor(uid, jid);
+    let sock = CL().sockFor(uid, jid, phoneNumber);
+    if (!sock) { try { sock = (await webResolveGroupSocket(uid, jid, phoneNumber || null)).sock; } catch { } }
     if (!sock) throw new Error("واتساب غير متصل");
     const guard = _memberGuard();
     const card = await MemberCard.getMemberCard({ uid, jid, id, sock, guard });
@@ -913,6 +921,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     const uid = resolveUid(req);
     if (!uid) { res.status(401).json({ error: "غير مصرح" }); return; }
     const jid = canonChatJid(req.query?.jid);
+    const phoneNumber = String(req.query?.phoneNumber || "").replace(/\D/g, "");
     if (!jid.endsWith("@g.us")) { res.status(400).json({ error: "اختر مجموعة أولاً" }); return; }
     res.writeHead(200, {
       "Content-Type": "text/event-stream; charset=utf-8",
@@ -930,11 +939,15 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     const onEntry = (p) => {
       if (String(p.jid) !== jid) return;
       if (!sameUid(p.uid, uid)) return;
+      const entryPhone = String(p.entry?.phoneNumber || "").replace(/\D/g, "");
+      if (phoneNumber && entryPhone && entryPhone !== phoneNumber) return;
       send({ type: "message", message: p.entry });
     };
     const onAck = (p) => {
       if (String(p.jid) !== jid) return;
       if (!sameUid(p.uid, uid)) return;
+      const ackPhone = String(p.phoneNumber || "").replace(/\D/g, "");
+      if (phoneNumber && ackPhone && ackPhone !== phoneNumber) return;
       send({ type: "ack", id: p.id, ack: p.ack });
     };
     let alive = true;
@@ -972,7 +985,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
       {
         quoted: quotedEntry?.raw || null,
         chat: true,
-        preferredSock: CL().sockFor(uid, jid),
+        preferredSock: CL().sockFor(uid, jid, requestedPhone),
       },
     );
     try {
@@ -1016,7 +1029,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     const buffer = req.body;
     if (!buffer?.length) throw new Error("لم يُرسل أي ملف");
     if (buffer.length > 16 * 1024 * 1024) throw new Error("الحجم أكبر من 16 ميجابايت");
-    const selected = await webResolveGroupSocket(uid, jid, phoneNumber, { preferredSock: CL().sockFor(uid, jid) });
+    const selected = await webResolveGroupSocket(uid, jid, phoneNumber, { preferredSock: CL().sockFor(uid, jid, phoneNumber) });
     const sock = selected.sock;
     const quotedEntry = replyTo ? CL().getMessage(uid, jid, replyTo) : null;
     const quoted = quotedEntry?.raw ? { quoted: quotedEntry.raw } : undefined;
@@ -1062,7 +1075,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   }));
 
   // [NO-DISK v8.54.0] بثّ الوسائط عند الطلب: من الرام → store قديم → تنزيل لحظي من واتساب
-  async function fetchChatMedia(uid, jid, id) {
+  async function fetchChatMedia(uid, jid, id, phoneNumber = "") {
     jid = canonChatJid(jid);
     const entry = CL().getMessage(uid, jid, id);
     if (!entry) return { error: "الرسالة غير مسجّلة في سجل الويب آب — أعد فتح المجموعة بعد وصولها" };
@@ -1091,8 +1104,8 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
           : entryRaw;
         if (raw) {
           const cls = CL().classifyMessage(raw.message);
-          let sock = CL().sockFor(uid, jid);
-          if (!sock) { try { sock = (await webResolveGroupSocket(uid, jid, null)).sock; } catch { } }
+          let sock = CL().sockFor(uid, jid, phoneNumber);
+          if (!sock) { try { sock = (await webResolveGroupSocket(uid, jid, phoneNumber || null)).sock; } catch { } }
           buffer = await reactCopyMod.downloadWithFallbacks(sock, null, { key: raw.key, message: raw.message, sourceJid: jid }, cls?.node);
           if (buffer?.length) voRam.setMedia(jid, id, buffer, { kind: entry.type, mimetype: entry.mimetype });
         }
@@ -1105,7 +1118,8 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   app.get("/api/wa/chat/media", guard(async (uid, req, res) => {
     const jid = canonChatJid(req.query?.jid);
     const id = String(req.query?.id || "").trim();
-    const out = await fetchChatMedia(uid, jid, id);
+    const phoneNumber = String(req.query?.phoneNumber || "").trim();
+    const out = await fetchChatMedia(uid, jid, id, phoneNumber);
     if (out.error) { res.status(404).json({ error: out.error }); return; }
     const mime = out.entry?.mimetype || (out.entry?.type === "image" ? "image/jpeg" : out.entry?.type === "video" ? "video/mp4" : out.entry?.type === "audio" || out.entry?.type === "ptt" ? "audio/ogg" : "application/octet-stream");
     res.setHeader("Content-Type", mime);
@@ -1118,7 +1132,8 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   app.post("/api/wa/chat/to-telegram", parseJson, guard(async (uid, req) => {
     const jid = canonChatJid(req.body?.jid);
     const id = String(req.body?.id || "").trim();
-    const out = await fetchChatMedia(uid, jid, id);
+    const phoneNumber = String(req.body?.phoneNumber || "").trim();
+    const out = await fetchChatMedia(uid, jid, id, phoneNumber);
     if (out.error) throw new Error(out.error);
     const bridge = globalThis.__ALSMANU_TG__;
     if (!bridge?.sendMedia) throw new Error("جسر تيليجرام غير جاهز — أعد تشغيل البوت");

@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 import * as chatLog from "../../dist/lib/chat-log.mjs";
+import * as memberCard from "../../dist/lib/member-card.mjs";
 import * as _storeMod from "../../dist/lib/react-copy-store.mjs";
 const loadStore = () => _storeMod;
 
@@ -123,6 +124,48 @@ test("group-chat-web.js: يعرّف ChatUI ويتعامل مع الاقتباس 
   assert.match(src, /replyTo/);
   assert.match(src, /عرض مرة واحدة/);
   assert.match(src, /setInterval/);
+});
+
+test("واجهة بطاقة العضو: بطاقة حقيقية، X، إغلاق خارجي وEscape، وضغط مطوّل بلا رد عادي", () => {
+  const src = readFileSync(new URL("../../public/group-chat-web.js", import.meta.url), "utf8");
+  assert.match(src, /role="dialog"/);
+  assert.match(src, /mbr-shell-x/);
+  assert.equal((src.match(/id="mbr-close"/g) || []).length, 1, "زر X واحد واضح وليس أزراراً متكررة بمعرّف واحد");
+  assert.match(src, /event\.target===bg/);
+  assert.match(src, /event\.key !== 'Escape'/);
+  assert.match(src, /pointerdown/);
+  assert.match(src, /pointerup/);
+  assert.match(src, /pointercancel/);
+  assert.match(src, /contextmenu/);
+  assert.match(src, /markSkipClick/);
+  assert.match(src, /request!==state\.memberRequest/);
+});
+
+test("member-card: يحافظ على اسم الرسالة ويستخرج رقم LID من بيانات المجموعة", async () => {
+  memberCard._resetMemberCard();
+  const sock = {
+    user: { id: "249900000001@s.whatsapp.net" },
+    groupMetadata: async () => ({
+      subject: "مجموعة الاختبار",
+      participants: [{ id: "99999@lid", phoneNumber: "249900000009@s.whatsapp.net", admin: "admin", notify: "اسم المجموعة" }],
+    }),
+    fetchStatus: async () => ({ status: "متاح" }),
+    profilePictureUrl: async () => { throw new Error("no picture"); },
+  };
+  const card = await memberCard.getMemberCard({ uid: "u", jid: JID, id: "99999@lid", sock, guard: null, hintName: "اسم الرسالة" });
+  assert.equal(card.name, "اسم المجموعة");
+  assert.equal(card.number, "249900000009");
+  assert.equal(card.isAdmin, true);
+  assert.equal(card.subject, "مجموعة الاختبار");
+});
+
+test("واجهة الدردشة لا تمحو رسالة SSE أثناء التحميل وتعيد مزامنة السجل بعد reconnect", () => {
+  const src = readFileSync(new URL("../../public/group-chat-web.js", import.meta.url), "utf8");
+  assert.match(src, /function mergeMessages/);
+  assert.match(src, /const liveMessages = state\.messages\.slice\(\)/);
+  assert.match(src, /render\(merged,/);
+  assert.match(src, /stream\.onopen = .*load\(false\)/);
+  assert.match(src, /stream\.onerror =/);
 });
 
 test("forward: webSendGroupMessage يقبل الاقتباس ووضع المحادثة", () => {
