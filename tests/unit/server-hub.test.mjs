@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { registerServerHub, panelToken } from "../../dist/server-hub.mjs";
-import { devKey } from "../../dist/dev-console.mjs";
+import { devKey } from "../../dist/dev-key.mjs";
 
 function mkApp() {
   const routes = new Map();

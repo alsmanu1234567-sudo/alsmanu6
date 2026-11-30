@@ -16,7 +16,9 @@ const DATA_DIR = (() => {
 })();
 const FILE = join(DATA_DIR, "meta-bot-secrets.json");
 const TTL_MS = 72 * 60 * 60 * 1000;
-const MAX_PER_USER = 256;
+const MAX_PER_USER = 256; // disk recovery window; the in-memory copy is smaller
+const MAX_MEMORY_PER_USER = 32;
+const MAX_MEMORY_TOTAL = 512;
 
 const memory = new Map(); // `${uid}|${jid}|${id}` -> { message, key, ts }
 let disk = null;
@@ -78,9 +80,24 @@ function scheduleFlush() {
 function pruneUser(uid) {
   const now = Date.now();
   const prefix = `${String(uid || "")}|`;
+  const own = [];
   for (const [key, value] of memory) {
-    if (key.startsWith(prefix) && now - Number(value?.ts || 0) > TTL_MS) memory.delete(key);
+    if (!key.startsWith(prefix)) continue;
+    if (now - Number(value?.ts || 0) > TTL_MS) memory.delete(key);
+    else own.push([key, Number(value?.ts || 0)]);
   }
+  own.sort((a, b) => a[1] - b[1]);
+  for (const [key] of own.slice(0, Math.max(0, own.length - MAX_MEMORY_PER_USER))) memory.delete(key);
+
+  // The exact message object is needed only while a response can still be
+  // decrypted. Keep the persisted secret window larger, but never retain a
+  // full prompt object for every historical request in RAM.
+  while (memory.size > MAX_MEMORY_TOTAL) {
+    const oldest = memory.keys().next().value;
+    if (oldest === undefined) break;
+    memory.delete(oldest);
+  }
+
   const bucket = loadDisk()[String(uid || "")];
   if (!bucket || typeof bucket !== "object") return;
   for (const [key, value] of Object.entries(bucket)) {
@@ -132,6 +149,7 @@ export function getBotMessage(userId, key = {}) {
     if (!secret?.length) return null;
     const message = { messageContextInfo: { messageSecret: secret } };
     memory.set(keyOf(uid, jid, id), { message, key: { ...key, remoteJid: jid }, ts: Number(item.ts) || Date.now() });
+    pruneUser(uid);
     return message;
   } catch {
     return null;

@@ -89,6 +89,15 @@ test('مسارات الحماية والجلسات مسجّلة في الويب 
   assert.match(source, /groups-guard-web\.js/);
 });
 
+test('واجهة الحماية على الهاتف توضّح الكرت المتوقف وتحافظ على ترتيب أدواته', () => {
+  const ui = readFileSync(new URL('../../public/groups-guard-web.js', import.meta.url), 'utf8');
+  assert.match(ui, /gg-card-off-overlay/);
+  assert.match(ui, /البطاقة متوقفة/);
+  assert.match(ui, /لن تُرسل الصورة/);
+  assert.match(ui, /grid-template-columns:minmax\(0,1fr\)/);
+  assert.match(ui, /state\.config = data\.config;\s*render\(body\);\s*toast\(next \?/);
+});
+
 test('إضافة الأعضاء لا تعيد طلباً نتيجته غير مؤكدة وتخطي الرفض الصريح', () => {
   const source = readFileSync(new URL('../../services/group-member-manager.mjs', import.meta.url), 'utf8');
   assert.match(source, /UNCERTAIN-ON-FAIL/);

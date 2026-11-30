@@ -14,7 +14,6 @@ import * as MemberCard from "./lib/member-card.mjs";
 import * as TgSend from "./lib/tg-send.mjs";
 import {
   webGetOverview,
-  webGetOverviewFresh,
   webToggleGroupPin,
   webPreviewChannel,
   webAddChannel,
@@ -57,17 +56,14 @@ import { getMultiState, moveMulti, acceptMulti } from "../services/xo-multiplaye
 import { registerGroupWorldWebApp } from "./group-world-web.mjs";
 // [GROUP-CHAT v8.39.0] فتح المحادثة: سجل الرسائل + الردّ عليها
 import * as chatLog from "./lib/chat-log.mjs";
-import * as reactCopyMod from "./react-copy.mjs";
-import * as reactCopyStore from "./lib/react-copy-store.mjs";
-import * as voRam from "./lib/vo-ram.mjs";
 // [v8.46.0] نستخدم نفس نسخة سجل المحادثة التي يستخدمها البوت (لو مشاركة عبر globalThis)
 const CL = () => globalThis.__CHATLOG__ || chatLog;
 
 // ─── مصادقة ────────────────────────────────────────────────────────
 function authUid(req) {
-  // HTML العام يبقى قابلاً للفتح، لكن كل API يطلب توكن المستخدم صراحةً.
-  const token = req?.query?.token || req?.headers?.["x-webapp-token"] || (req?.headers?.authorization || "").replace(/^Bearer\s+/i, "");
-  return userForToken(token) || null;
+  // [WEBAPP-OPEN v8.27.0] التوكن إن وُجد، وإلا حساب المالك ⇒ الويب آب يفتح بلا أي شرط.
+  const uid = resolveUid(req);
+  return uid || null;
 }
 
 function guard(handler) {
@@ -88,7 +84,7 @@ function guard(handler) {
 }
 
 // ─── التسجيل في تطبيق Express ──────────────────────────────────────
-export function registerWebApp(app, { replyService, aiService, myMsgsService, siteGenService, messagesService, memberService, statusService, devDiag, sessionBridge, health } = {}) {
+export function registerWebApp(app, { replyService, aiService, myMsgsService, siteGenService, messagesService, memberService, devDiag, sessionBridge, health } = {}) {
   // JSON body parsing خاص بمسارات الويب آب فقط (لا يؤثر على بقية البوت)
   const parseJson = (req, res, next) => {
     if (req.headers["content-type"]?.includes("application/json") && !req.body) {
@@ -153,12 +149,6 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   app.get('/api/sitegen/overview',guard(async uid=>siteWeb().overview(uid)));
   app.post('/api/sitegen/start',parseJson,guard(async(uid,req)=>siteWeb().start(uid,req.body||{})));
   app.post('/api/sitegen/stop',parseJson,guard(async(uid,req)=>siteWeb().stop(uid,req.body?.code)));
-
-  const statusWeb=()=>{if(!statusService)throw Error('قسم الحالات غير جاهز');return statusService;};
-  app.get('/status-web.js',(_req,res)=>{res.setHeader('Content-Type','application/javascript; charset=utf-8');res.setHeader('Cache-Control','no-store');res.end(readFileSync(fileURLToPath(new URL('../public/status-web.js',import.meta.url))));});
-  app.get('/api/status/overview',guard(async uid=>statusWeb().overview(uid)));
-  app.post('/api/status/audience',parseJson,guard(async(uid,req)=>statusWeb().saveAudience(uid,req.body?.jids)));
-  app.post('/api/status/publish',parseJson,guard(async(uid,req)=>statusWeb().publishWeb(uid,req.body)));
 
   const membersWeb=()=>{if(!memberService)throw Error('مركز الأعضاء غير جاهز');return memberService;};
   app.get('/member-manager.js',(_req,res)=>{res.setHeader('Content-Type','application/javascript; charset=utf-8');res.setHeader('Cache-Control','no-store');res.end(readFileSync(fileURLToPath(new URL('../public/member-manager.js',import.meta.url))));});
@@ -538,11 +528,6 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   app.post('/api/my-msgs/custom',parseJson,guard(async(uid,req)=>myMsgsWeb().custom(uid,req.body?.phone,req.body||{})));
   app.post('/api/my-msgs/delete',parseJson,guard(async(uid,req)=>myMsgsWeb().remove(uid,req.body?.phone,req.body?.id)));
   app.post('/api/my-msgs/group',parseJson,guard(async(uid,req)=>myMsgsWeb().group(uid,req.body?.phone,req.body?.jid)));
-  // [META-MYMSGS] يرسل فقط بعد وصول bytes صورة فعلية من Meta AI.
-  app.post('/api/my-msgs/ai-image',parseJson,guard(async(uid,req)=>myMsgsWeb().aiImage(uid,req.body?.phone,req.body||{})));
-  app.post('/api/my-msgs/react-copy',parseJson,guard(async(uid,req)=>myMsgsWeb().reactCopy(uid,req.body?.phone,req.body||{})));
-  // [RC-DIAG v8.22.1] تشخيص: لماذا لا تُنسخ التفاعلات
-  app.get('/api/my-msgs/react-copy/diag',guard(async(uid,req)=>myMsgsWeb().reactCopyDiag(uid,req.query?.phone)));
   app.post('/api/my-msgs/pair',parseJson,guard(async(uid,req)=>myMsgsWeb().pairing(uid,req.body?.phone)));
 
   const aiWeb = () => { if (!aiService) throw Error("خدمة الذكاء غير جاهزة"); return aiService; };
@@ -560,6 +545,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   app.post('/api/ai/memory/clear',parseJson,guard(async uid=>aiWeb().clear(uid)));
   app.post('/api/ai/meta',parseJson,guard(async(uid,req)=>aiWeb().metaAi(uid,!!req.body?.enabled)));
   app.post('/api/ai/meta/test',parseJson,guard(async uid=>aiWeb().metaAiTest(uid)));
+  app.post('/api/ai/keyless/test',parseJson,guard(async uid=>aiWeb().keylessTest(uid)));
 
   const reply = () => { if (!replyService) throw new Error('خدمة الردود غير جاهزة'); return replyService; };
   app.get('/auto-replies.js', (_req, res) => { res.setHeader('Content-Type','application/javascript; charset=utf-8'); res.setHeader('Cache-Control','no-store'); res.end(readFileSync(fileURLToPath(new URL('../public/auto-replies.js', import.meta.url)))); });
@@ -597,7 +583,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   app.post('/api/replies/typing',parseJson,guard(async(uid,req)=>reply().saveTyping(uid,req.body)));
   app.post('/api/replies/delay', parseJson, guard(async (uid, req) => reply().delay(uid, req.body?.id, req.body?.enabled)));
 
-  app.get("/api/fw/overview", guard(async (uid, req) => req.query?.fresh === "1" ? webGetOverviewFresh(uid) : webGetOverview(uid)));
+  app.get("/api/fw/overview", guard(async (uid) => webGetOverview(uid)));
 
   // [GROUP-PIN v8.21.0] تثبيت/إزالة تثبيت مجموعة من لوحة الويب
   app.post("/api/fw/groups/pin", parseJson, guard(async (uid, req) => webToggleGroupPin(uid, req.body?.groupId)));
@@ -814,10 +800,9 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
 
   app.get("/api/wa/chat/messages", guard(async (uid, req) => {
     const jid = canonChatJid(req.query?.jid);
-    const phoneNumber = String(req.query?.phoneNumber || "").trim();
     if (!jid.endsWith("@g.us")) throw new Error("اختر مجموعة أولاً");
     const limit = Math.min(150, Math.max(10, Number(req.query?.limit) || 80));
-    const info = CL().groupInfo(uid, jid, phoneNumber);
+    const info = CL().groupInfo(uid, jid);
     const saved = overviewGroupFor(uid, jid);
     return {
       group: {
@@ -825,7 +810,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
         name: info.name || saved?.name || null,
         phoneNumber: info.phoneNumber || saved?.phoneNumber || null,
         count: info.count,
-        connected: Boolean(info.sock || (phoneNumber ? String(saved?.phoneNumber || "").replace(/\D/g, "") === String(phoneNumber).replace(/\D/g, "") : saved?.phoneNumber)),
+        connected: Boolean(info.sock || saved?.phoneNumber),
       },
       messages: CL().listMessages(uid, jid, limit),
     };
@@ -840,25 +825,20 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   app.get("/api/wa/chat/member", guard(async (uid, req) => {
     const jid = String(req.query?.jid || "").trim();
     const id = String(req.query?.id || "").trim();
-    const phoneNumber = String(req.query?.phoneNumber || "").trim();
-    const hintName = String(req.query?.name || "").replace(/[\u0000-\u001F\u007F]/g, " ").trim().slice(0, 120);
     if (!jid.endsWith("@g.us")) throw new Error("معرّف المجموعة غير صالح");
     if (!id) throw new Error("معرّف العضو مطلوب");
-    let sock = CL().sockFor(uid, jid, phoneNumber);
-    if (!sock) { try { sock = (await webResolveGroupSocket(uid, jid, phoneNumber || null)).sock; } catch { } }
+    const sock = CL().sockFor(uid, jid);
     if (!sock) throw new Error("واتساب غير متصل");
-    const card = await MemberCard.getMemberCard({ uid, jid, id, sock, guard: _memberGuard(), hintName });
+    const card = await MemberCard.getMemberCard({ uid, jid, id, sock, guard: _memberGuard() });
     // صورة البروفايل بمسار مستقل حتى تبقى البطاقة خفيفة وسريعة
-    if (card.hasPicture) card.pictureUrl = `/api/wa/chat/member/pic?jid=${encodeURIComponent(jid)}&id=${encodeURIComponent(id)}&phoneNumber=${encodeURIComponent(phoneNumber)}&v=${card.pictureId || ""}`;
+    if (card.hasPicture) card.pictureUrl = `/api/wa/chat/member/pic?jid=${encodeURIComponent(jid)}&id=${encodeURIComponent(id)}&v=${card.pictureId || ""}`;
     return card;
   }));
 
   app.get("/api/wa/chat/member/pic", guard(async (uid, req, res) => {
     const jid = String(req.query?.jid || "").trim();
     const id = String(req.query?.id || "").trim();
-    const phoneNumber = String(req.query?.phoneNumber || "").trim();
-    let sock = CL().sockFor(uid, jid, phoneNumber);
-    if (!sock) { try { sock = (await webResolveGroupSocket(uid, jid, phoneNumber || null)).sock; } catch { } }
+    const sock = CL().sockFor(uid, jid);
     if (!sock) { res.status(404).json({ error: "واتساب غير متصل" }); return; }
     const pic = await MemberCard.memberPicture(sock, jid, id);
     if (!pic?.buffer?.length) { res.status(404).json({ error: "لا توجد صورة" }); return; }
@@ -870,12 +850,10 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   app.post("/api/wa/chat/member/action", parseJson, guard(async (uid, req) => {
     const jid = String(req.body?.jid || "").trim();
     const id = String(req.body?.id || "").trim();
-    const phoneNumber = String(req.body?.phoneNumber || "").trim();
     const action = String(req.body?.action || "").trim().toLowerCase();
     if (!jid.endsWith("@g.us")) throw new Error("معرّف المجموعة غير صالح");
     if (!id) throw new Error("معرّف العضو مطلوب");
-    let sock = CL().sockFor(uid, jid, phoneNumber);
-    if (!sock) { try { sock = (await webResolveGroupSocket(uid, jid, phoneNumber || null)).sock; } catch { } }
+    const sock = CL().sockFor(uid, jid);
     if (!sock) throw new Error("واتساب غير متصل");
     const guard = _memberGuard();
     const card = await MemberCard.getMemberCard({ uid, jid, id, sock, guard });
@@ -920,7 +898,6 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     const uid = resolveUid(req);
     if (!uid) { res.status(401).json({ error: "غير مصرح" }); return; }
     const jid = canonChatJid(req.query?.jid);
-    const phoneNumber = String(req.query?.phoneNumber || "").replace(/\D/g, "");
     if (!jid.endsWith("@g.us")) { res.status(400).json({ error: "اختر مجموعة أولاً" }); return; }
     res.writeHead(200, {
       "Content-Type": "text/event-stream; charset=utf-8",
@@ -938,15 +915,11 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     const onEntry = (p) => {
       if (String(p.jid) !== jid) return;
       if (!sameUid(p.uid, uid)) return;
-      const entryPhone = String(p.entry?.phoneNumber || "").replace(/\D/g, "");
-      if (phoneNumber && entryPhone && entryPhone !== phoneNumber) return;
       send({ type: "message", message: p.entry });
     };
     const onAck = (p) => {
       if (String(p.jid) !== jid) return;
       if (!sameUid(p.uid, uid)) return;
-      const ackPhone = String(p.phoneNumber || "").replace(/\D/g, "");
-      if (phoneNumber && ackPhone && ackPhone !== phoneNumber) return;
       send({ type: "ack", id: p.id, ack: p.ack });
     };
     let alive = true;
@@ -984,7 +957,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
       {
         quoted: quotedEntry?.raw || null,
         chat: true,
-        preferredSock: CL().sockFor(uid, jid, requestedPhone),
+        preferredSock: CL().sockFor(uid, jid),
       },
     );
     try {
@@ -1002,161 +975,6 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
       message: pubSaved ? { ...pubSaved, time: new Date(pubSaved.ts).toLocaleTimeString("ar", { hour: "2-digit", minute: "2-digit", timeZone: "Africa/Khartoum" }) } : null,
     };
   }));
-  // [v8.50.0] مُحلّل جسم خام للوسائط (في الرام فقط — لا قرص، حد 16MB)
-  function expressRaw(req, res, next) {
-    const chunks = [];
-    let size = 0;
-    let aborted = false;
-    req.on("data", (c) => {
-      size += c.length;
-      if (size > 16 * 1024 * 1024) { aborted = true; try { req.destroy(); } catch {} return; }
-      chunks.push(c);
-    });
-    req.on("end", () => { if (aborted) return; req.body = Buffer.concat(chunks); next(); });
-    req.on("error", () => { if (!aborted) next(); });
-  }
-
-  // [v8.54.0] إرسال صورة/فيديو/صوت/ملف من الويب آب (في الرام فقط — لا قرص)
-  app.post("/api/wa/chat/send-media", expressRaw, guard(async (uid, req, res) => {
-    const jid = canonChatJid(req.query?.jid);
-    const kind = String(req.query?.kind || "image").toLowerCase();
-    const caption = String(req.query?.caption || "").slice(0, 900);
-    const replyTo = String(req.query?.replyTo || "").trim();
-    const phoneNumber = String(req.query?.phoneNumber || "").trim();
-    const fileName = String(req.headers["x-file-name"] || "").slice(0, 180);
-    if (!jid.endsWith("@g.us")) throw new Error("معرّف المجموعة غير صالح");
-    const buffer = req.body;
-    if (!buffer?.length) throw new Error("لم يُرسل أي ملف");
-    if (buffer.length > 16 * 1024 * 1024) throw new Error("الحجم أكبر من 16 ميجابايت");
-    const selected = await webResolveGroupSocket(uid, jid, phoneNumber, { preferredSock: CL().sockFor(uid, jid, phoneNumber) });
-    const sock = selected.sock;
-    const quotedEntry = replyTo ? CL().getMessage(uid, jid, replyTo) : null;
-    const quoted = quotedEntry?.raw ? { quoted: quotedEntry.raw } : undefined;
-    const mime = String(req.headers["x-mime"] || "").trim();
-    const isVoice = kind === "ptt" || kind === "voice" || mime.startsWith("audio/");
-    const isVideo = kind === "video" || mime.startsWith("video/");
-    const isImage = kind === "image" || mime.startsWith("image/");
-    const isDocument = kind === "document" || (!isVoice && !isVideo && !isImage);
-    const actualKind = isVoice ? (kind === "ptt" ? "ptt" : "audio") : isVideo ? "video" : isDocument ? "document" : "image";
-    const payload = isVoice
-      ? { audio: buffer, mimetype: mime || "audio/ogg; codecs=opus", ptt: kind === "ptt" }
-      : isVideo
-        ? { video: buffer, caption: caption || undefined, mimetype: mime || "video/mp4" }
-        : isDocument
-          ? { document: buffer, fileName: fileName || "ملف", caption: caption || undefined, mimetype: mime || "application/octet-stream" }
-          : { image: buffer, caption: caption || undefined, mimetype: mime || "image/jpeg" };
-    const out = await sock.sendMessage(jid, payload, quoted);
-    const id = out?.key?.id || null;
-    if (id) {
-      try { voRam.setMedia(jid, id, buffer, { kind: actualKind, mimetype: mime || null }); } catch {}
-      try {
-        const message = isVoice
-          ? { audioMessage: { mimetype: mime || "audio/ogg; codecs=opus", ptt: kind === "ptt" } }
-          : isVideo
-            ? { videoMessage: { mimetype: mime || "video/mp4", caption: caption || null, fileLength: buffer.length } }
-            : isDocument
-              ? { documentMessage: { mimetype: mime || "application/octet-stream", fileName: fileName || "ملف", caption: caption || null, fileLength: buffer.length } }
-              : { imageMessage: { mimetype: mime || "image/jpeg", caption: caption || null, fileLength: buffer.length } };
-        CL().recordMessage(uid, jid, {
-          key: out.key,
-          status: 1,
-          message,
-          messageTimestamp: Math.floor(Date.now() / 1000),
-          pushName: "أنت",
-        }, { sock, groupName: selected.group?.name || null });
-      } catch {}
-      const saved = CL().getMessage(uid, jid, id);
-      const pubSaved = saved ? Object.fromEntries(Object.entries(saved).filter(([k]) => k !== "raw")) : null;
-      res.json({ sent: true, jid, id, kind: actualKind, bytes: buffer.length, phoneNumber: selected.phoneNumber, message: pubSaved });
-      return;
-    }
-    res.json({ sent: true, jid, id: null, kind: actualKind, bytes: buffer.length, phoneNumber: selected.phoneNumber, message: null });
-  }));
-
-  // [NO-DISK v8.54.0] بثّ الوسائط عند الطلب: من الرام → store قديم → تنزيل لحظي من واتساب
-  async function fetchChatMedia(uid, jid, id, phoneNumber = "") {
-    jid = canonChatJid(jid);
-    const entry = CL().getMessage(uid, jid, id);
-    if (!entry) return { error: "الرسالة غير مسجّلة في سجل الويب آب — أعد فتح المجموعة بعد وصولها" };
-    let buffer = voRam.getMedia(jid, id)?.buffer || null;
-    const canonUid = (() => { try { return String(globalThis.__UID_CANON__?.(uid) || uid); } catch { return String(uid); } })();
-    if (!buffer) {
-      for (const candidate of [...new Set([String(uid), canonUid])]) {
-        try { buffer = reactCopyStore.loadMedia(candidate, jid, id); } catch { }
-        if (buffer?.length) break;
-      }
-    }
-    if (!buffer) {
-      try {
-        const ram = voRam.getMessage(jid, id);
-        const entryRaw = entry.raw?.message
-          ? entry.raw
-          : null;
-        const entryClass = entryRaw ? CL().classifyMessage(entryRaw.message) : null;
-        const ramRaw = ram?.message
-          ? { key: ram.key || { id, remoteJid: jid }, message: ram.message }
-          : null;
-        // النسخة الموجودة في voRam قد تكون أغنى من stub سجل المحادثة؛
-        // نفضّلها عندما تحمل عقدة وسائط كاملة أو عندما لا تحمل النسخة الأولى شيئاً.
-        const raw = ramRaw && (!entryClass?.node || CL().classifyMessage(ramRaw.message)?.node)
-          ? ramRaw
-          : entryRaw;
-        if (raw) {
-          const cls = CL().classifyMessage(raw.message);
-          let sock = CL().sockFor(uid, jid, phoneNumber);
-          if (!sock) { try { sock = (await webResolveGroupSocket(uid, jid, phoneNumber || null)).sock; } catch { } }
-          buffer = await reactCopyMod.downloadWithFallbacks(sock, null, { key: raw.key, message: raw.message, sourceJid: jid }, cls?.node);
-          if (buffer?.length) voRam.setMedia(jid, id, buffer, { kind: entry.type, mimetype: entry.mimetype });
-        }
-      } catch { }
-    }
-    if (!buffer?.length) return { error: "تعذّر جلب الوسائط من واتساب — قد تكون انتهت أو لم تُنزَّل بعد", entry };
-    return { buffer, entry };
-  }
-
-  app.get("/api/wa/chat/media", guard(async (uid, req, res) => {
-    const jid = canonChatJid(req.query?.jid);
-    const id = String(req.query?.id || "").trim();
-    const phoneNumber = String(req.query?.phoneNumber || "").trim();
-    const out = await fetchChatMedia(uid, jid, id, phoneNumber);
-    if (out.error) { res.status(404).json({ error: out.error }); return; }
-    const mime = out.entry?.mimetype || (out.entry?.type === "image" ? "image/jpeg" : out.entry?.type === "video" ? "video/mp4" : out.entry?.type === "audio" || out.entry?.type === "ptt" ? "audio/ogg" : "application/octet-stream");
-    res.setHeader("Content-Type", mime);
-    res.setHeader("Content-Disposition", `${req.query?.dl === "1" ? "attachment" : "inline"}; filename="${encodeURIComponent(out.entry?.fileName || out.entry?.id || "media")}"`);
-    res.setHeader("Cache-Control", "no-store");
-    res.end(out.buffer);
-  }));
-
-  // زر «تنزيل» في الويب آب ⇒ يُرسل الوسيط إلى محادثة تيليجرام الخاصة بالمالك
-  app.post("/api/wa/chat/to-telegram", parseJson, guard(async (uid, req) => {
-    const jid = canonChatJid(req.body?.jid);
-    const id = String(req.body?.id || "").trim();
-    const phoneNumber = String(req.body?.phoneNumber || "").trim();
-    const out = await fetchChatMedia(uid, jid, id, phoneNumber);
-    if (out.error) throw new Error(out.error);
-    const bridge = globalThis.__ALSMANU_TG__;
-    if (!bridge?.sendMedia) throw new Error("جسر تيليجرام غير جاهز — أعد تشغيل البوت");
-    const kind = out.entry?.viewOnce && (out.entry?.type === "image" || out.entry?.type === "video") ? out.entry.type : (out.entry?.type || "document");
-    const caption = `📥 من الويب آب — «${out.entry?.name || ""}»${out.entry?.viewOnce ? " · 👁️ عرض مرة واحدة (بدون غلاف)" : ""}\n${new Date().toLocaleString("ar", { timeZone: "Africa/Khartoum" })}`;
-    const res = await bridge.sendMedia(uid, out.buffer, kind === "ptt" ? "audio" : kind, caption, out.entry?.mimetype || null, out.entry?.fileName || null);
-    if (!res?.ok) throw new Error((res?.errors || ["فشل الإرسال"]).slice(0, 2).join(" | "));
-    return { sent: true, via: res.method, bytes: out.buffer.length };
-  }));
-
-  // 🩺 فحص ذاتي: يُثبت هل الرسائل تُسجَّل فعلاً وهل الصنبور يعمل
-  app.get("/api/wa/chat/selftest", guard(async (uid) => {
-    const store = CL();
-    const chats = store.listChats(uid).slice(0, 10);
-    const first = chats[0];
-    return {
-      sameModule: Boolean(globalThis.__CHATLOG__),
-      chats: chats.map((c) => ({ jid: c.jid, name: c.name, count: c.count, lastTs: c.lastTs })),
-      totalMessages: chats.reduce((n, c) => n + (c.count || 0), 0),
-      sample: first ? store.listMessages(uid, first.jid, 5).map((m) => ({ id: m.id, type: m.type, viewOnce: m.viewOnce, text: (m.text || "").slice(0, 40), ts: m.ts })) : [],
-      tap: typeof globalThis.__WA_TAP_STATS__ === "function" ? globalThis.__WA_TAP_STATS__() : null,
-    };
-  }));
-
   // [v8.49.0] تشخيص المصادقة: افتح /api/webapp/whoami?token=… لتعرف السبب بالضبط
   app.get("/api/webapp/whoami", (req, res) => {
     try {
@@ -1250,7 +1068,6 @@ const HTML_PAGE = `<!DOCTYPE html>
 <script defer src="/messages-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'messages') render()"></script>
 <script defer src="/my-msgs-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'mymsgs') render()"></script>
 <script defer src="/ai-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'ai') render()"></script>
-<script defer src="/status-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'status') render()"></script>
 <script defer src="/auto-replies.js" onload="if (typeof TAB !== 'undefined' && TAB === 'replies') render()"></script>
 <style>
 :root{
@@ -1392,7 +1209,6 @@ body{background:radial-gradient(ellipse at 5% 0%,rgba(192,141,255,.18),transpare
   <button class="tab" data-tab="dashboard">🏠 الرئيسية</button>
   <button class="tab act" data-tab="rules">📋 القواعد</button>
   <button class="tab" data-tab="channels">📺 القنوات</button>
-  <button class="tab" data-tab="status">📸 الحالات</button>
   <button class="tab" data-tab="members">👥 مركز الأعضاء</button>
   <button class="tab" data-tab="groups">👥 المجموعات</button>
   <button class="tab" data-tab="replies">💬 الردود</button>
@@ -1490,7 +1306,7 @@ const TOKEN = qs.get("token") || localStorage.getItem("fw_token") || "";
 if (qs.get("token")) localStorage.setItem("fw_token", qs.get("token"));
 
 let ST = { numbers:[], channels:[], groups:[], rules:[], waConnected:false };
-let TAB = ["dashboard","messages","groups","members","replies","channels","ai","mymsgs","status","sessions"].includes(qs.get("section")) ? qs.get("section") : "rules";
+let TAB = ["dashboard","messages","groups","members","replies","channels","ai","mymsgs","sessions"].includes(qs.get("section")) ? qs.get("section") : "rules";
 let Q = "";
 let GROUP_FILTER = "all";
 let GROUPS_LOADING = false;
@@ -1532,7 +1348,7 @@ function isChannelJid(id){ return String(id).endsWith("@newsletter"); }
 
 async function load(){
   try {
-    ST = await api("/api/fw/overview" + (TAB === "groups" ? "?fresh=1" : ""));
+    ST = await api("/api/fw/overview");
     GROUPS_ERROR = "";
     document.getElementById("waDot").className = "dot " + (ST.waConnected ? "on" : "off");
     document.getElementById("subTitle").textContent =
@@ -1540,13 +1356,13 @@ async function load(){
       " · " + ST.rules.length + " قاعدة · " + ST.channels.length + " قناة · " + ST.groups.length + " مجموعة";
     // لا نعيد رسم الأقسام التي تحتوي نماذج يحررها المستخدم؛ إعادة الرسم التلقائي
     // كل 30 ثانية كانت تمسح مدخلات «رسائلي» وخصوصاً إعدادات النسخ بالتفاعل.
-    if(!((TAB === "messages" && document.getElementById("messagesForm")) || TAB === "members" || TAB === "status" || (TAB === "mymsgs" && document.querySelector("#view .mm"))))render();
+    if(!((TAB === "messages" && document.getElementById("messagesForm")) || TAB === "members" || (TAB === "mymsgs" && document.querySelector("#view .mm"))))render();
   } catch(e){
     document.getElementById("subTitle").textContent = "⚠️ " + e.message;
     if (TAB === "groups") { GROUPS_ERROR = e.message || "تعذّر تحميل المجموعات"; render(); }
     else if (TAB === "mymsgs" && document.querySelector("#view .mm")) {
       // إبقاء مدخلات «رسائلي» كما هي حتى عند فشل تحديث الملخص العام مؤقتاً.
-    } else if (TAB === "replies" || TAB === "ai" || TAB === "mymsgs" || TAB === "messages" || TAB === "members" || TAB === "status") render();
+    } else if (TAB === "replies" || TAB === "ai" || TAB === "mymsgs" || TAB === "messages" || TAB === "members") render();
     else document.getElementById("view").innerHTML = '<div class="empty"><div class="big">🔒</div>' + esc(e.message) + '<br>افتح الرابط من داخل البوت مجدداً.</div>';
   }
 }
@@ -1601,14 +1417,14 @@ async function addChannel(jsonStr){
 
 // ─── التبويبات ──────────────────────────────────────────────────
 function selectTab(tab, shouldRender=true){
-  TAB = ["dashboard", "messages", "groups", "members", "channels", "replies", "ai", "mymsgs", "status", "sessions"].includes(tab) ? tab : "rules";
+  TAB = ["dashboard", "messages", "groups", "members", "channels", "replies", "ai", "mymsgs", "sessions"].includes(tab) ? tab : "rules";
   document.querySelectorAll(".tab").forEach(t=>t.classList.toggle("act", t.dataset.tab===TAB));
   document.getElementById("fab").style.display = TAB==="rules" ? "" : "none";
   document.getElementById("srchIn").placeholder = TAB==="groups"
     ? "ابحث باسم المجموعة أو معرّفها…"
     : TAB==="channels" ? "ابحث بالاسم… أو الصق رابط قناة واتساب" : TAB==="replies" ? "ابحث عن رد أو مفتاح…" : TAB==="ai" ? "ابحث عن نموذج أو رقم…" : TAB==="mymsgs" ? "ابحث عن ميزة…" : "ابحث باسم القاعدة…";
   const title = document.querySelector(".hdr h1");
-  if (title?.firstChild) title.firstChild.nodeValue = TAB==="status" ? "📸 الحالات " : TAB==="groups" ? "👥 إدارة المجموعات " : TAB==="replies" ? "💬 الردود التلقائية " : TAB==="ai" ? "✦ الذكاء الاصطناعي " : TAB==="mymsgs" ? "📨 رسائلي " : "📡 إدارة التحويلات ";
+  if (title?.firstChild) title.firstChild.nodeValue = TAB==="groups" ? "👥 إدارة المجموعات " : TAB==="replies" ? "💬 الردود التلقائية " : TAB==="ai" ? "✦ الذكاء الاصطناعي " : TAB==="mymsgs" ? "📨 رسائلي " : "📡 إدارة التحويلات ";
   if (shouldRender) render();
 }
 
@@ -1646,7 +1462,6 @@ function filt(arr){
 
 function render(){
   const v = document.getElementById("view");
-  if (TAB === "status") return window.StatusUI ? window.StatusUI.render(v) : (v.innerHTML='<div class="empty">جارٍ تحميل الحالات…</div>');
   if (TAB === "members") return window.MemberManagerUI ? window.MemberManagerUI.render(v) : (v.innerHTML='<div class="empty">جارٍ تحميل مركز الأعضاء…</div>');
   if (TAB === "dashboard") return renderDashboard(v);
   if (TAB === "rules") return renderRules(v);
@@ -1922,7 +1737,7 @@ function renderGroupDetails(){
     esc(detail.groupMessages?.antiLinkWarningMessage||"")+'</textarea>' +
     '<div class="meta">إذا كان البوت مشرفاً وحذف الرابط بنجاح، لن يرسل تنبيهاً إضافياً.</div></div>' +
     '<button class="btn btn-s btn-sm" data-link-warning-save>حفظ رسالة التنبيه</button></div>' +
-    '<div class="group-detail-block"><div class="group-detail-title">فلتر الكلمات الممنوعة</div><div class="meta">الكلمات والعبارات الممنوعة</div>' +
+    '<div class="group-detail-block"><div class="group-detail-title">فلتر الكلمات الممنوعة</div>' +
     '<label class="group-message-toggle"><input id="bannedWordsEnabled" type="checkbox" style="width:18px;height:18px;margin:0" '+
     (detail.groupMessages?.bannedWordsEnabled?"checked":"")+'><span>تفعيل فلتر الكلمات السيئة العربية والإنجليزية</span></label>' +
     '<div class="fld"><label for="bannedWords">كلمات إضافية للمجموعة (اختياري)</label><textarea id="bannedWords" maxlength="2000" placeholder="كلمة أو عبارة في كل سطر">'+

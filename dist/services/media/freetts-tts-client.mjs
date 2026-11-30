@@ -26,19 +26,9 @@ export const DEFAULT_VOICES = {
   fr: 'fr-FR-DeniseNeural',
 };
 
-function pickVoice(lang, text = '') {
-  const requested = String(lang || '').trim().toLowerCase();
-  if (requested && requested !== 'auto') {
-    const key = requested.slice(0, 2);
-    return DEFAULT_VOICES[key] || DEFAULT_VOICES.ar;
-  }
-  // FreeTTS rejects an Arabic voice for Latin-script input. When no language
-  // was supplied, choose from the text while preserving Arabic as the default.
-  const sample = String(text || '');
-  if (/\p{Script=Latin}/u.test(sample) && !/\p{Script=Arabic}/u.test(sample)) {
-    return DEFAULT_VOICES.en;
-  }
-  return DEFAULT_VOICES.ar;
+function pickVoice(lang) {
+  const key = String(lang || 'ar').slice(0, 2).toLowerCase();
+  return DEFAULT_VOICES[key] || DEFAULT_VOICES.ar;
 }
 
 /**
@@ -51,7 +41,7 @@ export async function textToSpeech(text, opts = {}) {
   const trimmed = String(text || '').trim();
   if (!trimmed) return { ok: false, error: 'النص فارغ' };
 
-  const voice = opts.voice || pickVoice(opts.lang, trimmed);
+  const voice = opts.voice || pickVoice(opts.lang);
   const rate = opts.rate || '+0%';
   const pitch = opts.pitch || '+0Hz';
 

@@ -41,13 +41,26 @@
   .gg-btn.ok{background:#14b87a}
   .gg-btn:disabled{opacity:.5;cursor:not-allowed}
   .gg-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
-  .gg-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}
-  .gg-cardimg{border:1px solid #ffffff1f;border-radius:16px;overflow:hidden;background:#0003}
-  .gg-cardimg img{display:block;width:100%;height:106px;object-fit:cover}
-  .gg-cardimg .body{padding:9px 11px;display:flex;align-items:center;justify-content:space-between;gap:6px}
-  .gg-cardimg span{font-size:12px;font-weight:600}
-  .gg-cardimg label{font-size:11px;background:#ffffff1c;border-radius:9px;padding:6px 9px;cursor:pointer;white-space:nowrap}
-  .gg-cardimg input{display:none}
+  .gg-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px;min-width:0}
+  .gg-cardimg{border:1px solid #ffffff1f;border-radius:16px;overflow:hidden;background:#0003;min-width:0}
+  .gg-card-preview{position:relative;aspect-ratio:2 / 1;min-height:96px;background:#080b12;overflow:hidden}
+  .gg-cardimg img{display:block;width:100%;height:100%;object-fit:cover;transition:filter .18s ease,opacity .18s ease}
+  .gg-cardimg.is-off img{filter:grayscale(.9) brightness(.48);opacity:.72}
+  .gg-card-off-overlay{position:absolute;inset:0;display:none;align-items:center;justify-content:center;text-align:center;padding:10px;background:#05070c99;color:#fff;font-size:13px;font-weight:800;letter-spacing:.1px}
+  .gg-cardimg.is-off .gg-card-off-overlay{display:flex}
+  .gg-card-status{position:absolute;top:8px;inset-inline-start:8px;z-index:1;font-size:10px;font-weight:800;padding:4px 8px;border-radius:99px;background:#14b87a;color:#041b12;box-shadow:0 3px 10px #0007}
+  .gg-card-status.off{background:#f5b301;color:#241c00}
+  .gg-cardimg .body{padding:10px 11px;display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0}
+  .gg-cardimg .title-row{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;min-width:0}
+  .gg-cardimg .title-row span{font-size:12px;font-weight:700;min-width:0;overflow-wrap:anywhere}
+  .gg-cardimg .title-row small{font-size:10px;opacity:.7;white-space:nowrap}
+  .gg-cardimg .tools{display:flex;align-items:stretch;gap:7px;flex-wrap:wrap;min-width:0}
+  .gg-cardimg .tools label{font-size:11px;border-radius:9px;padding:7px 9px;cursor:pointer;white-space:normal;line-height:1.45;min-height:34px;box-sizing:border-box}
+  .gg-cardimg .gg-change{flex:1 1 78px;text-align:center;background:#ffffff1c}
+  .gg-cardimg .gg-off{display:flex;align-items:center;justify-content:center;gap:6px;flex:1 1 150px;background:#ffffff0d;border:1px solid #ffffff1c}
+  .gg-cardimg .gg-off input{display:block;width:17px;height:17px;margin:0;accent-color:#f5b301}
+  .gg-cardimg .gg-off span{font-size:11px}
+  .gg-cardimg input[type="file"]{display:none}
   .gg-card.wide{grid-column:1/-1}
   .gg-list{display:grid;gap:8px;margin-top:8px}
   .gg-item{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid #ffffff17;border-radius:14px;background:#ffffff08}
@@ -99,7 +112,30 @@
   .gg-cmd p{margin:6px 0 0;font-size:12px;opacity:.78;line-height:1.7}
   .gg-toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#111826;color:#fff;border:1px solid #ffffff22;padding:11px 18px;border-radius:13px;font-size:13px;z-index:10001;box-shadow:0 12px 30px #0007}
   .gg-note{font-size:11px;opacity:.62;line-height:1.8;margin-top:6px}
-  @media(max-width:640px){.gg-modal{padding:14px;border-radius:18px}.gg-item{flex-wrap:wrap;align-items:flex-start}.gg-item .acts{width:100%;justify-content:flex-start;margin-inline-start:0}.gg-mini{flex:1 1 auto}}
+  @media(max-width:640px){
+    .gg-wrap{width:100%;min-width:0;overflow:hidden;padding-inline:0}
+    .gg-hero,.gg-card{min-width:0;padding:13px;border-radius:15px}
+    .gg-grid{grid-template-columns:minmax(0,1fr);min-width:0}
+    .gg-row{flex-wrap:wrap;align-items:center}
+    .gg-row>div:first-child{min-width:0;flex:1 1 180px}
+    .gg-row>.gg-in,.gg-row>.gg-sel{width:100%!important;max-width:100%;min-width:0;flex:1 1 100%}
+    .gg-row>.gg-sw{margin-inline-start:auto}
+    .gg-actions{gap:7px}
+    .gg-actions .gg-btn{flex:1 1 145px;min-height:42px}
+    .gg-tools{align-items:stretch}
+    .gg-tools .gg-in{min-width:0;flex-basis:100%}
+    .gg-cardimg .body{padding:10px}
+    .gg-cardimg .tools{flex-direction:column}
+    .gg-cardimg .tools label{width:100%;min-height:42px;display:flex;align-items:center;justify-content:center}
+    .gg-cardimg .gg-off{justify-content:center}
+    .gg-item{flex-wrap:wrap;align-items:flex-start}
+    .gg-item .acts{width:100%;justify-content:flex-start;margin-inline-start:0}
+    .gg-mini{flex:1 1 auto;min-height:38px}
+    .gg-detail .dt{flex-wrap:wrap}
+    .gg-aud{flex-wrap:wrap}
+    .gg-bar{grid-template-columns:minmax(76px,1fr) minmax(0,1.5fr) 30px;gap:6px}
+    .gg-modal{padding:14px;border-radius:18px}
+  }
   `;
 
   function ensureStyle() {
@@ -483,12 +519,24 @@
           <h3>كروت التحذير والانضمام</h3>
           <div class="mut">يمكنك استبدال أي كرت بصورة من جهازك (PNG أو JPG). المقاس المناسب مستطيل 1200×600.</div>
           <div class="gg-cards">
-            ${Object.keys(CARD_LABELS).map((kind) => `
-              <div class="gg-cardimg">
-                <img src="${cardUrl(state.groupId, kind)}" alt="${esc(CARD_LABELS[kind])}">
-                <div class="body"><span>${esc(CARD_LABELS[kind])}</span><label>تغيير<input type="file" accept="image/png,image/jpeg" data-card="${kind}"></label>
-                  <label class="gg-off"><input type="checkbox" data-cardoff="${kind}" ${(state.config?.cardsOff?.[kind]) ? "checked" : ""}> إيقاف البطاقة (الإجراء يبقى)</label></div>
-              </div>`).join("")}
+            ${Object.keys(CARD_LABELS).map((kind) => {
+              const off = Boolean(config.cardsOff?.[kind]);
+              return `
+              <div class="gg-cardimg${off ? " is-off" : ""}">
+                <div class="gg-card-preview">
+                  <img src="${cardUrl(state.groupId, kind)}" alt="${esc(CARD_LABELS[kind])}">
+                  <span class="gg-card-status${off ? " off" : ""}">${off ? "متوقف" : "مفعّل"}</span>
+                  <span class="gg-card-off-overlay">🔕 البطاقة متوقفة<br><small>الإجراء الرقابي ما زال يعمل</small></span>
+                </div>
+                <div class="body">
+                  <div class="title-row"><span>${esc(CARD_LABELS[kind])}</span><small>${off ? "لن تُرسل الصورة" : "تُرسل الصورة"}</small></div>
+                  <div class="tools">
+                    <label class="gg-change">تغيير الصورة<input type="file" accept="image/png,image/jpeg" data-card="${kind}"></label>
+                    <label class="gg-off"><input type="checkbox" data-cardoff="${kind}" ${off ? "checked" : ""}><span>إيقاف البطاقة</span></label>
+                  </div>
+                </div>
+              </div>`;
+            }).join("")}
           </div>
         </div>
 
@@ -1047,13 +1095,20 @@
     // [CARD-OFF v8.32.0] إيقاف بطاقة بعينها دون تعطيل الحماية
     body.querySelectorAll("[data-cardoff]").forEach((input) => {
       input.addEventListener("change", async () => {
+        const next = input.checked;
         const cardsOff = { ...(state.config?.cardsOff || {}) };
-        cardsOff[input.dataset.cardoff] = input.checked;
+        cardsOff[input.dataset.cardoff] = next;
+        input.disabled = true;
         try {
           const data = await api("/api/fw/groups/guard", { groupId: state.groupId, patch: { cardsOff } });
           state.config = data.config;
-          toast(input.checked ? "🔕 أُوقفت البطاقة (الإجراء يبقى)" : "🔔 عادت البطاقة");
-        } catch (error) { toast("❌ " + error.message); input.checked = !input.checked; }
+          render(body);
+          toast(next ? "🔕 أُوقفت البطاقة — سيبقى الإجراء الرقابي" : "🔔 عادت البطاقة");
+        } catch (error) {
+          input.disabled = false;
+          input.checked = !next;
+          toast("❌ " + error.message);
+        }
       });
     });
 
@@ -1169,8 +1224,8 @@
               <h3>تصدير الجلسة</h3>
               <div class="mut">ملف ZIP يحتوي مفاتيح الجلسة. اعتبره كلمة مرور: من يملكه يستطيع استخدام الرقم.</div>
               <select class="gg-sel" id="ssKey"><option value="">جارٍ قراءة الجلسات…</option></select>
-              <div class="gg-actions"><button class="gg-btn ok" id="ssExport">⬇️ تنزيل ملف الجلسة</button><button class="gg-btn" id="ssSendTg">📤 إرسال إلى تيليجرام</button></div>
-              <div class="gg-note" id="ssExportNote">إن لم يبدأ التنزيل (متصفح داخل التطبيق يمنعه) استخدم زر «إرسال إلى تيليجرام».</div>
+              <div class="gg-actions"><button class="gg-btn ok" id="ssExport">⬇️ تنزيل ملف الجلسة</button></div>
+              <div class="gg-note" id="ssExportNote">يُنزّل الملف إلى جهازك فقط؛ لا يتم نقل مفاتيح جلسة WhatsApp إلى Telegram.</div>
             </div>
             <div class="gg-card">
               <h3>استيراد جلسة</h3>
@@ -1313,27 +1368,8 @@
         link.click();
         link.remove();
         const note = container.querySelector("#ssExportNote");
-        if (note) note.textContent = "بدأ التنزيل… إن لم يظهر الملف فاستخدم زر «إرسال إلى تيليجرام».";
+        if (note) note.textContent = "بدأ تنزيل ملف الجلسة إلى جهازك.";
         toast("⬇️ بدأ تنزيل ملف الجلسة");
-      });
-
-      // [SESSION-TELEGRAM] إرسال الجلسة كملف إلى محادثة البوت في تيليجرام
-      container.querySelector("#ssSendTg").addEventListener("click", async (event) => {
-        const note = container.querySelector("#ssExportNote");
-        const key = select.value;
-        if (!key) { if (note) note.textContent = "لا توجد جلسة محفوظة لإرسالها."; return; }
-        const button = event.currentTarget;
-        button.disabled = true;
-        if (note) note.textContent = "جارٍ تجهيز الملف وإرساله إلى تيليجرام…";
-        try {
-          const data = await api("/api/session/send-telegram", { key });
-          if (note) note.textContent = `✅ أُرسل ملف الجلسة إلى تيليجرام (${data.files} ملف). افتح محادثة البوت لتراه.`;
-          toast("✅ أُرسل الملف إلى تيليجرام");
-        } catch (error) {
-          if (note) note.textContent = "❌ " + error.message;
-        } finally {
-          button.disabled = false;
-        }
       });
 
       container.querySelector("#ssImport").addEventListener("click", async () => {

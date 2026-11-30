@@ -20,6 +20,10 @@ export function createBackupService({
   guardExport = () => ({}),
   guardImport = () => ({ applied: 0 }),
   guardUsers = () => [],
+  getForwarding = () => null,
+  importForwarding = () => ({ rules: 0 }),
+  getAutoJoin = () => null,
+  saveAutoJoin = () => null,
   github = null,
 } = {}) {
   const userIds = () => {
@@ -37,6 +41,8 @@ export function createBackupService({
     getUser,
     getReplies,
     getGuard: guardExport,
+    getForwarding,
+    getAutoJoin,
     areas: (areas && areas.length ? areas : ALL_AREAS),
   });
 
@@ -72,6 +78,8 @@ export function createBackupService({
       const report = restoreSnapshot(check.snapshot, {
         getUser, saveUser, getReplies, setReplies,
         importGuard: guardImport,
+        importForwarding,
+        saveAutoJoin,
         areas: areas && areas.length ? areas : check.areas,
         mode: mode === "replace" ? "replace" : "merge",
         onlyExistingUsers: onlyExistingUsers !== false,
@@ -148,6 +156,8 @@ export function createBackupService({
       const report = restoreSnapshot(pulled.snapshot, {
         getUser, saveUser, getReplies, setReplies,
         importGuard: guardImport,
+        importForwarding,
+        saveAutoJoin,
         areas: (areas && areas.length ? areas : pulled.areas),
         mode: mode === "replace" ? "replace" : "merge",
         onlyExistingUsers: true,

@@ -23,6 +23,8 @@ export const AREAS = Object.freeze({
   ai: "الذكاء الاصطناعي",
   myMsgs: "قسم رسائلي",
   groupGuard: "حماية وإعدادات المجموعات",
+  forwarding: "قواعد ومصادر التحويل بين واتساب",
+  autoJoin: "إعدادات الانضمام التلقائي للمجموعات",
 });
 
 export const ALL_AREAS = Object.freeze(Object.keys(AREAS));
@@ -34,16 +36,20 @@ export const SENSITIVE_KEY = /(api[_-]?key|apikey|token|secret|password|passwd|c
 export const USER_FIELDS = Object.freeze({
   messages: ["msgSettings", "msgTemplates", "quickReplies"],
   ai: ["aiSystemPrompt", "aiTemperature", "aiMaxTokens", "aiBlacklist", "nvidiaModel"],
+  autoJoin: ["waAutoJoin"],
 });
 
 /** حقول لا تُصدَّر إطلاقاً من كائن المستخدم */
 export const NEVER_EXPORT = Object.freeze([
   "whatsappNumbers", "telegramChatId", "sessionId", "sessions", "waSessions",
   "profilePicture", "firstName", "lastName", "username", "phone", "phoneNumber",
-  "statusHistory", "callLog", "viewOnceSettings", "messageStats", "aiStats",
+  "callLog", "messageStats", "aiStats",
   "pointsLog", "referralCode",
   /* قوائم أعضاء/أرقام أو سجلات مخالفات — بيانات شخصية لا تُصدَّر */
   "whitelist", "members", "participants", "warnings", "kicked", "kickedLog",
+  "ownerUid", "sourceNumber", "phoneNumber", "targetNumber", "targetNumbers", "phoneNumbers",
+  // invite codes and the daily counter are runtime state, not portable settings
+  "seenCodes", "usedToday", "dayKey",
 ]);
 
 const MAX_DEPTH = 8;
@@ -83,6 +89,18 @@ function pick(source, fields) {
   return out;
 }
 
+function portableAutoJoin(value) {
+  const clean = scrub(value);
+  if (!clean || typeof clean !== "object" || Array.isArray(clean)) return null;
+  const out = {};
+  if (typeof clean.enabled === "boolean") out.enabled = clean.enabled;
+  if (clean.dailyLimit !== undefined) {
+    const limit = Math.max(0, Math.min(100, Math.trunc(Number(clean.dailyLimit) || 0)));
+    out.dailyLimit = limit;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
 /** إعدادات «قسم رسائلي» لكل رقم — بلا أرقام: نأخذ الشرائح بترتيبها فقط */
 export function myMsgsSlots(user) {
   const numbers = Array.isArray(user?.whatsappNumbers) ? user.whatsappNumbers : [];
@@ -95,20 +113,25 @@ export function myMsgsSlots(user) {
 /** إحصاء عدد العناصر في النسخة */
 export function countSnapshot(snapshot) {
   const users = Object.keys(snapshot?.users || {});
-  let replies = 0, groups = 0, slots = 0;
+  let replies = 0, groups = 0, slots = 0, forwarding = 0, autoJoin = 0;
   for (const row of Object.values(snapshot?.users || {})) {
     replies += Array.isArray(row?.replies) ? row.replies.length : 0;
     groups += row?.groupGuard ? Object.keys(row.groupGuard).length : 0;
     slots += Array.isArray(row?.myMsgs) ? row.myMsgs.length : 0;
+    forwarding += Number(row?.forwarding?.rules?.length || 0);
+    autoJoin += row?.autoJoin ? 1 : 0;
   }
-  return { users: users.length, replies, groups, myMsgsProfiles: slots };
+  const result = { users: users.length, replies, groups, myMsgsProfiles: slots };
+  if (forwarding || Object.values(snapshot?.users || {}).some((row) => row?.forwarding !== undefined)) result.forwardingRules = forwarding;
+  if (autoJoin || Object.values(snapshot?.users || {}).some((row) => row?.autoJoin !== undefined)) result.autoJoinUsers = autoJoin;
+  return result;
 }
 
 /**
  * يبني النسخة.
- * @param {{userIds:string[], getUser:Function, getReplies:Function, getGuard:Function, areas?:string[]}} input
+ * @param {{userIds:string[], getUser:Function, getReplies:Function, getGuard:Function, getForwarding?:Function, getAutoJoin?:Function, areas?:string[]}} input
  */
-export function buildSnapshot({ userIds = [], getUser, getReplies, getGuard, areas = ALL_AREAS } = {}) {
+export function buildSnapshot({ userIds = [], getUser, getReplies, getGuard, getForwarding, getAutoJoin, areas = ALL_AREAS } = {}) {
   const selected = new Set(areas.filter((area) => ALL_AREAS.includes(area)));
   const users = {};
   for (const rawId of userIds) {
@@ -137,6 +160,15 @@ export function buildSnapshot({ userIds = [], getUser, getReplies, getGuard, are
     if (selected.has("groupGuard")) {
       const guard = typeof getGuard === "function" ? getGuard(userId) : null;
       if (guard && typeof guard === "object" && Object.keys(guard).length) row.groupGuard = scrub(guard);
+    }
+    if (selected.has("forwarding")) {
+      const forwarding = typeof getForwarding === "function" ? getForwarding(userId) : null;
+      if (forwarding && typeof forwarding === "object" && Object.keys(forwarding).length) row.forwarding = scrub(forwarding);
+    }
+    if (selected.has("autoJoin")) {
+      const configured = typeof getAutoJoin === "function" ? getAutoJoin(userId) : pick(user, USER_FIELDS.autoJoin);
+      const portable = portableAutoJoin(configured);
+      if (portable) row.autoJoin = portable;
     }
     if (Object.keys(row).length) users[userId] = row;
   }
@@ -190,6 +222,8 @@ export function filterAreas(snapshot, areas) {
     if (wanted.has("ai") && row?.ai) picked.ai = row.ai;
     if (wanted.has("myMsgs") && row?.myMsgs) picked.myMsgs = row.myMsgs;
     if (wanted.has("groupGuard") && row?.groupGuard) picked.groupGuard = row.groupGuard;
+    if (wanted.has("forwarding") && row?.forwarding) picked.forwarding = row.forwarding;
+    if (wanted.has("autoJoin") && row?.autoJoin) picked.autoJoin = row.autoJoin;
     if (Object.keys(picked).length) users[userId] = picked;
   }
   return { ...snapshot, areas: [...wanted], users };
@@ -199,7 +233,7 @@ export function filterAreas(snapshot, areas) {
  * يستعيد النسخة على البوت.
  * @param {object} snapshot
  * @param {{getUser:Function, saveUser:Function, setReplies?:Function, importGuard?:Function,
- *          areas?:string[], mode?:'merge'|'replace', onlyExistingUsers?:boolean}} deps
+ *          importForwarding?:Function, saveAutoJoin?:Function, areas?:string[], mode?:'merge'|'replace', onlyExistingUsers?:boolean}} deps
  */
 export function restoreSnapshot(snapshot, {
   getUser,
@@ -207,6 +241,8 @@ export function restoreSnapshot(snapshot, {
   getReplies,
   setReplies,
   importGuard,
+  importForwarding,
+  saveAutoJoin,
   areas,
   mode = "merge",
   onlyExistingUsers = true,
@@ -214,7 +250,7 @@ export function restoreSnapshot(snapshot, {
   const valid = validateSnapshot(snapshot);
   if (!valid.ok) throw Error(valid.errors.join(" · "));
   const scoped = filterAreas(valid.snapshot, areas);
-  const report = { users: 0, replies: 0, messages: 0, ai: 0, myMsgs: 0, groups: 0, skippedUsers: [], errors: [] };
+  const report = { users: 0, replies: 0, messages: 0, ai: 0, myMsgs: 0, groups: 0, forwarding: 0, autoJoin: 0, skippedUsers: [], errors: [] };
 
   for (const [userId, row] of Object.entries(scoped.users || {})) {
     const user = typeof getUser === "function" ? getUser(userId) : null;
@@ -255,6 +291,20 @@ export function restoreSnapshot(snapshot, {
       if (row.groupGuard && typeof importGuard === "function") {
         const result = importGuard(userId, row.groupGuard, { replace: mode === "replace" });
         report.groups += Number(result?.applied) || 0;
+      }
+      if (row.forwarding && typeof importForwarding === "function") {
+        const result = importForwarding(userId, scrub(row.forwarding), { replace: mode === "replace" });
+        report.forwarding += Number(result?.rules || result?.applied || 0);
+      }
+      if (row.autoJoin) {
+        const portable = portableAutoJoin(row.autoJoin);
+        if (portable && typeof saveAutoJoin === "function") {
+          saveAutoJoin(userId, portable);
+          report.autoJoin++;
+        } else if (portable && typeof saveUser === "function") {
+          saveUser(userId, { waAutoJoin: portable });
+          report.autoJoin++;
+        }
       }
       report.users++;
     } catch (error) {

@@ -12,6 +12,7 @@ export const SCHEDULE_KINDS = Object.freeze({ hourly: "كل ساعة", daily: "�
 export const DEFAULT_KEEP = 7;
 export const MIN_INTERVAL_MINUTES = 30;
 export const TICK_MS = 5 * 60 * 1000; // فحص كل 5 دقائق (unref)
+export const BACKUP_DEFAULT_AREAS = Object.freeze(["replies", "messages", "ai", "myMsgs", "groupGuard", "forwarding", "autoJoin"]);
 
 /** مسار ملف الإعدادات — يفضّل المخزن الخارجي ثم مجلد المشروع */
 export function scheduleFilePath() {
@@ -32,7 +33,7 @@ export const EMPTY_SCHEDULE = Object.freeze({
   hour: 3,
   weekday: 5,
   keep: DEFAULT_KEEP,
-  areas: ["replies", "messages", "ai", "myMsgs", "groupGuard"],
+  areas: [...BACKUP_DEFAULT_AREAS],
   lastRunAt: 0,
   lastStatus: "",
   lastError: "",

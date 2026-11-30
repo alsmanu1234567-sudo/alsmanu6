@@ -83,12 +83,12 @@ test("يضغط HTML كبير ويضع Content-Encoding", async () => {
   assert.equal(back, html, "المحتوى تغيّر بعد فك الضغط");
 });
 
-test("لا يضغط الوسائط (بثّ) ولا يحفظها في الرام", async () => {
+test("لا يضغط مسارات لوحة السيرفر (بثّ)", async () => {
   globalThis.__FAST_HTTP_INSTALLED__ = false;
   const { app, mws } = mkApp();
   installFastHttp(app, {});
   const { res } = mkRes();
-  await run(mws, { method: "GET", url: "/api/dev/media", path: "/api/dev/media", headers: { "accept-encoding": "gzip" } }, res);
+  await run(mws, { method: "GET", url: "/srv/panel/file", path: "/srv/panel/file", headers: { "accept-encoding": "gzip" } }, res);
   // المسار مُستثنى ⇒ res.end الأصلي يُستخدم مباشرة
   res.end(Buffer.from([1, 2, 3]));
   assert.equal(res.getHeader("content-encoding"), undefined);

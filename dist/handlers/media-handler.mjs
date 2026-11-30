@@ -4,7 +4,7 @@
 // [PATCH_MEDIA_UPLOAD_V2] — دعم رفع الوسائط مباشرة لقسم الردود التلقائية
 //
 // الواجهة:
-//   setDeps({ _getState, _getStatus, replyTargetKeyboard, cancelKeyboard }) — DI
+//   setDeps({ _getState, replyTargetKeyboard, cancelKeyboard }) — DI
 //   handleMedia(bot, msg) → true إذا عولجت الرسالة، false إذا لا
 
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -17,19 +17,12 @@ export function setDeps(d) {
 }
 
 export async function handleMedia(bot2, msg2) {
-  const { _getState, _getStatus } = _deps;
+  const { _getState } = _deps;
   const _uid = String(msg2.from?.id);
   const stateModule = await Promise.resolve().then(_getState);
   const getState = stateModule.getState;
   const setState = stateModule.setState;
   const _st = getState(_uid);
-
-  // ── حالة رفع صورة/فيديو للحالة (Status) ────────────────────────────────
-  if (_st.state === "awaiting_status_image" || _st.state === "awaiting_status_video") {
-    const { handleStatusMedia: _hsm } = await Promise.resolve().then(_getStatus);
-    await _hsm(bot2, msg2.chat.id, _uid, msg2, _st);
-    return true;
-  }
 
   // ── رفع وسائط للرد التلقائي ──────────────────────────────────────────────
   if (_st.state === "awaiting_reply_media") {

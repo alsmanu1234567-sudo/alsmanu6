@@ -16,7 +16,6 @@ import * as _br     from './bridge-handler.mjs';
 import * as _sec    from './security-handler.mjs';
 import * as _dev    from './developer-handler.mjs';
 import * as _num    from './numbers-handler.mjs';
-import * as _sta    from './status-handler.mjs';
 import * as _cal    from './calls-handler.mjs';
 import * as _rep    from './reports-handler.mjs';
 import * as _sch    from './schedule-handler.mjs';
@@ -32,7 +31,7 @@ import * as _loader from '../plugins/plugin-loader.mjs';
 
 _loader.loadAll([
   _sys, _dl, _link, _ar, _pts, _grp, _ai, _per,
-  _br, _sec, _dev, _num, _sta, _cal, _rep, _sch, _msgs, _gh, _sitegen,
+  _br, _sec, _dev, _num, _cal, _rep, _sch, _msgs, _gh, _sitegen,
 ]);
 
 let _mergedDeps = {};

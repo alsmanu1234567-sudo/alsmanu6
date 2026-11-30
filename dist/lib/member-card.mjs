@@ -70,12 +70,11 @@ export async function memberPicture(sock, jid, id) {
  * بطاقة العضو الكاملة.
  * @param {{uid:string, jid:string, id:string, sock:any, guard:any}} p
  */
-export async function getMemberCard({ uid, jid, id, sock, guard, hintName = null }) {
-  const cleanHint = String(hintName || "").replace(/[\u0000-\u001F\u007F]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
+export async function getMemberCard({ uid, jid, id, sock, guard }) {
   const out = {
     jid, id,
-    number: /^\d{7,15}$/.test(norm(id)) ? norm(id) : null,
-    name: cleanHint || null, notify: cleanHint || null, about: null,
+    number: norm(id) || null,
+    name: null, notify: null, about: null,
     isAdmin: false, isSuperAdmin: false, isMe: false,
     joinedAt: null,
     hasPicture: false,
@@ -86,19 +85,14 @@ export async function getMemberCard({ uid, jid, id, sock, guard, hintName = null
   };
   try {
     const meta = await groupMeta(sock, jid);
-    const p = (meta?.participants || []).find((x) => String(x?.id || "") === String(id))
-      || (meta?.participants || []).find((x) => sameJid(x.id, id))
-      || null;
-    const participantPhone = norm(p?.phoneNumber);
-    if (participantPhone) out.number = participantPhone;
+    const p = (meta?.participants || []).find((x) => sameJid(x.id, id)) || null;
     out.isAdmin = /admin|superadmin/i.test(String(p?.admin || ""));
     out.isSuperAdmin = /superadmin/i.test(String(p?.admin || ""));
-    out.name = p?.name || p?.notify || out.name || null;
+    out.name = p?.name || p?.notify || null;
     out.notify = p?.notify || null;
     out.isMe = sameJid(id, selfJidOf(sock));
     out.subject = meta?.subject || null;
     out.size = (meta?.participants || []).length || null;
-    out.joinedAt = p?.joinedAt || p?.addedAt || p?.t || null;
     out.owner = meta?.owner ? (sameJid(meta.owner, id) ? true : false) : null;
   } catch { }
 

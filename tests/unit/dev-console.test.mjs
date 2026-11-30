@@ -1,17 +1,12 @@
-// tests/unit/dev-console.test.mjs — [v8.47.0] لوحة المطوّر: تحكم كامل بكل رسالة
+// tests/unit/dev-console.test.mjs — [v8.47.0] لوحة المطوّر النصية
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, rmSync } from "node:fs";
 import {
   devKey,
   registerDevConsole,
   panelCommandText,
-  installAutomation,
-  _resetDevConsole,
 } from "../../dist/dev-console.mjs";
 import * as chatLog from "../../dist/lib/chat-log.mjs";
-
-const AUTO_FILE = new URL("../../data/dev-automation.json", import.meta.url);
 
 function mkApp() {
   const routes = new Map();
@@ -63,7 +58,7 @@ function seedChatLog() {
   };
   chatLog.recordMessage("7428421245", "120363430195644002@g.us", {
     key: { id: "MSG1", remoteJid: "120363430195644002@g.us", fromMe: false },
-    message: { imageMessage: { mimetype: "image/jpeg", caption: "صورة تجربة", fileLength: 10 } },
+    message: { conversation: "رسالة تجربة" },
     messageTimestamp: Math.floor(Date.now() / 1000),
     pushName: "مستخدم",
   }, { sock, groupName: "كيك" });
@@ -101,7 +96,7 @@ test("state يفضح الإصدار وعدد الرسائل والمحادثات
   assert.deepEqual(res.body.uids, ["7428421245"]);
 });
 
-test("messages يعرض كل الأنواع مع النوع وعرض-المرة", async () => {
+test("messages يعرض الرسائل النصية مع النوع", async () => {
   seedChatLog();
   const { app, routes } = mkApp();
   const { key } = registerDevConsole(app, { version: "8.47.0" });
@@ -109,8 +104,8 @@ test("messages يعرض كل الأنواع مع النوع وعرض-المرة"
     query: { k: key, jid: "120363430195644002@g.us" },
   });
   assert.equal(res.body.count, 1);
-  assert.equal(res.body.messages[0].type, "image");
-  assert.equal(res.body.messages[0].text, "صورة تجربة");
+  assert.equal(res.body.messages[0].type, "text");
+  assert.equal(res.body.messages[0].text, "رسالة تجربة");
 });
 
 test("send يرسل نصاً عبر السوكت ويسجّله", async () => {
@@ -126,20 +121,6 @@ test("send يرسل نصاً عبر السوكت ويسجّله", async () => {
   assert.equal(sock.sent[0].content.text, "مرحباً من اللوحة");
 });
 
-test("send صورة base64 يبني محتوى image", async () => {
-  const sock = seedChatLog();
-  const { app, routes } = mkApp();
-  const { key } = registerDevConsole(app, { version: "8.47.0" });
-  const b64 = "data:image/png;base64,iVBORw0KGgo=";
-  const res = await call(routes, key, "POST", "/api/dev/send", {
-    query: { k: key },
-    body: { jid: "120363430195644002@g.us", type: "image", data: b64, text: "تعليق" },
-  });
-  assert.equal(res.body.ok, true);
-  assert.ok(sock.sent[0].content.image.length > 0);
-  assert.equal(sock.sent[0].content.caption, "تعليق");
-});
-
 test("delete يرسل طلب حذف للمفتاح المحدد", async () => {
   const sock = seedChatLog();
   const { app, routes } = mkApp();
@@ -152,25 +133,35 @@ test("delete يرسل طلب حذف للمفتاح المحدد", async () => {
   assert.deepEqual(sock.sent[0].content.delete.id, "MSG1");
 });
 
-test("أتمتة: إضافة قاعدة وحذفها تُحفظ على القرص", async () => {
+test("اللوحة لا تسجّل أسطح الوسائط أو التشخيص أو الأتمتة", async () => {
+  globalThis.__CHATLOG__ = chatLog;
   const { app, routes } = mkApp();
   const { key } = registerDevConsole(app, { version: "8.47.0" });
-  let res = await call(routes, key, "POST", "/api/dev/auto", {
-    query: { k: key },
-    body: { jid: "120363430195644002@g.us", type: "image", action: "to-telegram" },
-  });
-  assert.equal(res.body.ok, true);
-  assert.equal(res.body.rules.length, 1);
-  res = await call(routes, key, "GET", "/api/dev/auto", { query: { k: key } });
-  assert.equal(res.body.rules.length, 1);
-  res = await call(routes, key, "POST", "/api/dev/auto", { query: { k: key }, body: { deleteIndex: 0 } });
-  assert.equal(res.body.rules.length, 0);
-  if (existsSync(AUTO_FILE)) rmSync(AUTO_FILE, { force: true });
+  for (const route of [
+    "GET /api/dev/media",
+    "POST /api/dev/extract",
+    "POST /api/dev/to-telegram",
+    "POST /api/dev/diag",
+    "GET /api/dev/auto",
+    "POST /api/dev/auto",
+  ]) assert.equal(routes.has(route), false, `route should be retired: ${route}`);
+  const page = await call(routes, key, "GET", "/dev", { query: { k: key } });
+  assert.equal(page.statusCode, 200);
+  assert.doesNotMatch(String(page.ended || ""), /api\/dev\/(media|extract|to-telegram|diag|auto)/);
+  assert.doesNotMatch(String(page.ended || ""), /عرض-مرة|تشخيص|أتمتة/);
 });
 
-test("installAutomation لا يرمي إن لم يكن الصنبور جاهزاً", () => {
-  _resetDevConsole();
-  assert.doesNotThrow(() => installAutomation({}));
+test("send يرفض payload غير النصي", async () => {
+  const sock = seedChatLog();
+  const { app, routes } = mkApp();
+  const { key } = registerDevConsole(app, { version: "8.47.0" });
+  const res = await call(routes, key, "POST", "/api/dev/send", {
+    query: { k: key },
+    body: { jid: "120363430195644002@g.us", type: "image", data: "data:image/png;base64,iVBORw0KGgo=" },
+  });
+  assert.equal(res.statusCode, 400);
+  assert.match(res.body.error, /النصوص فقط/);
+  assert.equal(sock.sent.length, 0);
 });
 
 test("panelCommandText لا يطبع رابط IP:PORT ويستخدم Cloudflare فقط", () => {

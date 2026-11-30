@@ -102,7 +102,7 @@ export function createAutoReplyWebService({getUserReplies,inMemoryDB,persistRepl
     import(uid,data){uid=String(uid);if(!Array.isArray(data)||!data.length||data.length>500)throw Error('أدخل مصفوفة تضم من 1 إلى 500 رد'); const previous=getUserReplies(uid); const items=data.map(x=>({...validateWebReply(uid,x,previous.find(r=>r.replyType===x.replyType && r.replyContent===x.replyContent)||{}),id:randomUUID(),createdAt:new Date().toISOString()}));write(uid,[...getUserReplies(uid),...items]);return {count:items.length};},
     numbers(uid){return getUserNumbers(String(uid)).map(n=>({id:n.id,number:n.number,label:n.label,randomDelayEnabled:!!n.randomDelayEnabled}));},
     delay(uid,id,on){if(typeof on!=='boolean')throw Error('الحالة غير صالحة');const n=getUserNumbers(String(uid)).find(n=>String(n.id)===String(id));if(!n)throw Error('الرقم غير موجود');if(!updateNumber(String(uid),n.id,{randomDelayEnabled:on}))throw Error('تعذر حفظ الإعداد');return {ok:true};},
-    templates() { return { templates: listTemplates({ all: true }) }; },
+    templates() { return { templates: listTemplates() }; },
     applyTemplate(id) { return applyReplyTemplate(id); },
     // [BULK] عمليات جماعية: تفعيل/تعطيل، حذف، تكرار، نقل مجلد، إضافة زر لكل المحدد
     bulk(uid, input = {}) {
