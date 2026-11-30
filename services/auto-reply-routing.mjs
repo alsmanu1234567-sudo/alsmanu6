@@ -27,9 +27,11 @@ export function protectAutoReplySocket(sock) {
   });
 }
 export function matchesReplyTarget(rule, msg) {
+  // «الجميع» يعني كل الرسائل التي تمر في مسار الرد، بما فيها رسائل صاحب
+  // الرقم نفسه. منع الحلقة يتم عبر isGeneratedAutoReply لا عبر استثناء fromMe.
+  if (rule.target === 'all' || !rule.target) return true;
   if (msg?.key?.fromMe) return rule.target === 'self';
   if (rule.target === 'self') return false;
-  if (!rule.target || rule.target === 'all') return true;
   if (rule.target === 'specific' || rule.target === 'multiple') {
     const jid = msg.key?.participantAlt || msg.key?.participant || msg.key?.remoteJid || '';
     const number = jid.split('@')[0].split(':')[0].replace(/\D/g, '');

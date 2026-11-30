@@ -298,11 +298,30 @@ function cs(uid) { SESSION.delete(uid); }
 let _groupsProvider = null;
 export function setForwardGroupsProvider(fn) { _groupsProvider = fn; }
 
+function _cleanGroupName(value, fallback = "") {
+  let name = String(value || "").replace(/[\u0000-\u001F\u007F\u200E\u200F\u202A-\u202E\uFEFF]/g, " ").replace(/\s+/g, " ").trim();
+  if (!name || /@g\.us$/i.test(name) || /^\d{8,}$/.test(name)) name = "";
+  // بعض نسخ مكتبة واتساب تعيد العربية بترميز UTF-8 مقروء كـ Latin-1
+  // (مثل Ù…Ø¬…). نفك هذه الحالة فقط، ولا نمسّ الإنجليزية السليمة.
+  if (/[ÃÂÐÑØÙ][\x80-\xBF]/.test(name)) {
+    try {
+      const decoded = Buffer.from(name, "latin1").toString("utf8").replace(/\uFFFD/g, "").trim();
+      if (decoded && !decoded.includes("�") && decoded.length >= 2) name = decoded;
+    } catch { }
+  }
+  return name.slice(0, 200) || String(fallback || "مجموعة بلا اسم");
+}
+
 function _mapGroup(g) {
+  const id = String(g?.id || g?.jid || "");
+  const name = _cleanGroupName(g?.subject || g?.name || g?.title, id);
+  const memberCount = Number(g?.participants?.length || g?.size || g?.memberCount || 0) || 0;
   return {
-    id: g.id,
-    name: (g.subject && String(g.subject).trim()) || (g.name && String(g.name).trim()) || g.id,
-    members: g.participants?.length || g.size || 0,
+    id,
+    name,
+    subject: name,
+    members: memberCount,
+    memberCount,
   };
 }
 
@@ -1750,6 +1769,29 @@ export function webGetOverview(uid) {
     rules,
     waConnected: numbers.length > 0 && !!_sockForUser(uid),
   };
+}
+
+/**
+ * نسخة حيّة لقسم المجموعات. لا تستبدل البيانات المحفوظة إذا تعذّر جلب رقم
+ * معيّن، وتحدّث كل رقم متصل على حدة؛ لذلك لا تعود اللوحة إلى كاش ناقص من
+ * أول جلسة أو إلى أسماء قديمة بعد إعادة الاتصال.
+ */
+export async function webGetOverviewFresh(uid) {
+  uid = String(uid);
+  const numbers = getConnectedForwardNumbers(uid);
+  let fetchedAny = false;
+  for (const phone of numbers) {
+    const entry = _ownedEntryForPhone(uid, phone);
+    if (!_socketIsUsable(entry?.sock)) continue;
+    try {
+      const groups = await fetchGroups(entry.sock, uid, true);
+      if (Array.isArray(groups) && groups.length) {
+        setUserGroups(uid, groups, phone);
+        fetchedAny = true;
+      }
+    } catch { }
+  }
+  return webGetOverview(uid);
 }
 
 // معاينة قناة عبر رابط أو JID — اسم + صورة + مشتركين

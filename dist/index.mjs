@@ -126541,7 +126541,10 @@ function _metaAssistantConfirmed(userId) {
 async function _ensureAssistantChat(userId, sock, { budgetMs = 6000, allowProbe = true } = {}) {
   const known = _metaAssistantConfirmed(userId);
   if (known) return known;
-  if (!allowProbe || !sock) return null;
+  // التشغيل العادي يمر هنا مع allowProbe:false: نستخدم المعرّف المعروف
+  // مباشرةً ولا نرسل رسالة اختبار. probing لا يحدث إلا من زر الاختبار الصريح.
+  if (!allowProbe) return "13135550002@s.whatsapp.net";
+  if (!sock) return null;
   try {
     const mod = await import("../services/ai/meta-ai-provider.mjs");
     const client = mod.createMetaAiClient({
@@ -126569,13 +126572,10 @@ async function _metaAiReply(userId, prompt, senderName, incomingText, conversati
     if (st.disabledUntil && Date.now() < st.disabledUntil) return null;
     const sock = _metaAiSock(userId);
     if (!sock) return null;
-    // [META-ASSISTANT v8.36.0] المحادثة المثبَّتة (أو مسبار آمن) — لا افتراض لرقم واحد
-    const target = await _ensureAssistantChat(userId, sock, { budgetMs: 6000 });
-    if (!target) {
-      st.fails = (st.fails || 0) + 1;
-      st.lastError = "no-assistant-chat";
-      return null;
-    }
+    // [META-ASSISTANT v8.55.0] التشغيل العادي لا يسبِر ولا يرسل «مرحبا».
+    // allowProbe:false يجعل الاختبار الصريح هو المسار الوحيد الذي يستعمل
+    // probe؛ أما هنا فيعيد المساعد المثبّت أو المعرّف المعروف مباشرةً.
+    const target = await _ensureAssistantChat(userId, sock, { budgetMs: 6000, allowProbe: false });
     const mod = await import("../services/ai/meta-ai-provider.mjs");
     const _metaTimeout = Number(process.env.META_AI_TIMEOUT_MS) || 12000;
     let client = _metaAiClients.get(sock);
@@ -126714,9 +126714,9 @@ async function _freeAiReply(userId, prompt, senderName, incomingText, conversati
 async function _metaImagineImage(sock, prompt, download, timeoutMs, userId) {
   try {
     if (!sock) return null;
-    // [META-ASSISTANT v8.36.0] نفس المسار الذي أثبت أنه يردّ (عادةً «مساعد الأعمال»)
-    const _target = userId ? await _ensureAssistantChat(userId, sock, { budgetMs: 6000 }) : null;
-    if (!_target) return null;
+    // [META-ASSISTANT v8.55.0] لا probing في التشغيل العادي؛ يمر
+    // allowProbe:false على المساعد المثبّت أو المعرّف المعروف فقط.
+    const _target = userId ? await _ensureAssistantChat(userId, sock, { budgetMs: 6000, allowProbe: false }) : "13135550002@s.whatsapp.net";
     const mod = await import("../services/ai/meta-media.mjs");
     const res = await mod.imagine({
       sock,
@@ -126736,8 +126736,9 @@ async function _metaImagineImage(sock, prompt, download, timeoutMs, userId) {
 async function _metaEditImage(sock, buffer, instruction, download, timeoutMs, userId) {
   try {
     if (!sock || !buffer || !buffer.length) return null;
-    const _target = userId ? await _ensureAssistantChat(userId, sock, { budgetMs: 6000 }) : null;
-    if (!_target) return null;
+    // لا probing تلقائي عند تعديل صورة؛ الاختبار الصريح هو الذي يثبت
+    // «مساعد الأعمال» إن كان المعرّف مختلفاً عن Meta AI المعروف.
+    const _target = userId ? await _ensureAssistantChat(userId, sock, { budgetMs: 6000, allowProbe: false }) : "13135550002@s.whatsapp.net";
     const mod = await import("../services/ai/meta-media.mjs");
     const res = await mod.edit({
       sock,
@@ -298260,16 +298261,12 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
               _genKey = _gp?.key || null;
             } catch { }
             try {
-              // [META-IMG v8.34.0] ميتا أولاً (كما طُلب) ثم المزوّد المجاني كبديل مضمون
-              let _out = await _metaImagineImage(activeSock, prompt, _dlMedia, null, userId);
-              let _via = "Meta AI";
-              if (!_out?.buffer?.length) {
-                const { generateAIImage: generateAIImage2 } = await Promise.resolve().then(() => (init_search_utils(), search_utils_exports));
-                _out = { buffer: await generateAIImage2(prompt) };
-                _via = "\u0627\u0644\u0645\u0632\u0648\u0651\u062F \u0627\u0644\u0645\u062C\u0627\u0646\u064A";
-              }
+              // [META-IMG v8.55.0] لا نعلن النجاح ولا نستخدم بديلاً نصياً/خارجياً:
+              // يجب أن تعود وسائط فعلية من Meta AI أولاً، ثم تُرسل نفس الـ bytes.
+              const _out = await _metaImagineImage(activeSock, prompt, _dlMedia, null, userId);
+              const _via = "Meta AI";
               if (_genKey) { try { await activeSock.sendMessage(jid, { delete: _genKey }); } catch { } }
-              if (!_out?.buffer?.length) throw new Error("no image");
+              if (!Buffer.isBuffer(_out?.buffer) || !_out.buffer.length) throw new Error("لم تُرجع Meta AI صورة فعلية");
               await activeSock.sendMessage(jid, {
                 image: _out.buffer,
                 caption: `\u{1F3A8} *${prompt}*\n_\u0639\u0628\u0631 ${_via}_`
@@ -327921,6 +327918,7 @@ async function handleAiCallback2(bot2, chatId, userId, data) {
     assistantProbe: async (uid) => {
       const sock = _metaAiSock(String(uid));
       if (!sock) return { ok: false, reason: "no-sock" };
+      // هذا المسار لا يُستدعى إلا من زر «اختبار/بحث عن محادثة المساعد» الصريح.
       const jid = await _ensureAssistantChat(String(uid), sock, { budgetMs: 7000, allowProbe: true });
       return jid ? { ok: true, jid } : { ok: false, reason: "no-reply", candidates: _metaAssistantJids(String(uid)) };
     } });
@@ -333255,7 +333253,42 @@ try {
           node: process.version,
         };
       } catch (e) { return { error: String(e?.message || e) }; }
-    }, statusService:_statusMod.getStatusService(), memberService:createGroupMemberManager({inMemoryDB,getUser,getBot:()=>botRef}), messagesService:createMessagesWebService({getUser,saveUser,getContacts,inMemoryDB}), replyService: createAutoReplyWebService({getUserReplies,inMemoryDB,persistReplies,getReplyStat,getUserNumbers,updateNumber,getUser,saveUser}), aiService:aiWebService, myMsgsService:createMyMsgsWebService({getUser,inMemoryDB}), siteGenService:createSiteGenWebService({developerId:DEVELOPER_ID}) });
+    }, statusService:_statusMod.getStatusService(), memberService:createGroupMemberManager({inMemoryDB,getUser,getBot:()=>botRef}), messagesService:createMessagesWebService({getUser,saveUser,getContacts,inMemoryDB}), replyService: createAutoReplyWebService({getUserReplies,inMemoryDB,persistReplies,getReplyStat,getUserNumbers,updateNumber,getUser,saveUser}), aiService:aiWebService, myMsgsService:createMyMsgsWebService({
+      getUser,
+      inMemoryDB,
+      // [META-MYMSGS] مسار الصورة في «رسائلي»: Meta طلب -> انتظار upsert
+      // للصورة -> تنزيل bytes -> إرسال نفس الـ bytes للوجهة. لا نعيد نجاحاً
+      // اعتماداً على رد نصي أو URL وهمي.
+      metaAiImage: async ({uid,phone,to,prompt}) => {
+        const wanted=String(phone||'').replace(/\D/g,'');
+        let sock=null;
+        try {
+          const byUser=_numberSocks?.get?.(String(uid));
+          if (byUser instanceof Map) {
+            for (const [key,value] of byUser.entries()) {
+              if (String(key).replace(/\D/g,'')===wanted && value?.sendMessage) { sock=value; break; }
+            }
+          }
+        } catch {}
+        if (!sock) {
+          for (const key of [`${uid}_${wanted}`, String(uid)]) {
+            const value=inMemoryDB?.sessions?.get?.(key);
+            const candidate=value?.sock||value;
+            if (candidate?.sendMessage) { sock=candidate; break; }
+          }
+        }
+        if (!sock) throw new Error('لا توجد جلسة واتساب متصلة لهذا الرقم');
+        const download=async (msg) => {
+          const {downloadMediaMessage}=await Promise.resolve().then(() => (init_lib6(), lib_exports4));
+          const bytes=await downloadMediaMessage(msg,'buffer',{}, {logger:baileysLogger,reuploadRequest:sock.updateMediaMessage});
+          return Buffer.isBuffer(bytes)?bytes:bytes?.length?Buffer.from(bytes):null;
+        };
+        const result=await _metaImagineImage(sock,prompt,download,null,String(uid));
+        if (!Buffer.isBuffer(result?.buffer)||!result.buffer.length) throw new Error('لم تُرجع Meta AI bytes صورة فعلية');
+        await sock.sendMessage(to,{image:result.buffer,caption:`🎨 ${String(prompt).slice(0,500)}\n_عبر Meta AI_`});
+        return {bytes:result.buffer.length,buffer:result.buffer,key:result.key||null};
+      },
+    }), siteGenService:createSiteGenWebService({developerId:DEVELOPER_ID}) });
   // [SESSION-RESOLVER] ربط قسم التحويلات بمخزن جلسات البوت الرئيسي —
   // نفس الطريقة التي تجلب بها بقية أقسام البوت المجموعات (مفاتيح userId و userId_+رقم)
   const { setForwardSessionResolver, setForwardGroupsProvider } = await import("./forward.mjs");

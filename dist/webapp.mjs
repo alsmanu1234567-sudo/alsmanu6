@@ -14,6 +14,7 @@ import * as MemberCard from "./lib/member-card.mjs";
 import * as TgSend from "./lib/tg-send.mjs";
 import {
   webGetOverview,
+  webGetOverviewFresh,
   webToggleGroupPin,
   webPreviewChannel,
   webAddChannel,
@@ -537,6 +538,8 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   app.post('/api/my-msgs/custom',parseJson,guard(async(uid,req)=>myMsgsWeb().custom(uid,req.body?.phone,req.body||{})));
   app.post('/api/my-msgs/delete',parseJson,guard(async(uid,req)=>myMsgsWeb().remove(uid,req.body?.phone,req.body?.id)));
   app.post('/api/my-msgs/group',parseJson,guard(async(uid,req)=>myMsgsWeb().group(uid,req.body?.phone,req.body?.jid)));
+  // [META-MYMSGS] يرسل فقط بعد وصول bytes صورة فعلية من Meta AI.
+  app.post('/api/my-msgs/ai-image',parseJson,guard(async(uid,req)=>myMsgsWeb().aiImage(uid,req.body?.phone,req.body||{})));
   app.post('/api/my-msgs/react-copy',parseJson,guard(async(uid,req)=>myMsgsWeb().reactCopy(uid,req.body?.phone,req.body||{})));
   // [RC-DIAG v8.22.1] تشخيص: لماذا لا تُنسخ التفاعلات
   app.get('/api/my-msgs/react-copy/diag',guard(async(uid,req)=>myMsgsWeb().reactCopyDiag(uid,req.query?.phone)));
@@ -595,7 +598,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   app.post('/api/replies/typing',parseJson,guard(async(uid,req)=>reply().saveTyping(uid,req.body)));
   app.post('/api/replies/delay', parseJson, guard(async (uid, req) => reply().delay(uid, req.body?.id, req.body?.enabled)));
 
-  app.get("/api/fw/overview", guard(async (uid) => webGetOverview(uid)));
+  app.get("/api/fw/overview", guard(async (uid, req) => req.query?.fresh === "1" ? webGetOverviewFresh(uid) : webGetOverview(uid)));
 
   // [GROUP-PIN v8.21.0] تثبيت/إزالة تثبيت مجموعة من لوحة الويب
   app.post("/api/fw/groups/pin", parseJson, guard(async (uid, req) => webToggleGroupPin(uid, req.body?.groupId)));
@@ -1515,7 +1518,7 @@ function isChannelJid(id){ return String(id).endsWith("@newsletter"); }
 
 async function load(){
   try {
-    ST = await api("/api/fw/overview");
+    ST = await api("/api/fw/overview" + (TAB === "groups" ? "?fresh=1" : ""));
     GROUPS_ERROR = "";
     document.getElementById("waDot").className = "dot " + (ST.waConnected ? "on" : "off");
     document.getElementById("subTitle").textContent =
@@ -1905,7 +1908,7 @@ function renderGroupDetails(){
     esc(detail.groupMessages?.antiLinkWarningMessage||"")+'</textarea>' +
     '<div class="meta">إذا كان البوت مشرفاً وحذف الرابط بنجاح، لن يرسل تنبيهاً إضافياً.</div></div>' +
     '<button class="btn btn-s btn-sm" data-link-warning-save>حفظ رسالة التنبيه</button></div>' +
-    '<div class="group-detail-block"><div class="group-detail-title">فلتر الكلمات الممنوعة</div>' +
+    '<div class="group-detail-block"><div class="group-detail-title">فلتر الكلمات الممنوعة</div><div class="meta">الكلمات والعبارات الممنوعة</div>' +
     '<label class="group-message-toggle"><input id="bannedWordsEnabled" type="checkbox" style="width:18px;height:18px;margin:0" '+
     (detail.groupMessages?.bannedWordsEnabled?"checked":"")+'><span>تفعيل فلتر الكلمات السيئة العربية والإنجليزية</span></label>' +
     '<div class="fld"><label for="bannedWords">كلمات إضافية للمجموعة (اختياري)</label><textarea id="bannedWords" maxlength="2000" placeholder="كلمة أو عبارة في كل سطر">'+
