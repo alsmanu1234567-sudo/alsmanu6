@@ -294319,6 +294319,10 @@ async function _checkClockSkew() {
   } catch { return 0; }
 }
 function makeBaileysSocket(authState, version) {
+  // المسار القديم هو الافتراضي لكل ربط البوت (Ubuntu/Chrome). نستخدم هوية
+  // Android فقط عندما يطلبها WebApp صراحةً؛ حتى لا يتغير كود /cod القديم.
+  const socketOptions = arguments[2] || {};
+  const useAndroidBrowser = socketOptions?.browser === "android" && typeof installedBaileys.Browsers.android === "function";
   // [STEAM-LEARN] بوت STEAM يلفّ مخزن المفاتيح بـmakeCacheableSignalKeyStore —
   // يقلل قراءة/كتابة الملفات ويمنع أخطاء «Key used already» أثناء الربط.
   let _auth = authState;
@@ -294331,9 +294335,7 @@ function makeBaileysSocket(authState, version) {
     auth: _auth,
     ...(version ? { version } : {}),
     printQRInTerminal: false,
-    // Prefer an Android-class companion when the installed Baileys exposes it.
-    // Older bundles do not have Browsers.android, so keep a safe Web fallback for local checks.
-    browser: typeof installedBaileys.Browsers.android === "function"
+    browser: useAndroidBrowser
       ? installedBaileys.Browsers.android("Chrome")
       : installedBaileys.Browsers.ubuntu("Chrome"),
     generateHighQualityLinkPreview: false,
@@ -294712,7 +294714,9 @@ async function _connectQr(sessKey, chatId, userId) {
     _ensureDirSafe(authDir); // [SESSIONS-REPAIR]
     const { state: authState, saveCreds } = await useMultiFileAuthState2(authDir);
     const _vq = await _getWaVersion();
-    const sock = makeBaileysSocket(authState, _vq);
+    const sock = s.browser === "android"
+      ? makeBaileysSocket(authState, _vq, { browser: s.browser })
+      : makeBaileysSocket(authState, _vq);
     s.sock = sock;
     _socketLife(sock, userId, sessKey);
     sessions.set(sessKey, s);
@@ -294890,7 +294894,7 @@ function _checkPhoneShape(digits) {
   if (d.length < 10 || d.length > 15) return { ok: false, hint: "طول الرقم غير معتاد — أرسل الرقم بصيغة دولية بدون +." };
   return { ok: true };
 }
-async function startPairingSession(userId, chatId, phoneNumber) {
+async function startPairingSession(userId, chatId, phoneNumber, options = {}) {
   const cleanPhone = phoneNumber.replace(/\D/g, "");
   if (!/^\d{7,15}$/.test(cleanPhone)) {
     if (botRef) await botRef.sendMessage(chatId, "❌ رقم الهاتف غير صحيح. مثال: 249960506662");
@@ -294942,6 +294946,8 @@ async function startPairingSession(userId, chatId, phoneNumber) {
     chatId,
     userId,
     sessKey,
+    // legacy هو الافتراضي؛ WebApp فقط يمكنه طلب Android صراحةً.
+    browser: options?.browser === "android" ? "android" : "legacy",
     retries: 0,
     wasEverConnected: false,
     cancelled: false,
@@ -295257,7 +295263,7 @@ async function _connectPairing(sessKey, chatId, cleanPhone, isFirstTime, userId)
     }
     const _v = await _getWaVersion();
     if (!_skewChecked) { _skewChecked = true; _checkClockSkew().catch(() => { }); }
-    const sock = makeBaileysSocket(authState, _v);
+    const sock = makeBaileysSocket(authState, _v, { browser: s.browser });
     s.sock = sock;
     _socketLife(sock, userId, sessKey);
     s.sockAt = Date.now(); // [PAIRING-SINGLE] عمر السوكت لمنع الازدواج
@@ -333135,7 +333141,7 @@ try {
         _webPairFailures.delete(sessKey);
         _webPairStarts.set(sessKey, Date.now());
         const chatId = account.telegramChatId || userId;
-        Promise.resolve(startPairingSession(userId, chatId, cleanPhone)).then((result) => {
+        Promise.resolve(startPairingSession(userId, chatId, cleanPhone, { browser: "android" })).then((result) => {
           if (result?.ok === false) _webPairFailures.set(sessKey, { error: result.error || "تعذر بدء جلسة الربط", at: Date.now() });
         }).catch((error) => {
           _webPairFailures.set(sessKey, { error: String(error?.message || error), at: Date.now() });
