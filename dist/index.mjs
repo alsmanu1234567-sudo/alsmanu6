@@ -333105,8 +333105,92 @@ try {
   // [SESSION-PORT] مشاركة مسار جلسات واتساب مع تطبيق الويب — كان يقرأ process.cwd()
   // فيرى مجلداً فارغاً ولا يجد أي جلسة للتصدير.
   try { process.env.WA_SESSIONS_ROOT = BOT_WA_SESSIONS_DIR; process.env.BOT_WA_SESSIONS_DIR = BOT_WA_SESSIONS_DIR; } catch { }
+  // نتائج فشل واجهة الويب قصيرة العمر؛ لا نضع فيها أي مفاتيح أو بيانات جلسة.
+  const _webPairFailures = new Map();
+  const _webPairStarts = new Map();
   registerWebApp(app, { sessionBridge: {
       reconnect: (uid) => reconnectSession(uid, null),
+      // [ANDROID-PAIRING] يبدأ جلسة ربط مستقلة بهوية Android companion.
+      // نطلق startPairingSession في الخلفية حتى لا يبقى طلب HTTP مفتوحاً أثناء انتظار
+      // مصافحة واتساب، ثم تقرأ الواجهة الكود والحالة من endpoint منفصل وآمن للمستخدم.
+      pairAndroid: async (uid, phone) => {
+        const userId = String(uid);
+        const cleanPhone = String(phone || "").replace(/\D/g, "");
+        if (!/^\d{7,15}$/.test(cleanPhone)) throw new Error("أدخل رقم الهاتف مع رمز الدولة، مثل 249960506662");
+        const shape = _checkPhoneShape(cleanPhone);
+        if (!shape.ok) throw new Error(shape.hint || "رقم الهاتف غير صحيح");
+        const account = getUser(userId) || {};
+        const registeredNumbers = (() => {
+          try {
+            const managed = getUserNumbers(userId);
+            if (Array.isArray(managed) && managed.length) return managed;
+          } catch { }
+          return Array.isArray(account.whatsappNumbers) ? account.whatsappNumbers : [];
+        })();
+        const alreadyLinked = registeredNumbers.some((n) => String(n?.number || "").replace(/\D/g, "") === cleanPhone);
+        if (!alreadyLinked && registeredNumbers.length >= (account.maxNumbers || 1)) {
+          throw new Error(`وصلت للحد الأقصى للأرقام (${account.maxNumbers || 1}). افصل رقماً أو رقِّ الباقة أولاً.`);
+        }
+        const sessKey = `${userId}_${cleanPhone}`;
+        _webPairFailures.delete(sessKey);
+        _webPairStarts.set(sessKey, Date.now());
+        const chatId = account.telegramChatId || userId;
+        Promise.resolve(startPairingSession(userId, chatId, cleanPhone)).then((result) => {
+          if (result?.ok === false) _webPairFailures.set(sessKey, { error: result.error || "تعذر بدء جلسة الربط", at: Date.now() });
+        }).catch((error) => {
+          _webPairFailures.set(sessKey, { error: String(error?.message || error), at: Date.now() });
+        });
+        return { ok: true, state: "starting", platform: "android", phone: `+${cleanPhone}`, sessKey };
+      },
+      pairAndroidStatus: async (uid, sessKey) => {
+        const userId = String(uid);
+        const key = String(sessKey || "");
+        const prefix = `${userId}_`;
+        if (!key.startsWith(prefix) || !/^\d{7,15}$/.test(key.slice(prefix.length))) throw new Error("جلسة الربط غير صالحة");
+        const phone = `+${key.slice(prefix.length)}`;
+        const failure = _webPairFailures.get(key);
+        if (failure) {
+          if (Date.now() - failure.at > 10 * 60e3) _webPairFailures.delete(key);
+          else {
+            _webPairStarts.delete(key);
+            return { ok: false, state: "failed", phone, sessKey: key, error: failure.error };
+          }
+        }
+        const current = sessions.get(key);
+        if (!current) {
+          const startedAt = _webPairStarts.get(key) || 0;
+          if (startedAt && Date.now() - startedAt > 8000) {
+            _webPairStarts.delete(key);
+            return { ok: false, state: "failed", phone, sessKey: key, error: "لم تبدأ جلسة الربط؛ قد يكون واتساب يقيّد طلبات الربط مؤقتاً. انتظر ثم أعد المحاولة." };
+          }
+          return { ok: true, state: "starting", phone, sessKey: key };
+        }
+        if (current.cancelled) return { ok: false, state: "cancelled", phone, sessKey: key };
+        const livePhone = String(current.sock?.user?.id || "").split(":")[0].split("@")[0].replace(/\D/g, "");
+        if (current.state === "connected" || current.connState === "open") {
+          _webPairStarts.delete(key);
+          return { ok: true, state: "connected", platform: "android", phone: livePhone ? `+${livePhone}` : phone, sessKey: key };
+        }
+        if (current.pairingCode) {
+          return { ok: true, state: "code", platform: "android", phone, sessKey: key, code: current.pairingCode, codeAt: current.codeAt || null, connection: current.connState || "connecting" };
+        }
+        return { ok: true, state: "pending", platform: "android", phone, sessKey: key, connection: current.connState || "connecting" };
+      },
+      cancelPairAndroid: async (uid, sessKeyOrPhone) => {
+        const userId = String(uid);
+        const raw = String(sessKeyOrPhone || "");
+        const cleanPhone = raw.startsWith(`${userId}_`) ? raw.slice(`${userId}_`.length).replace(/\D/g, "") : raw.replace(/\D/g, "");
+        if (!/^\d{7,15}$/.test(cleanPhone)) throw new Error("جلسة الربط غير صالحة");
+        const sessKey = `${userId}_${cleanPhone}`;
+        const current = sessions.get(sessKey);
+        if (current?.state === "connected" || current?.connState === "open" || current?.wasEverConnected) {
+          throw new Error("هذه الجلسة متصلة بالفعل؛ لا يمكن إلغاؤها من طلب الربط");
+        }
+        _webPairFailures.delete(sessKey);
+        _webPairStarts.delete(sessKey);
+        await cancelSession(sessKey);
+        return { ok: true, state: "cancelled", phone: `+${cleanPhone}`, sessKey };
+      },
       // [SESSION-TELEGRAM] إرسال ملف الجلسة إلى محادثة تيليجرام مباشرة
       sendExport: async (uid, key) => {
         const { createZip } = await import("../services/zip-lite.mjs");

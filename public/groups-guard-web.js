@@ -1155,8 +1155,15 @@
       ensureStyle();
       container.innerHTML = `
         <div class="gg-wrap">
-          <div class="gg-hero"><h2>🔗 الجلسة: تصدير واستيراد</h2>
-            <p>صدّر جلستك كملف مضغوط (ZIP) واحفظها، ثم استوردها في أي وقت أو على أي سيرفر لتشتغل بنفس الرقم دون مسح QR من جديد.</p></div>
+          <div class="gg-hero"><h2>🔗 الجلسة: ربط Android وإدارة الجلسة</h2>
+            <p>اربط الهاتف كـ Android companion باستخدام رقم الهاتف، أو صدّر جلستك واستوردها بأمان. جلسة Android هي المسار المناسب لاستلام View Once.</p></div>
+          <div class="gg-card">
+            <h3>📱 ربط Android برقم الهاتف</h3>
+            <div class="mut">أدخل الرقم بصيغة دولية بدون علامة +. سيبدأ البوت جلسة Android جديدة ويعرض كود الربط هنا عند جاهزيته. استخدم هذا الخيار فقط لرقم تملكه، ولا تغلق واتساب أثناء الربط.</div>
+            <input class="gg-in" id="ssAndroidPhone" placeholder="مثال: 249960506662" dir="ltr" inputmode="tel" autocomplete="tel">
+            <div class="gg-actions"><button class="gg-btn ok" id="ssAndroidPair">🔗 بدء ربط Android</button><button class="gg-btn dng" id="ssAndroidCancel" disabled>إلغاء الربط</button></div>
+            <div class="gg-note" id="ssAndroidResult"></div>
+          </div>
           <div class="gg-grid">
             <div class="gg-card">
               <h3>تصدير الجلسة</h3>
@@ -1175,6 +1182,113 @@
             </div>
           </div>
         </div>`;
+
+      const androidPair = container.querySelector("#ssAndroidPair");
+      const androidCancel = container.querySelector("#ssAndroidCancel");
+      const androidPhone = container.querySelector("#ssAndroidPhone");
+      const androidResult = container.querySelector("#ssAndroidResult");
+      let androidPairKey = "";
+      let androidPollTimer = null;
+      let androidPollStopped = false;
+      const stopAndroidPoll = () => {
+        if (androidPollTimer) { clearTimeout(androidPollTimer); androidPollTimer = null; }
+      };
+      const showAndroidState = (data) => {
+        if (data.state === "code" && data.code) {
+          androidResult.innerHTML = `✅ كود الربط للرقم <b dir="ltr">${esc(data.phone || androidPhone.value)}</b>: <code dir="ltr" style="font-size:20px;letter-spacing:2px;padding:5px 9px;background:#0005;border-radius:8px">${esc(data.code)}</code><br><span>في الهاتف: واتساب ← الإعدادات ← الأجهزة المرتبطة ← ربط جهاز ← الربط برقم الهاتف، ثم أدخل الكود.</span>`;
+          androidCancel.disabled = false;
+          return;
+        }
+        if (data.state === "connected") {
+          stopAndroidPoll();
+          androidPollStopped = true;
+          androidCancel.disabled = true;
+          androidPair.disabled = false;
+          androidResult.innerHTML = `✅ <b>تم ربط Android بنجاح</b> — الرقم المتصل: <b dir="ltr">${esc(data.phone || androidPhone.value)}</b><br><span>يمكنك الآن اختبار استرداد «عرض مرة واحدة» من أدوات البوت.</span>`;
+          const sessionSelect = container.querySelector("#ssKey");
+          if (sessionSelect && data.sessKey && !Array.from(sessionSelect.options).some((option) => option.value === data.sessKey)) {
+            const option = document.createElement("option");
+            option.value = data.sessKey;
+            option.textContent = data.phone || androidPhone.value;
+            sessionSelect.appendChild(option);
+            sessionSelect.disabled = false;
+            sessionSelect.value = data.sessKey;
+          }
+          toast("✅ اكتمل ربط Android");
+          return;
+        }
+        if (data.state === "failed") {
+          stopAndroidPoll();
+          androidPollStopped = true;
+          androidCancel.disabled = true;
+          androidPair.disabled = false;
+          androidResult.textContent = "❌ فشل الربط: " + (data.error || "تعذر إنشاء جلسة Android");
+          return;
+        }
+        if (data.state === "cancelled") {
+          stopAndroidPoll();
+          androidPollStopped = true;
+          androidCancel.disabled = true;
+          androidPair.disabled = false;
+          androidResult.textContent = "⛔ أُلغي طلب ربط Android.";
+          return;
+        }
+        androidResult.textContent = "⏳ " + (data.connection === "close" ? "إعادة الاتصال بجلسة Android…" : "جارٍ إنشاء الجلسة، انتظر ظهور كود الربط…");
+      };
+      const pollAndroid = async (key, attempt = 0) => {
+        if (androidPollStopped || key !== androidPairKey) return;
+        try {
+          const data = await api("/api/session/pair-android/status?key=" + encodeURIComponent(key));
+          showAndroidState(data);
+          if (!androidPollStopped && key === androidPairKey && !["connected", "failed", "cancelled"].includes(data.state)) {
+            if (attempt >= 180) {
+              androidResult.textContent = "⌛ لم يظهر الكود خلال المهلة. يمكنك الإلغاء والمحاولة مرة واحدة لاحقاً.";
+              androidCancel.disabled = false;
+              return;
+            }
+            androidPollTimer = setTimeout(() => pollAndroid(key, attempt + 1), 1000);
+          }
+        } catch (error) {
+          if (!androidPollStopped) {
+            androidResult.textContent = "❌ تعذر قراءة حالة الربط: " + error.message;
+            androidPollTimer = setTimeout(() => pollAndroid(key, attempt + 1), 2000);
+          }
+        }
+      };
+      androidCancel.addEventListener("click", async () => {
+        if (!androidPairKey) return;
+        androidCancel.disabled = true;
+        try {
+          const data = await api("/api/session/pair-android/cancel", { sessKey: androidPairKey });
+          showAndroidState(data);
+        } catch (error) {
+          androidCancel.disabled = false;
+          androidResult.textContent = "❌ تعذر الإلغاء: " + error.message;
+        }
+      });
+      androidPair.addEventListener("click", async () => {
+        const phone = String(androidPhone.value || "").trim();
+        if (!phone) { androidResult.textContent = "أدخل الرقم أولاً بصيغة دولية."; return; }
+        stopAndroidPoll();
+        androidPollStopped = false;
+        androidPair.disabled = true;
+        androidCancel.disabled = true;
+        androidResult.textContent = "⏳ جارٍ إنشاء جلسة Android جديدة…";
+        try {
+          const data = await api("/api/session/pair-android", { phone });
+          androidPairKey = data.sessKey || "";
+          if (!androidPairKey) throw new Error("لم يُنشأ معرّف جلسة الربط");
+          androidCancel.disabled = false;
+          showAndroidState(data);
+          if (!["connected", "failed", "cancelled"].includes(data.state)) pollAndroid(androidPairKey);
+          toast("⏳ بدأت جلسة Android");
+        } catch (error) {
+          androidPollStopped = true;
+          androidPair.disabled = false;
+          androidCancel.disabled = true;
+          androidResult.textContent = "❌ " + error.message;
+        }
+      });
 
       const select = container.querySelector("#ssKey");
       try {

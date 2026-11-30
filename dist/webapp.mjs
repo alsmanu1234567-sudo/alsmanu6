@@ -462,6 +462,20 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     if (typeof sessionBridge?.sendExport !== "function") throw new Error("الإرسال إلى تيليجرام غير متاح في هذه النسخة");
     return await sessionBridge.sendExport(uid, req.body?.key || "");
   }));
+  // [ANDROID-PAIRING] ربط جلسة Android companion مباشرة من قسم الربط،
+  // مع إعادة كود WhatsApp إلى الواجهة بدلاً من إلزام المستخدم بفتح تيليجرام.
+  app.post('/api/session/pair-android', parseJson, guard(async (uid, req) => {
+    if (typeof sessionBridge?.pairAndroid !== "function") throw new Error("ربط Android برقم الهاتف غير متاح في هذه النسخة");
+    return await sessionBridge.pairAndroid(uid, req.body?.phone || "");
+  }));
+  app.get('/api/session/pair-android/status', guard(async (uid, req) => {
+    if (typeof sessionBridge?.pairAndroidStatus !== "function") throw new Error("حالة ربط Android غير متاحة في هذه النسخة");
+    return await sessionBridge.pairAndroidStatus(uid, req.query?.key || "");
+  }));
+  app.post('/api/session/pair-android/cancel', parseJson, guard(async (uid, req) => {
+    if (typeof sessionBridge?.cancelPairAndroid !== "function") throw new Error("إلغاء ربط Android غير متاح في هذه النسخة");
+    return await sessionBridge.cancelPairAndroid(uid, req.body?.sessKey || req.body?.phone || "");
+  }));
   app.post('/api/session/import', parseJson, guard(async (uid, req) => {
     const raw = String(req.body?.zipBase64 || "").replace(/^data:[^;]*;base64,/, "");
     if (!raw) throw new Error("لم يتم إرسال ملف الجلسة");
