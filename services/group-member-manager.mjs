@@ -32,7 +32,19 @@ export function createGroupMemberManager({inMemoryDB,getUser,getBot,dataDir=file
  function jobDetail(uid,id){const {inFlight,...j}=findJob(uid,id);return {...j,members:j.members.map(m=>({...m}))}}
  function control(uid,id,action){uid=String(uid);const s=get(uid),j=findJob(uid,id);if(action==='pause'&&j.status==='running'){j.status='paused';j.note='أوقف المستخدم المهمة مؤقتاً'}else if(action==='resume'&&j.status==='paused'){if(j.inFlight)throw Error('انتظر اكتمال الطلب الحالي');j.status='running';j.nextAt=now();j.note=''}else if(action==='cancel'&&['running','paused'].includes(j.status)){j.status='cancelled';j.note='ألغى المستخدم المهمة'}else if(action==='delete'&&!['running','paused'].includes(j.status)&&!j.inFlight){s.jobs=s.jobs.filter(x=>x!==j)}else throw Error('الإجراء غير متاح في حالة المهمة');persist(uid);return {ok:true}}
  async function tick(uid,id){uid=String(uid);const lock=uid+':'+id;if(running.has(lock))return;const j=findJob(uid,id);if(j.status!=='running'||j.nextAt>now())return;running.add(lock);try{const sock=sockFor(uid);if(socketId(sock)!==j.sender)throw Error('تغير رقم واتساب النشط؛ أعد الرقم ثم استأنف');let meta;if(j.kind==='add'){meta=await group(sock,j.target);if(!isAdmin(sock,meta))throw Error('لم يعد الرقم مشرفاً في المجموعة');}const existing=new Set((meta?.participants||[]).map(jidOf).filter(Boolean));let processed=0;while(j.status==='running'&&j.index<j.members.length&&processed<j.batch){const m=j.members[j.index];if(m.status!=='pending'){j.index++;continue}if(j.kind==='add'&&existing.has(m.jid)){m.status='skipped';m.detail='موجود بالفعل';j.skipped++;j.index++;processed++;persist(uid);continue}j.inFlight={index:j.index,jid:m.jid};persist(uid);try{if(j.kind==='add'){const result=await bounded(()=>sock.groupParticipantsUpdate(j.target,[m.jid],'add')); const item=Array.isArray(result)?result[0]:null;const status=String(item?.status||item?.attrs?.status||'');if(!status){m.status='failed';m.detail='رد واتساب غير واضح';j.failed++;j.inFlight=null;j.index++;processed++;persist(uid);continue}if(status==='429'||status==='403'){m.status='skipped';m.detail='رفض أو تقييد من واتساب (رمز '+status+') — تم التخطي';j.skipped++;j.inFlight=null;j.index++;processed++;persist(uid);continue}if(status==='200'){m.status='success';m.detail='تمت الإضافة';j.success++;existing.add(m.jid)}else{m.status='failed';m.detail='رفض واتساب (رمز '+status+')';j.failed++}}else{let url;try{url=await bounded(()=>sock.profilePictureUrl(m.jid,'image'))}catch(e){const code=Number(e?.output?.statusCode||e?.statusCode||e?.status);if([401,403,404].includes(code)||/not[ -]?found|not[ -]?authorized/i.test(String(e?.message||'')))url=null;else throw e}if(!url){m.status='skipped';m.detail='الصورة غير متاحة';j.skipped++}else{const image=await download(url,{limit:5*1024*1024});await bounded(()=>getBot().sendPhoto(getUser(uid).telegramChatId,image,{caption:`${m.name}\n+${m.jid.split('@')[0]}`}));m.status='success';m.detail='أُرسلت إلى تيليجرام';j.success++}}j.inFlight=null;j.index++;processed++;persist(uid)}
-catch(e){/* [SKIP-ON-FAIL] فشل عضو واحد لا يوقف المهمة */const _msg=String(e?.message||'تعذر تنفيذ الطلب');j.inFlight=null;
+catch(e){/* [UNCERTAIN-ON-FAIL] بعد إرسال طلب واتساب لا نعرف هل وصل أم لا؛ لا نعيده تلقائياً */const _msg=String(e?.message||'تعذر تنفيذ الطلب');
+const _wasInFlight=j.inFlight;
+j.inFlight=null;
+if(_wasInFlight){
+      m.status = "uncertain";
+      m.detail=('نتيجة غير مؤكدة: '+_msg).slice(0,140);
+  j.uncertain++;
+  j.index++;
+  j.note=_msg.slice(0,180);
+  if(j.status==='running')j.status='paused';
+  persist(uid);
+  break;
+}
 if(/تغير رقم واتساب|لم يعد الرقم مشرف/u.test(_msg)){j.status='paused';j.note=_msg.slice(0,180);persist(uid);break}
 m.status='failed';m.detail=('تعذر التنفيذ: '+_msg).slice(0,120);j.failed++;j.index++;processed++;j.note=_msg.slice(0,180);persist(uid);continue}}
  if(j.index>=j.members.length&&j.status==='running'){j.status='completed';j.note='اكتملت المهمة'}else if(j.status==='running')j.nextAt=now()+j.interval*1000;persist(uid)}catch(e){j.status='paused';j.note=String(e?.message||'تعذر تشغيل المهمة').slice(0,180);persist(uid)}finally{running.delete(lock)}}

@@ -89,9 +89,10 @@ test('مسارات الحماية والجلسات مسجّلة في الويب 
   assert.match(source, /groups-guard-web\.js/);
 });
 
-test('إضافة الأعضاء تتخطى الفاشل ولا توقف المهمة', () => {
+test('إضافة الأعضاء لا تعيد طلباً نتيجته غير مؤكدة وتخطي الرفض الصريح', () => {
   const source = readFileSync(new URL('../../services/group-member-manager.mjs', import.meta.url), 'utf8');
-  assert.match(source, /SKIP-ON-FAIL/);
+  assert.match(source, /UNCERTAIN-ON-FAIL/);
+  assert.match(source, /m\.status\s*=\s*"uncertain"/);
+  assert.match(source, /j\.status='paused'/);
   assert.match(source, /m\.status='skipped';m\.detail='رفض أو تقييد من واتساب/);
-  assert.ok(!/م\.status='uncertain'/.test(source.replace(/ /g, '')), 'لا يوجد توقف كامل عند فشل عضو');
 });

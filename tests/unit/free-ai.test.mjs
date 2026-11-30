@@ -1,225 +1,126 @@
+// Native-only free AI paths. The old HTTP/keyless provider has its own legacy tests.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
-
-import { createKeylessClient, isJunkReply, parseRetryAfter, KEYLESS_MODELS, QUOTA_INTERVAL_MS } from "../../services/ai/keyless-provider.mjs";
-import { askMetaMedia, imagine, edit, mediaFromMessage } from "../../services/ai/meta-media.mjs";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createMetaAiClient } from "../../services/ai/meta-ai-provider.mjs";
+import { imagine, edit } from "../../services/ai/meta-media.mjs";
 import { askCodeAI } from "../../services/developer/code-ai.mjs";
 import { createAiWebService } from "../../dist/ai-web.mjs";
+import { noteBotJid, _resetMetaAssistantCache } from "../../dist/lib/meta-assistant.mjs";
 
-const BUDGET_ERROR =
-  "The API key used for this request has reached its budget. Please [raise the key budget](https://enter.pollinations.ai/edit-key).";
+const BOT = "867051314767696@bot";
 
-// ── 1) فلترة ردود الخطأ التي تأتي بنص 200 OK ────────────────────────────────
-test("isJunkReply: يرفض رسالة الفاتورة التي كانت تُعتبر رداً ناجحاً", () => {
-  assert.equal(isJunkReply(BUDGET_ERROR), true);
-  assert.equal(isJunkReply("rate limit exceeded, too many requests"), true);
-  assert.equal(isJunkReply('{"error":{"message":"nope"}}'), true);
-  assert.equal(isJunkReply("<!doctype html><html></html>"), true);
-  assert.equal(isJunkReply(""), true);
-  assert.equal(isJunkReply("تم الاختبار بنجاح."), false);
-  assert.equal(isJunkReply("أهلاً بك! كيف أساعدك اليوم؟"), false);
-});
-
-// ── 2) النموذج المجاني الصحيح + تجاهل نص الخطأ ──────────────────────────────
-test("keyless: يستخدم openai-fast ويأخذ أول رد سليم ويرفض رسالة الفاتورة", async () => {
-  const calls = [];
-  const client = createKeylessClient({
-    fetchImpl: async (url, opts) => {
-      calls.push({ url, body: opts?.body ? JSON.parse(opts.body) : null });
-      if (url.includes("/openai")) {
-        const model = JSON.parse(opts.body).model;
-        return { ok: true, json: async () => ({ choices: [{ message: { content: model === "openai-fast" ? BUDGET_ERROR : "رد سليم" } }] }) };
-      }
-      return { ok: true, text: async () => BUDGET_ERROR };
-    },
-  });
-  const reply = await client.ask("اكتب جملة");
-  assert.equal(reply, "رد سليم");
-  assert.equal(calls[0].body.model, KEYLESS_MODELS[0], "النموذج الأول هو المجاني المتحقَّق منه");
-  assert.equal(calls[0].body.model, "openai-fast");
-});
-
-// ── 3) قاطع الدائرة قصير ويتعافى ───────────────────────────────────────────
-test("keyless: تعطيل قصير (≤ دقيقتين) لا ساعات — ثم يعمل من جديد", async () => {
-  let down = true;
-  const client = createKeylessClient({
-    fetchImpl: async () => {
-      if (down) throw new Error("network down");
-      return { ok: true, json: async () => ({ choices: [{ message: { content: "رجعت" } }] }) };
-    },
-  });
-  for (let i = 0; i < 3; i++) assert.equal(await client.ask("س"), null);
-  assert.equal(client.blocked, true);
-  assert.ok(client.cooldownMs > 0 && client.cooldownMs <= 120000, "التعطيل الأقصى دقيقتان");
-  down = false;
-  // بعد انتهاء المهلة القصيرة يعود المزوّد للعمل بلا إعادة تشغيل
-  const client2 = createKeylessClient({ fetchImpl: async () => ({ ok: true, json: async () => ({ choices: [{ message: { content: "رجعت" } }] }) }) });
-  assert.equal(await client2.ask("س"), "رجعت");
-});
-
-test("keyless: يقيس حصة المزوّد الحقيقية (ردّ كل 45 ثانية) ولا يُطلق طلبات متوازية", async () => {
-  let calls = 0;
-  const client = createKeylessClient({
-    fetchImpl: async () => {
-      calls++;
-      return { ok: true, json: async () => ({ choices: [{ message: { content: "رد" } }] }) };
-    },
-  });
-  assert.equal(await client.ask("س1"), "رد");
-  assert.equal(calls, 1, "طلب واحد فقط لكل سؤال (لا توازٍ يحرق الحصة)");
-  assert.equal(QUOTA_INTERVAL_MS, 45000);
-  assert.ok(client.nextSlotMs > 40000, "يحترم الحصة قبل الطلب التالي");
-});
-
-test("keyless: يقرأ «Retry after Ns» من المزوّد ويحترمه", async () => {
-  assert.equal(parseRetryAfter("Free limit reached: 1 reply every 45 seconds per IP. Retry after 29s"), 29);
-  assert.equal(parseRetryAfter("Please wait 28 seconds or get unlimited replies"), 28);
-  assert.equal(parseRetryAfter("لا شيء"), 0);
-  const client = createKeylessClient({
-    maxWaitMs: 0,
-    fetchImpl: async () => ({
-      ok: false,
-      status: 402,
-      text: async () => "Free limit reached: Retry after 100s",
-      json: async () => null,
-    }),
-  });
-  assert.equal(await client.ask("س"), null);
-  assert.ok(client.nextSlotMs > 90000, "يحترم التلميح بدقة");
-  assert.equal(await client.ask("س2"), null, "لا يحرق طلباً في وقت محظور");
-});
-
-test("keyless: مسار GET وحده يكفي عندما يفشل المسار المتوافق", async () => {
-  const client = createKeylessClient({
-    fetchImpl: async (url) => (url.includes("/openai")
-      ? { ok: false, json: async () => null }
-      : { ok: true, text: async () => "رد من المسار البسيط" }),
-  });
-  assert.equal(await client.ask("سؤال"), "رد من المسار البسيط");
-});
-
-// ── 4) وسائط Meta AI: إنشاء وتعديل ────────────────────────────────────────
-const META_JID = "13135550002@s.whatsapp.net";
-function fakeSock(replyMessage) {
+function nativeSock({ reply = "رد Native", image = false, fromMe = false, ackOnly = false } = {}) {
+  const ev = new EventEmitter();
   const sent = [];
-  const handlers = new Set();
-  return {
+  let n = 0;
+  const sock = {
+    ev,
     sent,
-    ev: {
-      on: (evt, fn) => { if (evt === "messages.upsert") handlers.add(fn); },
-      off: (evt, fn) => { if (evt === "messages.upsert") handlers.delete(fn); },
-    },
     sendMessage: async (jid, payload) => {
       sent.push({ jid, payload });
-      setTimeout(() => { for (const fn of [...handlers]) fn({ messages: [replyMessage] }); }, 0);
-      return { key: { id: "x" } };
+      const id = `native-${++n}`;
+      setTimeout(() => {
+        if (ackOnly) {
+          ev.emit("messages.update", [{ key: { remoteJid: jid, id: `ack-${id}` }, update: { status: 2 } }]);
+          ev.emit("messages.upsert", { messages: [{ key: { remoteJid: jid, id: `me-${id}`, fromMe: true }, message: { conversation: "نسخة صادرة" } }] });
+          return;
+        }
+        ev.emit("messages.upsert", {
+          messages: [{
+            key: { remoteJid: jid, id, fromMe },
+            message: image ? { botForwardedMessage: { message: { imageMessage: { mimetype: "image/png" } } } } : { conversation: reply },
+          }],
+        });
+      }, 5);
+      return { key: { remoteJid: jid, id: `prompt-${id}`, fromMe: true }, message: { messageContextInfo: { messageSecret: Buffer.alloc(32, 3) } } };
     },
   };
+  return sock;
 }
 
-test("mediaFromMessage: يتعرّف على الصورة ويتجاهل النص", () => {
-  assert.equal(mediaFromMessage({ imageMessage: { mimetype: "image/jpeg" } }).kind, "image");
-  assert.equal(mediaFromMessage({ conversation: "نص" }), null);
-  assert.equal(mediaFromMessage({ viewOnceMessageV2: { message: { imageMessage: {} } } }).kind, "image");
+test("Native client refuses phone JIDs and returns only a decrypted bot message", async () => {
+  const sock = nativeSock({ reply: "تم" });
+  const client = createMetaAiClient({ sock, jids: ["123456789@s.whatsapp.net"], timeoutMs: 100 });
+  assert.equal(await client.ask("سؤال"), null);
+  assert.equal(sock.sent.length, 0);
+  const valid = createMetaAiClient({ sock, jids: [BOT], timeoutMs: 1000 });
+  assert.equal(await valid.ask("سؤال"), "تم");
+
+  const ackSock = nativeSock({ ackOnly: true });
+  assert.equal(await createMetaAiClient({ sock: ackSock, jids: [BOT], timeoutMs: 120 }).ask("سؤال"), null);
 });
 
-test("imagine: يرسل الوصف إلى Meta AI ويعيد بايتات الصورة", async () => {
-  const sock = fakeSock({
-    key: { remoteJid: META_JID, fromMe: false },
-    message: { imageMessage: { mimetype: "image/png" } },
-  });
-  const res = await imagine({
-    sock,
-    prompt: "قط أسود على سطح",
-    timeoutMs: 5000,
-    download: async () => Buffer.from("IMG-DATA"),
-  });
-  assert.equal(sock.sent[0].jid, META_JID);
-  assert.equal(sock.sent[0].payload.text, "قط أسود على سطح");
-  assert.equal(sock.sent.length, 1, "قائمة مساعد صريحة لا تُجرّب مرشحاً آخر تلقائياً");
-  assert.equal(res.buffer.toString(), "IMG-DATA");
-  assert.equal(res.mimetype, "image/png");
+test("Native media creation and editing return real non-empty bytes only", async () => {
+  const createdSock = nativeSock({ image: true });
+  const created = await imagine({ sock: createdSock, jids: [BOT], prompt: "قط أسود", timeoutMs: 1000, download: async () => Buffer.from("IMG") });
+  assert.equal(created.buffer.toString(), "IMG");
+  assert.equal(created.bytes, 3);
+  assert.equal(createdSock.sent[0].jid, BOT);
+  assert.equal(createdSock.sent[0].payload.text, "قط أسود");
+
+  const editedSock = nativeSock({ image: true });
+  const edited = await edit({ sock: editedSock, jids: [BOT], buffer: Buffer.from("SRC"), instruction: "اجعل الخلفية ليلاً", timeoutMs: 1000, download: async () => Buffer.from("EDITED") });
+  assert.equal(edited.buffer.toString(), "EDITED");
+  assert.equal(editedSock.sent[0].payload.image.toString(), "SRC");
+  assert.equal(editedSock.sent[0].payload.caption, "اجعل الخلفية ليلاً");
+
+  const emptySock = nativeSock({ image: true });
+  assert.equal(await imagine({ sock: emptySock, jids: [BOT], prompt: "صورة", timeoutMs: 120, download: async () => Buffer.alloc(0) }), null);
+  assert.equal(await imagine({ sock: nativeSock({ image: true }), jids: [], prompt: "صورة", timeoutMs: 100 }), null);
 });
 
-test("edit: يرسل الصورة مع تعليمات التعديل ويعيد الصورة المعدّلة", async () => {
-  const sock = fakeSock({
-    key: { remoteJid: META_JID, fromMe: false },
-    message: { imageMessage: { mimetype: "image/jpeg" } },
-  });
-  const res = await edit({
-    sock,
-    buffer: Buffer.from("SRC"),
-    instruction: "اجعل الخلفية ليلاً",
-    timeoutMs: 5000,
-    download: async () => Buffer.from("EDITED"),
-  });
-  assert.equal(sock.sent[0].jid, META_JID);
-  assert.equal(sock.sent[0].payload.image.toString(), "SRC", "الصورة الأصلية تُرسل لميتا");
-  assert.equal(sock.sent[0].payload.caption, "اجعل الخلفية ليلاً");
-  assert.equal(res.buffer.toString(), "EDITED");
+test("Developer code assistant uses Native Bot without NVIDIA and never falls back when NVIDIA fails", async () => {
+  const nativeCalls = [];
+  const native = async (text) => { nativeCalls.push(text); return "حل Native"; };
+  const out = await askCodeAI({ apiKey: null, model: null, question: "كيف؟", native });
+  assert.equal(out.reply, "حل Native");
+  assert.equal(out.via, "native-bot");
+  assert.equal(nativeCalls.length, 1);
+  await assert.rejects(() => askCodeAI({ apiKey: null, question: "س" }), /Native Bot/);
+
+  let called = false;
+  await assert.rejects(() => askCodeAI({ apiKey: "nvapi-test", model: "m", question: "س", native: async () => { called = true; return "fallback"; }, fetchImpl: async () => ({ ok: false, status: 503, json: async () => ({}), text: async () => "down" }) }), /503/);
+  assert.equal(called, false, "فشل NVIDIA مستقل ولا يمر إلى HTTP/Native fallback");
 });
 
-test("askMetaMedia: يرجع null عند عدم وصول وسائط (ولا يرمي)", async () => {
-  const sock = fakeSock({
-    key: { remoteJid: META_JID, fromMe: false },
-    message: { conversation: "لا أستطيع ذلك" },
-  });
-  const res = await askMetaMedia({ sock, prompt: "صورة", timeoutMs: 5000, download: async () => null });
-  assert.equal(res, null);
-});
-
-// ── 5) قسم المطوّر بلا مفتاح ───────────────────────────────────────────────
-test("askCodeAI: يعمل بلا مفتاح عبر المزوّد المجاني", async () => {
-  const out = await askCodeAI({ apiKey: null, model: null, question: "كيف أحسّن الحلقة؟", keyless: async () => "استخدم Map بدل مصفوفة" });
-  assert.equal(out.reply, "استخدم Map بدل مصفوفة");
-  assert.equal(out.via, "keyless");
-  await assert.rejects(() => askCodeAI({ apiKey: null, question: "س" }), /مفتاح NVIDIA/);
-  await assert.rejects(() => askCodeAI({ apiKey: null, question: "س", keyless: async () => null }), /المزوّد المجاني/);
-});
-
-// ── 6) ذكاء الرقم في الويب بلا مفتاح ──────────────────────────────────────
-test("ai-web: تفعيل ذكاء الرقم والاختبار يعملان بلا مفتاح", async () => {
-  const users = { u: {} };
-  const nums = { u: [{ id: "n1", number: "249900000000" }] };
-  const svc = createAiWebService({
+test("Web Native test exposes the real @bot JID and rejects ACK-only responses", async () => {
+  const oldDir = process.env.BOT_DATA_DIR;
+  process.env.BOT_DATA_DIR = mkdtempSync(join(tmpdir(), "web-native-"));
+  _resetMetaAssistantCache();
+  const uid = "web-native";
+  noteBotJid(uid, BOT);
+  const users = { [uid]: {} };
+  const sock = nativeSock({ reply: "اختبار الويب نجح" });
+  const sessions = new Map([[uid, sock]]);
+  const service = createAiWebService({
     getUser: (u) => users[u],
-    saveUser: (u, p) => Object.assign(users[u], p),
-    getUserNumbers: (u) => nums[u] || [],
-    updateNumber: (u, id, p) => { const n = nums[u]?.find((x) => x.id === id); if (!n) return false; Object.assign(n, p); return true; },
-    ai: { getNvidiaKey: () => null, getUserSelectedModel: () => "default", getAiReply: async () => "رد مجاني" },
+    saveUser: (u, patch) => Object.assign(users[u], patch),
+    getUserNumbers: () => [],
+    updateNumber: () => false,
+    ai: { getNvidiaKey: () => "", getUserSelectedModel: () => "" },
     clearMemory: () => 0,
+    inMemoryDB: { sessions },
   });
-  assert.equal(svc.saveNumber("u", "n1", { aiEnabled: true }).ok, true, "لا يشترط المفتاح");
-  const res = await svc.test("u", "مرحبا");
-  assert.equal(res.reply, "رد مجاني");
-  assert.equal(res.via, "keyless");
+  const out = await service.metaAiTest(uid);
+  assert.equal(out.ok, true);
+  assert.equal(out.jid, BOT);
+  assert.equal(out.via, "native-bot");
+  assert.equal(out.reply, "اختبار الويب نجح");
+  if (oldDir === undefined) delete process.env.BOT_DATA_DIR; else process.env.BOT_DATA_DIR = oldDir;
 });
 
-// ── 7) التحقق من التوصيل في الملف الرئيسي ────────────────────────────────
-test("index.mjs: القاطع قصير + الخيارات موصولة + مسار الصورة والتعديل", () => {
-  const src = readFileSync(new URL("../../dist/index.mjs", import.meta.url), "utf8");
-  assert.match(src, /var META_AI_DISABLED_MS = 2 \* 60 \* 1000/, "قاطع ميتا دقيقتان لا 12 ساعة");
-  assert.match(src, /META_AI_DISABLED_MAX_MS = 15 \* 60 \* 1000/);
-  assert.match(src, /META_AI_DISABLED_MS \* 2 \*\* Math\.min\(st\.fails - 2, 3\)/, "تعطيل متزايد");
-  assert.match(src, /metaAiReply: async \(uid, systemPrompt, text\)/, "النشر التلقائي بلا مفتاح");
-  assert.match(src, /keyless:\(text\)=>_freeAiReply/, "مساعد المطوّر بلا مفتاح");
-  assert.match(src, /async function _metaImagineImage/, "إنشاء صورة عبر ميتا");
-  assert.match(src, /async function _metaEditImage/, "تعديل صورة عبر ميتا");
-  assert.match(src, /const _out = await _metaImagineImage\(activeSock, prompt, _dlMedia, null, userId\)/, "مسار الصورة ينتظر Meta AI فقط");
-  assert.doesNotMatch(src, /generateAIImage2|image\.pollinations\.ai/, "لا Pollinations ولا بديل صوري لمسار Meta");
-  assert.match(src, /if \(!Buffer\.isBuffer\(_out\?\.buffer\) \|\| !_out\.buffer\.length\) throw/, "لا نجاح قبل وصول bytes موجبة");
-  assert.match(src, /image: _out\.buffer/, "يُرسل نفس Buffer الذي عاد من Meta");
-  assert.match(src, /const _edited = await _metaEditImage\(activeSock, _srcBuf, prompt, _dlMedia, null, userId\)/, "الرد على صورة ⇒ تعديل");
-  assert.match(src, /const httpReply = await _keylessReply\(/, "ميتا أولاً ثم المجاني بالتسلسل لا بالسباق");
-  assert.match(src, /if \(_kc && !_kc\.blocked && !\(_kc\.nextSlotMs > 0\)\)/, "محاولة ثانية فقط خارج وقت الحصة");
-});
-
-test("index.mjs: لوحة التشخيص تُظهر سبب التوقف", () => {
-  const src = readFileSync(new URL("../../dist/index.mjs", import.meta.url), "utf8");
-  const ai = readFileSync(new URL("../../dist/ai.mjs", import.meta.url), "utf8");
-  assert.match(src, /function _aiHealth\(userId\)/);
-  assert.match(src, /aiHealth: \(uid\) => _aiHealth\(uid\)/);
-  assert.match(ai, /_deps\.aiHealth\(userId\)/);
-  assert.match(ai, /ردّ واحد كل 45 ثانية/, "يشرح الحصة الحقيقية بصراحة");
+test("runtime has no HTTP/Pollinations image fallback and uses Native-only wiring", () => {
+  const index = readFileSync(new URL("../../dist/index.mjs", import.meta.url), "utf8");
+  assert.match(index, /const _out = await _metaImagineImage\(activeSock, prompt, _dlMedia, null, userId\)/);
+  assert.doesNotMatch(index, /generateAIImage2|image\.pollinations\.ai/);
+  assert.match(index, /if \(!_out\?\.buffer\?\.length\) throw new Error\("no image"\)/);
+  assert.match(index, /native: \(prompt\) => _freeAiReply/);
+  assert.doesNotMatch(index, /import\("\.\.\/services\/ai\/keyless-provider\.mjs"\)/);
+  const webapp = readFileSync(new URL("../../dist/webapp.mjs", import.meta.url), "utf8");
+  assert.doesNotMatch(webapp, /api\/ai\/keyless/);
 });

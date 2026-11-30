@@ -159,11 +159,11 @@ test("/copy: لا يرسل أي شيء كـ viewOnce (المحتوى يُفتح 
   assert.match(copySrc, /if \(!keepViewOnce\) delete cleanNode\.viewOnce/);
 });
 
-// ─────────── تكامل مزوّدي الذكاء ومهلهم الحالية ───────────
-test("الذكاء: يحافظ على السباق/المهل وآلية تعطيل المزوّد عند الفشل", () => {
-  assert.match(indexSrc, /function _firstReply\(promises\)/);
-  assert.match(indexSrc, /Number\(process\.env\.META_AI_TIMEOUT_MS\) \|\| 12000/);
-  assert.match(indexSrc, /st\.fails >= 2/);
-  assert.match(indexSrc, /META_AI_DISABLED_MS = 2 \* 60 \* 1000/);
-  assert.match(indexSrc, /createKeylessClient\(\{ timeoutMs: 20000/);
+// ─────────── تكامل Native Meta ومهل الرد الحالية ───────────
+test("الذكاء: Native-only ويرفض الأهداف غير المكتشفة ولا يستخدم HTTP fallback", () => {
+  const providerSrc = readFileSync(new URL("../../services/ai/meta-ai-provider.mjs", import.meta.url), "utf8");
+  assert.match(indexSrc, /Native Bot/);
+  assert.doesNotMatch(indexSrc, /keyless-provider\.mjs|createKeylessClient|image\.pollinations\.ai/);
+  assert.match(providerSrc, /timeoutMs/);
+  assert.match(providerSrc, /@bot/);
 });

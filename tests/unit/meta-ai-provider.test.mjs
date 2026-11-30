@@ -1,8 +1,10 @@
-// مزوّد «ذكاء ميتا»: ذكاء اصطناعي بلا مفتاح عبر محادثة Meta AI في واتساب.
+// Native Meta AI provider tests: only observed/assigned @bot JIDs are valid.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import {
   META_AI_JID,
+  isNativeBotJid,
   isMetaAiJid,
   extractReplyText,
   buildMetaPrompt,
@@ -10,113 +12,123 @@ import {
   sockReady,
 } from "../../services/ai/meta-ai-provider.mjs";
 
-function fakeSock({ reply = "رد من ميتا", delayMs = 0, fromJid = META_AI_JID, fromMe = false, silent = false } = {}) {
-  const handlers = new Set();
+const BOT = "867051314767696@bot";
+const OTHER_BOT = "867051314767697@bot";
+
+function fakeSock({ reply = "رد من ميتا", delayMs = 0, fromJid = BOT, fromMe = false, silent = false, stream = false } = {}) {
+  const ev = new EventEmitter();
   const sent = [];
+  let n = 0;
+  const emit = (payload) => ev.emit("messages.upsert", payload);
   return {
     sent,
+    ev,
     ws: { readyState: 1 },
-    ev: {
-      on: (event, handler) => { if (event === "messages.upsert") handlers.add(handler); },
-      off: (event, handler) => { if (event === "messages.upsert") handlers.delete(handler); },
-    },
     sendMessage: async (target, content) => {
       sent.push({ target, content });
+      const id = `reply-${++n}`;
       if (!silent) {
         setTimeout(() => {
-          for (const h of [...handlers]) {
-            h({ messages: [{ key: { remoteJid: fromJid, fromMe }, message: { conversation: reply } }] });
+          emit({ messages: [{ key: { remoteJid: fromJid, id, fromMe }, message: { conversation: stream ? "جزء أول" : reply } }] });
+          if (stream && !fromMe) {
+            setTimeout(() => ev.emit("messages.update", [{
+              key: { remoteJid: fromJid, id, fromMe: false },
+              update: { message: { botForwardedMessage: { message: { richResponseMessage: { submessages: [{ messageText: reply }] } } } } },
+            }]), 20);
           }
         }, delayMs);
       }
-      return { key: { id: "x" } };
+      return {
+        key: { remoteJid: target, id: `prompt-${n}`, fromMe: true },
+        message: { messageContextInfo: { messageSecret: Buffer.alloc(32, 7) }, extendedTextMessage: { text: content?.text || "" } },
+      };
     },
   };
 }
 
-test("التعرّف على معرّف Meta AI", () => {
-  assert.equal(META_AI_JID, "13135550002@s.whatsapp.net");
-  assert.equal(isMetaAiJid(META_AI_JID), true);
-  assert.equal(isMetaAiJid("13135550002@bot"), true);
-  assert.equal(isMetaAiJid("249960506662@s.whatsapp.net"), false);
-  assert.equal(isMetaAiJid(""), false);
-  assert.equal(isMetaAiJid(null), false);
+test("Native Meta uses no fixed phone JID", () => {
+  assert.equal(META_AI_JID, null);
+  assert.equal(isNativeBotJid(BOT), true);
+  assert.equal(isMetaAiJid(BOT), true);
+  assert.equal(isMetaAiJid("123456789@s.whatsapp.net"), false);
+  assert.equal(isMetaAiJid("123@lid"), false);
+  assert.equal(isNativeBotJid(""), false);
 });
 
-test("استخراج نص الرد من أشكال الرسائل", () => {
+test("extracts ordinary, wrapped, rich, and edited response text", () => {
   assert.equal(extractReplyText({ message: { conversation: " مرحبا " } }), "مرحبا");
   assert.equal(extractReplyText({ message: { extendedTextMessage: { text: "نص" } } }), "نص");
-  assert.equal(extractReplyText({ message: { aiMessage: { text: "ذكاء" } } }), "ذكاء");
   assert.equal(extractReplyText({ message: { ephemeralMessage: { message: { conversation: "مؤقت" } } } }), "مؤقت");
+  assert.equal(extractReplyText({ message: { botForwardedMessage: { message: { richResponseMessage: { submessages: [{ messageText: "غلاف أصلي" }, { messageText: "إجابة" }] } } } } }), "غلاف أصلي\nإجابة");
   assert.equal(extractReplyText({}), "");
-  assert.equal(extractReplyText(null), "");
 });
 
-test("بناء البرومبت يحفظ السياق ولا يتجاوز الحد", () => {
-  const p = buildMetaPrompt({
-    system: "أنت مساعد",
-    history: [
-      { role: "user", content: "اسمي أحمد" },
-      { role: "assistant", content: "أهلاً أحمد" },
-    ],
-    senderName: "أحمد",
-    text: "ما اسمي؟",
-  });
-  assert.match(p, /أنت مساعد/);
-  assert.match(p, /العميل: اسمي أحمد/);
-  assert.match(p, /أنت: أهلاً أحمد/);
-  assert.match(p, /أحمد: ما اسمي؟/);
-  assert.ok(p.length <= 3500);
-  const long = buildMetaPrompt({ text: "ا".repeat(9000) });
-  assert.ok(long.length <= 3500, "يقتطع النص الطويل");
-  assert.equal(typeof buildMetaPrompt({}), "string");
+test("builds a bounded prompt with history", () => {
+  const prompt = buildMetaPrompt({ system: "أنت مساعد", history: [{ role: "user", content: "اسمي أحمد" }, { role: "assistant", content: "أهلاً أحمد" }], senderName: "أحمد", text: "ما اسمي؟" });
+  assert.match(prompt, /أنت مساعد/);
+  assert.match(prompt, /العميل: اسمي أحمد/);
+  assert.match(prompt, /أنت: أهلاً أحمد/);
+  assert.match(prompt, /أحمد: ما اسمي؟/);
+  assert.ok(prompt.length <= 3500);
 });
 
-test("العميل يرسل إلى محادثة Meta AI ويعيد ردها", async () => {
+test("sends to the configured native bot and accepts its decrypted reply", async () => {
   const sock = fakeSock({ reply: "أهلاً بك" });
-  const client = createMetaAiClient({ sock, timeoutMs: 2000 });
+  const client = createMetaAiClient({ sock, jids: [BOT], timeoutMs: 1200 });
   const reply = await client.ask("سلام");
   assert.equal(reply, "أهلاً بك");
-  assert.equal(sock.sent.length, 1);
-  assert.equal(sock.sent[0].target, META_AI_JID);
+  assert.equal(sock.sent[0].target, BOT);
   assert.equal(sock.sent[0].content.text, "سلام");
 });
 
-test("يتجاهل رسائله الصادرة ورسائل الآخرين", async () => {
-  const sock = fakeSock({ fromMe: true, timeoutMs: 50 });
-  const client = createMetaAiClient({ sock, timeoutMs: 120 });
-  assert.equal(await client.ask("سلام"), null, "fromMe لا يُحتسب رداً");
-  const other = fakeSock({ fromJid: "249960506662@s.whatsapp.net" });
-  const c2 = createMetaAiClient({ sock: other, timeoutMs: 120 });
-  assert.equal(await c2.ask("سلام"), null, "رسالة من رقم آخر لا تُحتسب");
+test("accepts streamed/edit response wrappers and returns the final text", async () => {
+  const sock = fakeSock({ reply: "النص النهائي", stream: true });
+  const client = createMetaAiClient({ sock, jids: [BOT], timeoutMs: 1500 });
+  assert.equal(await client.ask("سؤال"), "النص النهائي");
 });
 
-test("انتهاء المهلة يعيد null بلا رمي", async () => {
-  const sock = fakeSock({ silent: true });
-  const client = createMetaAiClient({ sock, timeoutMs: 60 });
-  assert.equal(await client.ask("سلام"), null);
+test("ACK, fromMe, and another chat never count as success", async () => {
+  const ack = new EventEmitter();
+  const sent = [];
+  const sock = {
+    ev: ack,
+    sendMessage: async (jid, content) => {
+      sent.push({ jid, content });
+      setTimeout(() => {
+        ack.emit("messages.update", [{ key: { remoteJid: BOT, id: "ack" }, update: { status: 2 } }]);
+        ack.emit("messages.upsert", { messages: [{ key: { remoteJid: BOT, id: "mine", fromMe: true }, message: { conversation: "نسختي" } }] });
+        ack.emit("messages.upsert", { messages: [{ key: { remoteJid: "other@bot", id: "other", fromMe: false }, message: { conversation: "جهة أخرى" } }] });
+      }, 5);
+      return { key: { remoteJid: jid, id: "prompt", fromMe: true } };
+    },
+  };
+  const client = createMetaAiClient({ sock, jids: [BOT], timeoutMs: 120 });
+  assert.equal(await client.ask("لا تحسب ACK"), null);
+  assert.equal(sent.length, 1);
 });
 
-test("الأسئلة تُنفَّذ بالتسلسل على نفس السوكت", async () => {
-  const sock = fakeSock({ reply: "واحد", delayMs: 40 });
-  const client = createMetaAiClient({ sock, timeoutMs: 2000 });
+test("only cannot escape the configured discovered/assigned candidates", async () => {
+  const sock = fakeSock({ reply: "لا ينبغي" });
+  const client = createMetaAiClient({ sock, jids: [BOT], timeoutMs: 120 });
+  assert.equal(await client.ask("سؤال", { only: OTHER_BOT }), null);
+  assert.equal(sock.sent.length, 0);
+});
+
+test("serializes requests on one socket", async () => {
+  const sock = fakeSock({ reply: "رد", delayMs: 10 });
+  const client = createMetaAiClient({ sock, jids: [BOT], timeoutMs: 1200 });
   const [a, b] = await Promise.all([client.ask("س1"), client.ask("س2")]);
-  assert.equal(a, "واحد");
-  assert.equal(b, "واحد");
-  assert.equal(sock.sent.length, 2);
-  assert.equal(sock.sent[0].content.text, "س1");
-  assert.equal(sock.sent[1].content.text, "س2");
+  assert.equal(a, "رد");
+  assert.equal(b, "رد");
+  assert.deepEqual(sock.sent.map((x) => x.content.text), ["س1", "س2"]);
 });
 
-test("سوكت غير صالح يرمي خطأ واضحاً", () => {
+test("invalid socket and empty prompt are rejected safely", async () => {
   assert.throws(() => createMetaAiClient({ sock: null }), /لا توجد جلسة واتساب/);
   assert.equal(sockReady({ ws: { readyState: 1 } }), true);
   assert.equal(sockReady({ ws: { readyState: 3 } }), false);
-});
-
-test("نص فارغ لا يُرسل شيئاً", async () => {
   const sock = fakeSock();
-  const client = createMetaAiClient({ sock, timeoutMs: 100 });
+  const client = createMetaAiClient({ sock, jids: [BOT], timeoutMs: 100 });
   assert.equal(await client.ask("   "), null);
   assert.equal(sock.sent.length, 0);
 });

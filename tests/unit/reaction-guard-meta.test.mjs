@@ -140,11 +140,13 @@ test("Meta AI: قابل للتفعيل من لوحة الويب (خدمة + مس
   assert.match(panel, /ذكاء ميتا/);
 });
 
-test("الردود التلقائية والنشر التلقائي يعملان بلا مفتاح (ميتا ثم HTTP)", () => {
+test("الردود التلقائية والنشر التلقائي يعملان بلا مفتاح عبر Native Bot فقط", () => {
   assert.match(indexSrc, /\[META-AI\] لا مفتاح/);
   assert.match(indexSrc, /async function _freeAiReply/);
   assert.match(indexSrc, /metaAiReply: async \(uid, systemPrompt, text\) => _freeAiReply/);
-  assert.match(indexSrc, /keyless-provider\.mjs/);
+  assert.match(indexSrc, /\[NATIVE-ONLY\]/);
+  assert.match(indexSrc, /@bot/);
+  assert.doesNotMatch(indexSrc, /keyless-provider\.mjs/);
 });
 
 // ───────────────────────── واجهة الأزرار في الردود ─────────────────────────

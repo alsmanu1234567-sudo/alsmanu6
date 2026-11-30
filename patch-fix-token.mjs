@@ -11,14 +11,14 @@ const GUARD = "PATCH_FIX_TOKEN_APPLIED";
 let c = readFileSync(DIST, "utf8");
 if (c.includes(GUARD)) { console.log("ℹ️  باتش (مطبّق سابقاً): إصلاح ${token} الحرفية"); process.exit(0); }
 
-const REAL_TOKEN = process.env.TELEGRAM_BOT_TOKEN || "8648687130:AAHjEUZibwFPlToGwS65bHRGnwzPOQ91CDY";
+const REAL_TOKEN = process.env.TELEGRAM_BOT_TOKEN || "";
 const REAL_DEV   = process.env.DEVELOPER_ID       || "7428421245";
 
 let fixes = 0;
 
 // إصلاح ${token} الحرفية
 const old1 = 'process.env.TELEGRAM_BOT_TOKEN = "${token}";';
-const new1 = `process.env.TELEGRAM_BOT_TOKEN = "${REAL_TOKEN}"; // ${GUARD}`;
+const new1 = `if (!process.env.TELEGRAM_BOT_TOKEN) throw new Error("TELEGRAM_BOT_TOKEN is required"); // ${GUARD}`;
 if (c.includes(old1)) { c = c.replaceAll(old1, new1); fixes++; }
 
 // إصلاح ${devId} الحرفية

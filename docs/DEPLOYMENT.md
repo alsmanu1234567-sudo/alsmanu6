@@ -105,7 +105,7 @@ node github-sync.mjs --dry-run  # محاكاة بدون رفع فعلي
 ### المتغيرات الحرجة
 | المتغير | المصدر | القيمة الافتراضية |
 |---|---|---|
-| `TELEGRAM_BOT_TOKEN` | config.json أو ENV | 8648687130:AAH... (في core/config.mjs) |
+| `TELEGRAM_BOT_TOKEN` | config.json أو ENV | لا توجد قيمة افتراضية؛ يُمرَّر سراً وقت التشغيل |
 | `DEVELOPER_ID` | config.json أو ENV | "7428421245" |
 | `PORT` | config.json أو ENV | "5000" |
 | `MAX_RAM_MB` | config.json أو ENV | "600" |

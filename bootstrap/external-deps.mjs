@@ -198,9 +198,10 @@ export function prepareExternalSessionStorage(baseDir, externalDir = getExternal
       throw new Error("wa-sessions داخل المشروع ليس مجلداً؛ لم أغيّره.");
     }
     if (externalInfo) {
-      // [SMART-PATHS] دمج آمن بلا استبدال: ما في الداخل يُنسخ لما هو غير موجود في الخارج
-      try { cpSync(projectSessions, externalSessions, { recursive: true, force: false, errorOnExist: false }); } catch { }
-      try { rmSync(projectSessions, { recursive: true, force: true }); } catch { }
+      // Two real stores are ambiguous: silently merging them can make the
+      // operator authenticate with the wrong account. Fail closed and leave
+      // both trees untouched so the operator can choose explicitly.
+      throw new Error("توجد جلسات داخل البوت وخارجه؛ أوقف أحد مخزني الجلسات قبل المتابعة.");
     }
     if (lstatOrNull(projectSessions)) secureSessionTree(projectSessions);
     try {

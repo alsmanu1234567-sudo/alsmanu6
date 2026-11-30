@@ -80,50 +80,33 @@ function _metaAiSockOf(userId) {
   return null;
 }
 async function showMetaAiPanel(bot2, chatId, userId) {
-  const { getUser, aiMenuKeyboard } = _deps;
+  const { getUser } = _deps;
   const u = getUser(userId) || {};
   const enabled = u.metaAiEnabled !== false;
   const sock = _metaAiSockOf(userId);
   const stats = u.aiStats || {};
   const lines = [
-    "🤖 *ذكاء ميتا — بلا مفتاح*",
+    "🤖 *ذكاء Meta Native Bot*",
     "",
-    "البوت يرسل سؤال العميل إلى محادثة *Meta AI* المدمجة في واتساب (‎+1 313 555 0002‎) ويعيد لك ردّها.",
-    "تُستخدم تلقائياً عندما لا يوجد مفتاح NVIDIA، وتعمل في الردود التلقائية وأي قسم يستخدم الذكاء.",
+    "يستخدم البوت محادثة Native Bot حقيقية داخل واتساب، ولا يستخدم مزوّداً HTTP أو رقماً ثابتاً.",
+    "لا يُقبل إلا JID مكتشف/مثبت ينتهي بـ `@bot`.",
     "",
     `الحالة: ${enabled ? "✅ مفعّل" : "⛔ متوقف"}`,
     `رقم واتساب متصل: ${sock ? "✅" : "❌ (لا يمكن الإرسال الآن)"}`,
     `ردود ميتا الناجحة: ${stats.metaAi || 0}`,
-    "",
-    "⚠️ التوفّر يعتمد على الدولة ونوع الحساب: **حسابات WhatsApp Business لا تحصل على محادثة Meta AI** غالباً، وفي هذه الحالة لن يصل رد أبداً.",
-    "لذلك يعمل البوت تلقائياً بمزوّد **HTTP بلا مفتاح** (Pollinations) عند فشل ميتا — في الردود التلقائية والنشر التلقائي.",
-    "إن لم تصل ردود، يتوقف ميتا تلقائياً دقيقتين (تزيد تدريجياً حتى 15 دقيقة) ثم يعود بلا إعادة تشغيل.",
   ];
-  // [AI-HEALTH v8.34.0] سبب توقّف الردود ظاهر هنا بلا تخمين
   try {
     const h = typeof _deps.aiHealth === "function" ? _deps.aiHealth(userId) : null;
     if (h) {
-      lines.push("");
-      lines.push("*التشخيص الحالي:*");
-      lines.push(`• ميتا: ${h.meta.cooldownSec ? `⏸️ متوقفة ${h.meta.cooldownSec}ث (${h.meta.fails} إخفاق)` : "✅ جاهزة"} — نجاحات: ${h.meta.ok}`);
-      lines.push(`• المزوّد المجاني: ${h.keyless.blocked ? `⏸️ متوقف ${h.keyless.cooldownSec}ث` : h.keyless.nextSlotSec ? `⏳ دوره بعد ${h.keyless.nextSlotSec}ث` : "✅ جاهز"}`);
-      lines.push("• حصة المجاني: ردّ واحد كل 45 ثانية (لكل IP) — لذلك ميتا أولاً دائماً.");
+      lines.push("", "*التشخيص الحالي:*", `• Native Bot: ${h.meta.cooldownSec ? `⏸️ متوقفة ${h.meta.cooldownSec}ث` : "✅ جاهزة"} — نجاحات: ${h.meta.ok}`);
       const a = h.assistant;
-      if (a) {
-        lines.push(`• محادثة المساعد: ${a.confirmed ? `✅ ${a.confirmed}` : a.manual ? `📌 يدوي ${a.manual}` : "❓ لم تُحدَّد بعد (سيُجرَّب تلقائياً)"}`);
-        if (Array.isArray(a.candidates) && a.candidates.length && !a.confirmed) lines.push(`• المرشحون: ${a.candidates.slice(0, 4).join(" · ")}`);
-      }
-      if (h.keyless.lastError) lines.push(`• آخر خطأ: ${String(h.keyless.lastError).slice(0, 80)}`);
+      if (a) lines.push(`• المحادثة: ${a.confirmed ? `✅ ${a.confirmed}` : a.manual ? `📌 يدوي ${a.manual}` : "❓ لم تُحدَّد بعد"}`);
     }
   } catch { }
   const rows = [
     [{ text: enabled ? "⛔ إيقاف ذكاء ميتا" : "✅ تفعيل ذكاء ميتا", callback_data: "ai_metaai_toggle" }],
     [{ text: "🧪 اختبار الآن", callback_data: "ai_metaai_test" }],
-    // [META-ASSISTANT v8.36.0] إدارة محادثة المساعد نفسها
-    [
-      { text: "🔎 بحث عن محادثة المساعد", callback_data: "ai_metaai_scan" },
-      { text: "✍️ تعيين يدوياً", callback_data: "ai_metaai_setjid" },
-    ],
+    [{ text: "🔎 بحث عن محادثة المساعد", callback_data: "ai_metaai_scan" }, { text: "✍️ تعيين يدوياً", callback_data: "ai_metaai_setjid" }],
     [{ text: "🔙 رجوع", callback_data: "menu_ai" }],
   ];
   await bot2.sendMessage(chatId, lines.join("\n"), { parse_mode: "Markdown", reply_markup: { inline_keyboard: rows } });
@@ -170,46 +153,32 @@ export async function handleAiCallback2(bot2, chatId, userId, data) {
   if (data === "ai_metaai_setjid") {
     const { setState } = _deps;
     setState(userId, "awaiting_meta_ai_jid");
-    await bot2.sendMessage(chatId, "✍️ أرسل رقم محادثة المساعد أو معرّفها:\n\n• من داخل المحادثة: ⋮ ← «معلومات جهة الاتصال» ← الرقم\n• أو المعرّف كما هو: `13135550002@s.whatsapp.net`", { parse_mode: "Markdown" });
+    await bot2.sendMessage(chatId, "✍️ أرسل JID Native Bot الحقيقي:\n\n• من داخل المحادثة: ⋮ ← «معلومات جهة الاتصال» ← الرقم\n• أو المعرّف كما هو: `<id>@bot`", { parse_mode: "Markdown" });
     return true;
   }
   if (data === "ai_metaai_test") {
     const sock = _metaAiSockOf(userId);
     if (!sock) { await bot2.sendMessage(chatId, "❌ لا يوجد رقم واتساب متصل الآن. اربط رقماً أولاً."); return true; }
-    if (typeof _deps.keylessReply === "function" && getUser(userId)?.metaAiEnabled === false) {
-      await bot2.sendMessage(chatId, "🧪 ذكاء ميتا متوقف؛ نجرّب المزوّد بلا مفتاح (HTTP)…");
-      try {
-        const r = await _deps.keylessReply(userId, getUser(userId)?.aiSystemPrompt || null, "اكتب جملة قصيرة بالعربية تقول: تم اختبار الاتصال بنجاح.");
-        await bot2.sendMessage(chatId, r ? "✅ *رد المزوّد بلا مفتاح:*\n" + String(r).slice(0, 1200) : "❌ لم يصل رد من المزوّد بلا مفتاح أيضاً (تحقق من اتصال الخادم بالإنترنت).", { parse_mode: "Markdown" });
-      } catch (e) { await bot2.sendMessage(chatId, "❌ فشل الاختبار: " + String(e?.message || e).slice(0, 200)); }
-      return true;
-    }
     // [META-ASSISTANT v8.36.0] أولاً نحدّد محادثة المساعد التي تردّ فعلاً (مسبار آمن)
     let probe = null;
     try { probe = await _deps.assistantProbe?.(userId); } catch { }
     if (!probe?.ok) {
-      await bot2.sendMessage(chatId, "⚠️ لم تعُد أي محادثة مساعد مرشحة على المسبار.\n\n" + (probe?.candidates?.length ? `جرّبت: ${probe.candidates.slice(0, 4).join(" · ")}\n\n` : "") + "استخدم «✍️ تعيين يدوياً» لتحديد معرّف محادثة ميتا/مساعد الأعمال.\n\n🧪 أجرّب المزوّد بلا مفتاح (HTTP) الآن…", { parse_mode: "Markdown" });
-      try {
-        const alt = typeof _deps.keylessReply === "function"
-          ? await _deps.keylessReply(userId, getUser(userId)?.aiSystemPrompt || null, "اكتب جملة قصيرة بالعربية تقول: تم اختبار الاتصال بنجاح.")
-          : null;
-        if (alt) await bot2.sendMessage(chatId, "✅ *المزوّد بلا مفتاح يعمل — وردّه:*\n" + String(alt).slice(0, 1200), { parse_mode: "Markdown" });
-      } catch { }
+      await bot2.sendMessage(chatId, "⚠️ لم تعُد أي محادثة مساعد مرشحة على المسبار.\n\n" + (probe?.candidates?.length ? `جرّبت: ${probe.candidates.slice(0, 4).join(" · ")}\n\n` : "") + "استخدم «✍️ تعيين يدوياً» لتحديد معرّف محادثة ميتا/مساعد الأعمال.\n\n🧪 أجرّب Native Bot (HTTP) الآن…", { parse_mode: "Markdown" });
       return true;
     }
     await bot2.sendMessage(chatId, `🧪 المحادثة: \`${probe.jid}\` — أرسلنا سؤالاً تجريبياً…`);
     try {
       const mod = await import("../services/ai/meta-ai-provider.mjs");
-      const client = mod.createMetaAiClient({ sock, jids: [probe.jid], timeoutMs: 15000 });
+      const client = mod.createMetaAiClient({ sock, jids: [probe.jid], userId: String(userId), timeoutMs: 15000 });
       const reply = await client.ask("اكتب جملة قصيرة بالعربية تقول: تم اختبار الاتصال بنجاح.", { only: probe.jid });
       if (!reply) {
-        await bot2.sendMessage(chatId, "⚠️ المحادثة موجودة لكن لم يصل رد (قد يكون المساعد مشغولاً).\n\n🧪 أجرّب المزوّد بلا مفتاح (HTTP) الآن…");
+        await bot2.sendMessage(chatId, "⚠️ المحادثة موجودة لكن لم يصل رد (قد يكون المساعد مشغولاً).\n\n🧪 أجرّب Native Bot (HTTP) الآن…");
         try {
-          const alt = typeof _deps.keylessReply === "function"
-            ? await _deps.keylessReply(userId, getUser(userId)?.aiSystemPrompt || null, "اكتب جملة قصيرة بالعربية تقول: تم اختبار الاتصال بنجاح.")
+          const alt = typeof _deps.nativeReply === "function"
+            ? await _deps.nativeReply(userId, getUser(userId)?.aiSystemPrompt || null, "اكتب جملة قصيرة بالعربية تقول: تم اختبار الاتصال بنجاح.")
             : null;
           if (alt) {
-            await bot2.sendMessage(chatId, "✅ *المزوّد بلا مفتاح يعمل — وردّه:*\n" + String(alt).slice(0, 1200), { parse_mode: "Markdown" });
+            await bot2.sendMessage(chatId, "✅ *Native Bot يعمل — وردّه:*\n" + String(alt).slice(0, 1200), { parse_mode: "Markdown" });
           } else {
             await bot2.sendMessage(chatId, "❌ لم يصل رد من أي مزوّد مجاني. الردود التلقائية تحتاج مفتاح NVIDIA أو اتصال خادم سليم.");
           }

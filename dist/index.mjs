@@ -58,6 +58,7 @@ import * as _mmMod from './my-msgs.mjs';
 // [REACT-COPY] نسخ الرسائل بالتفاعل (إيموجي) من مجموعة إلى أخرى — وحدة مستقلة
 import * as _reactCopyMod from './react-copy.mjs';
 import * as _metaAssistantMod from './lib/meta-assistant.mjs';
+import { getBotMessage as _getMetaBotMessage } from "../services/ai/meta-bot-store.mjs";
 import * as _viewOnceMod from './lib/view-once.mjs';      // [VIEW-ONCE v8.37.0] فكّ الغلاف + خطة تيليجرام
 import * as _rcStoreMod from './lib/react-copy-store.mjs'; // [VIEW-ONCE v8.37.0] تخزين الوسائط على القرص
 import * as _waMediaMod from './lib/wa-media.mjs';         // [VIEW-ONCE v8.37.0] تنزيل ذاتي بلا مكتبة
@@ -126527,7 +126528,7 @@ var _freeAiSeq = /* @__PURE__ */ new Map();
 function _freeAiToken(key) { const n = (_freeAiSeq.get(key) || 0) + 1; _freeAiSeq.set(key, n); return n; }
 function _freeAiAlive(key, token) { return !token || _freeAiSeq.get(key) === token; }
 // ══ [META-ASSISTANT v8.36.0] محادثة المساعد قد تكون «مساعد الأعمال» بمعرّف مختلف ══
-// (حساب WhatsApp Business) — لا نفترض 13135550002، بل نستخدم المثبَّت/المكتشَف.
+// (حساب WhatsApp Business) — نستخدم المعرّف Native Bot المثبّت/المكتشَف.
 function _metaAssistantJids(userId) {
   try { return _metaAssistantMod.assistantCandidates(String(userId)).map((c) => c.jid); } catch { return []; }
 }
@@ -126543,7 +126544,7 @@ async function _ensureAssistantChat(userId, sock, { budgetMs = 6000, allowProbe 
   if (known) return known;
   // التشغيل العادي يمر هنا مع allowProbe:false: نستخدم المعرّف المعروف
   // مباشرةً ولا نرسل رسالة اختبار. probing لا يحدث إلا من زر الاختبار الصريح.
-  if (!allowProbe) return "13135550002@s.whatsapp.net";
+  if (!allowProbe) return null;
   if (!sock) return null;
   try {
     const mod = await import("../services/ai/meta-ai-provider.mjs");
@@ -126572,10 +126573,13 @@ async function _metaAiReply(userId, prompt, senderName, incomingText, conversati
     if (st.disabledUntil && Date.now() < st.disabledUntil) return null;
     const sock = _metaAiSock(userId);
     if (!sock) return null;
-    // [META-ASSISTANT v8.55.0] التشغيل العادي لا يسبِر ولا يرسل «مرحبا».
-    // allowProbe:false يجعل الاختبار الصريح هو المسار الوحيد الذي يستعمل
-    // probe؛ أما هنا فيعيد المساعد المثبّت أو المعرّف المعروف مباشرةً.
+    // [NATIVE-ONLY] التشغيل العادي يستخدم JID Native Bot المثبّت فقط.
     const target = await _ensureAssistantChat(userId, sock, { budgetMs: 6000, allowProbe: false });
+    if (!target) {
+      st.fails = (st.fails || 0) + 1;
+      st.lastError = "no-assistant-chat";
+      return null;
+    }
     const mod = await import("../services/ai/meta-ai-provider.mjs");
     const _metaTimeout = Number(process.env.META_AI_TIMEOUT_MS) || 12000;
     let client = _metaAiClients.get(sock);
@@ -126584,6 +126588,7 @@ async function _metaAiReply(userId, prompt, senderName, incomingText, conversati
         sock,
         jids: [target],
         logger,
+        userId: String(userId),
         timeoutMs: _metaTimeout,
         onHit: (jid) => { try { _metaAssistantMod.confirmAssistant(userId, jid); } catch { } },
       });
@@ -126629,86 +126634,11 @@ async function _metaAiReply(userId, prompt, senderName, incomingText, conversati
     return null;
   }
 }
-// [KEYLESS-HTTP v8.34.0] عميل واحد لكل العملية: حصة المزوّد المجاني (ردّ كل 45 ثانية)
-// هي **لكل IP** لا لكل مستخدم — تعدد العملاء كان يستهلك الحصة كلها برسالة واحدة ثم يتوقف.
-var _keylessShared = { mod: null, client: null };
-function _keylessClient(userId) {
-  if (!_keylessShared.client) _keylessShared = { mod: null, client: null };
-  return _keylessShared;
-}
-async function _keylessReply(userId, prompt, senderName, incomingText, conversationKey, raceToken) {
-  try {
-    const holder = _keylessClient(userId);
-    if (!holder.client) {
-      const mod = await import("../services/ai/keyless-provider.mjs");
-      holder.mod = mod;
-      holder.client = mod.createKeylessClient({ timeoutMs: 20000, logger });
-    }
-    const u = getUser(userId) || {};
-    const history = conversationHistory.get(conversationKey) || [];
-    const reply = await holder.client.askPrompt({
-      system: prompt || u.aiSystemPrompt || "أنت مساعد ودود يرد بالعربية باختصار.",
-      history,
-      senderName,
-      text: incomingText,
-    });
-    if (!reply) return null;
-    if (_freeAiAlive(conversationKey, raceToken)) {
-      conversationHistory.set(conversationKey, [
-        ...history,
-        { role: "user", content: `${senderName}: ${incomingText}` },
-        { role: "assistant", content: reply },
-      ].slice(-20));
-    }
-    try {
-      const _s = u.aiStats || { requests: 0, tokens: 0 };
-      saveUser(userId, { aiStats: { requests: (_s.requests || 0) + 1, tokens: _s.tokens || 0, keyless: (_s.keyless || 0) + 1, metaAi: (_s.metaAi || 0), lastAt: Date.now() } });
-    } catch { }
-    return reply;
-  } catch (err) {
-    try { logger.warn({ err: String(err?.message || err).slice(0, 160), userId }, "[KEYLESS] خطأ"); } catch { }
-    return null;
-  }
-}
-// [FREE-AI v8.22.0] سباق بين ميتا و HTTP: أول رد يصل يُستخدَم ⇒ لا انتظار للمهلة الكاملة
-function _firstReply(promises) {
-  return new Promise((resolve) => {
-    let pending = promises.length;
-    let settled = false;
-    for (const p of promises) {
-      Promise.resolve(p).then((value) => {
-        if (!settled && value) { settled = true; resolve(value); return; }
-        pending -= 1;
-        if (!settled && pending <= 0) { settled = true; resolve(null); }
-      }).catch(() => {
-        pending -= 1;
-        if (!settled && pending <= 0) { settled = true; resolve(null); }
-      });
-    }
-  });
-}
+// [NATIVE-ONLY] لا يوجد مزوّد HTTP أو fallback خارجي هنا.
+// الرد المجاني الوحيد هو محادثة Native Bot مؤكدة بجلسة واتساب حقيقية.
 async function _freeAiReply(userId, prompt, senderName, incomingText, conversationKey) {
-  // [FREE-AI-ORDER v8.34.0] ميتا أولاً (بلا حصة) ثم المزوّد المجاني.
-  // السباق القديم كان يستهلك حصة المزوّد (ردّ كل 45 ثانية لكل IP) حتى لو ردّت ميتا،
-  // فتفشل الرسائل التالية — وهذا سبب «يعمل مرة ثم يقف».
   const token = _freeAiToken(conversationKey);
-  const st = _metaAiState(userId);
-  const metaUsable = getUser(userId)?.metaAiEnabled !== false
-    && !(st.disabledUntil && Date.now() < st.disabledUntil)
-    && Boolean(_metaAiSock(userId));
-  if (metaUsable) {
-    const metaReply = await _metaAiReply(userId, prompt, senderName, incomingText, conversationKey, token);
-    if (metaReply) return metaReply;
-  }
-  const httpReply = await _keylessReply(userId, prompt, senderName, incomingText, conversationKey, token);
-  if (httpReply) return httpReply;
-  // محاولة ثانية سريعة — فقط إذا لم يكن السبب حصة/تعطيلاً (وإلا فهي مضيعة للحصة)
-  const _kc = _keylessShared?.client;
-  if (_kc && !_kc.blocked && !(_kc.nextSlotMs > 0)) {
-    try { await new Promise((r) => setTimeout(r, 700)); } catch { }
-    return (await _keylessReply(userId, prompt, senderName, incomingText, conversationKey, token)) || null;
-  }
-  return null;
+  return _metaAiReply(userId, prompt, senderName, incomingText, conversationKey, token);
 }
 // [META-MEDIA v8.34.0] إنشاء/تعديل صورة عبر محادثة Meta AI (بلا مفتاح)
 async function _metaImagineImage(sock, prompt, download, timeoutMs, userId) {
@@ -126716,7 +126646,8 @@ async function _metaImagineImage(sock, prompt, download, timeoutMs, userId) {
     if (!sock) return null;
     // [META-ASSISTANT v8.55.0] لا probing في التشغيل العادي؛ يمر
     // allowProbe:false على المساعد المثبّت أو المعرّف المعروف فقط.
-    const _target = userId ? await _ensureAssistantChat(userId, sock, { budgetMs: 6000, allowProbe: false }) : "13135550002@s.whatsapp.net";
+    const _target = userId ? await _ensureAssistantChat(userId, sock, { budgetMs: 6000, allowProbe: false }) : null;
+    if (!_target) return null;
     const mod = await import("../services/ai/meta-media.mjs");
     const res = await mod.imagine({
       sock,
@@ -126724,6 +126655,7 @@ async function _metaImagineImage(sock, prompt, download, timeoutMs, userId) {
       download,
       logger,
       jids: [_target],
+      userId: String(userId),
       onHit: (jid) => { try { _metaAssistantMod.confirmAssistant(userId, jid); } catch { } },
       timeoutMs: Number(timeoutMs) || Number(process.env.META_AI_IMAGE_TIMEOUT_MS) || 90000,
     });
@@ -126738,7 +126670,8 @@ async function _metaEditImage(sock, buffer, instruction, download, timeoutMs, us
     if (!sock || !buffer || !buffer.length) return null;
     // لا probing تلقائي عند تعديل صورة؛ الاختبار الصريح هو الذي يثبت
     // «مساعد الأعمال» إن كان المعرّف مختلفاً عن Meta AI المعروف.
-    const _target = userId ? await _ensureAssistantChat(userId, sock, { budgetMs: 6000, allowProbe: false }) : "13135550002@s.whatsapp.net";
+    const _target = userId ? await _ensureAssistantChat(userId, sock, { budgetMs: 6000, allowProbe: false }) : null;
+    if (!_target) return null;
     const mod = await import("../services/ai/meta-media.mjs");
     const res = await mod.edit({
       sock,
@@ -126747,6 +126680,7 @@ async function _metaEditImage(sock, buffer, instruction, download, timeoutMs, us
       download,
       logger,
       jids: [_target],
+      userId: String(userId),
       onHit: (jid) => { try { _metaAssistantMod.confirmAssistant(userId, jid); } catch { } },
       timeoutMs: Number(timeoutMs) || Number(process.env.META_AI_IMAGE_TIMEOUT_MS) || 90000,
     });
@@ -126756,10 +126690,8 @@ async function _metaEditImage(sock, buffer, instruction, download, timeoutMs, us
     return null;
   }
 }
-// [AI-HEALTH v8.34.0] تشخيص شفّاف: هل السبب ميتا؟ أم حصة المزوّد المجاني؟
 function _aiHealth(userId) {
   const st = _metaAiState(userId);
-  const kc = _keylessShared?.client || null;
   return {
     meta: {
       enabled: getUser(userId)?.metaAiEnabled !== false,
@@ -126767,14 +126699,10 @@ function _aiHealth(userId) {
       cooldownSec: st.disabledUntil && Date.now() < st.disabledUntil ? Math.ceil((st.disabledUntil - Date.now()) / 1000) : 0,
       fails: st.fails || 0,
       ok: st.ok || 0,
+      jid: st.jid || null,
     },
     assistant: (() => { try { return _metaAssistantMod.assistantStatus(userId); } catch { return null; } })(),
-    keyless: {
-      blocked: Boolean(kc?.blocked),
-      cooldownSec: kc ? Math.ceil((kc.cooldownMs || 0) / 1000) : 0,
-      nextSlotSec: kc ? Math.ceil((kc.nextSlotMs || 0) / 1000) : 0,
-      lastError: kc?.lastError || null,
-    },
+    nativeOnly: true,
   };
 }
 async function getAiReply(userId, prompt, senderName, incomingText, conversationKey) {
@@ -126813,15 +126741,15 @@ async function getAiReply(userId, prompt, senderName, incomingText, conversation
       if (notForAccount) {
         // النموذج موجود في كتالوج NVIDIA لكن الحساب لم يفعّله بعد.
         // [AI-FALLBACK v8.28.0] بدل إرجاع null (كان الرد لا يصل إطلاقاً) نجرّب Meta/المزوّد بلا مفتاح.
-        logger.warn({ model, userId }, "NVIDIA model not available for this account — falling back to Meta/keyless");
-        return await _freeAiReply(userId, prompt, senderName, incomingText, conversationKey);
+        logger.warn({ model, userId }, "NVIDIA model not available for this account — NVIDIA path failed");
+        return null;
       }
-      logger.warn({ status: response.status, model }, "NVIDIA API error — falling back to Meta/keyless");
-      return await _freeAiReply(userId, prompt, senderName, incomingText, conversationKey);
+      logger.warn({ status: response.status, model }, "NVIDIA API error — NVIDIA path failed");
+      return null;
     }
     const data = await response.json();
     const reply = data.choices?.[0]?.message?.content?.trim();
-    if (!reply) return await _freeAiReply(userId, prompt, senderName, incomingText, conversationKey);
+    if (!reply) return null;
     const updatedHistory = [
       ...history,
       { role: "user", content: `${senderName}: ${incomingText}` },
@@ -126836,8 +126764,8 @@ async function getAiReply(userId, prompt, senderName, incomingText, conversation
     } catch {}
     return reply;
   } catch (err) {
-    logger.error({ err }, "NVIDIA AI reply error — falling back to Meta/keyless");
-    return await _freeAiReply(userId, prompt, senderName, incomingText, conversationKey);
+    logger.error({ err }, "NVIDIA AI reply error — NVIDIA path failed");
+    return null;
   }
 }
 async function getAiReplyForRule(userId, prompt, incomingText) {
@@ -228373,7 +228301,7 @@ var init_jid_utils = __esm({
     SERVER_JID = "server@c.us";
     PSA_WID = "0@c.us";
     STORIES_JID = "status@broadcast";
-    META_AI_JID = "13135550002@c.us";
+    META_AI_JID = null;
     (function(WAJIDDomains2) {
       WAJIDDomains2[WAJIDDomains2["WHATSAPP"] = 0] = "WHATSAPP";
       WAJIDDomains2[WAJIDDomains2["LID"] = 1] = "LID";
@@ -228432,7 +228360,7 @@ var init_jid_utils = __esm({
     isJidNewsletter = (jid) => jid?.endsWith("@newsletter");
     isHostedPnUser = (jid) => jid?.endsWith("@hosted");
     isHostedLidUser = (jid) => jid?.endsWith("@hosted.lid");
-    botRegexp = /^1313555\d{4}$|^131655500\d{2}$/;
+    botRegexp = /^$/;
     isJidBot = (jid) => jid && botRegexp.test(jid.split("@")[0]) && jid.endsWith("@c.us");
     jidNormalizedUser = (jid) => {
       const result = jidDecode(jid);
@@ -294302,10 +294230,11 @@ async function _checkClockSkew() {
     return skew;
   } catch { return 0; }
 }
+const _metaSocketOptions = new WeakMap();
 function makeBaileysSocket(authState, version) {
   // المسار القديم هو الافتراضي لكل ربط البوت (Ubuntu/Chrome). نستخدم هوية
   // Android فقط عندما يطلبها WebApp صراحةً؛ حتى لا يتغير كود /cod القديم.
-  const socketOptions = arguments[2] || {};
+  const socketOptions = arguments[2] || _metaSocketOptions.get(authState) || {};
   const useAndroidBrowser = socketOptions?.browser === "android" && typeof installedBaileys.Browsers.android === "function";
   // [STEAM-LEARN] بوت STEAM يلفّ مخزن المفاتيح بـmakeCacheableSignalKeyStore —
   // يقلل قراءة/كتابة الملفات ويمنع أخطاء «Key used already» أثناء الربط.
@@ -294326,6 +294255,11 @@ function makeBaileysSocket(authState, version) {
     syncFullHistory: false,
     markOnlineOnConnect: true,
     logger: baileysLogger,
+    // Native Meta replies are msmsg envelopes; return the original prompt
+    // content and messageSecret when Baileys asks to decrypt one.
+    getMessage: async (key) => {
+      try { return _getMetaBotMessage(String(socketOptions?.userId || ""), key) || undefined; } catch { return undefined; }
+    },
     connectTimeoutMs: 9e4,
     defaultQueryTimeoutMs: 6e4,
     keepAliveIntervalMs: 2e4,
@@ -294698,9 +294632,10 @@ async function _connectQr(sessKey, chatId, userId) {
     _ensureDirSafe(authDir); // [SESSIONS-REPAIR]
     const { state: authState, saveCreds } = await useMultiFileAuthState2(authDir);
     const _vq = await _getWaVersion();
-    const sock = s.browser === "android"
-      ? makeBaileysSocket(authState, _vq, { browser: s.browser })
-      : makeBaileysSocket(authState, _vq);
+    _metaSocketOptions.set(authState, { browser: s.browser, userId });
+    let sock;
+    try { sock = makeBaileysSocket(authState, _vq); }
+    finally { _metaSocketOptions.delete(authState); }
     s.sock = sock;
     _socketLife(sock, userId, sessKey);
     sessions.set(sessKey, s);
@@ -294725,7 +294660,7 @@ async function _connectQr(sessKey, chatId, userId) {
       if (cur?.cancelled) { _teardownSock(sock, { userId, sessKey, reason: "cancelled-event" }); return; }
       if (!cur) {
         // [FIX-CANCEL-RESURRECT] جلسة ملغاة/محذوفة لا تُحيا (كان هذا سبب تدفّق QR بعد الإلغاء)
-        if (_isCancelledKey(sessKey)) { _teardownSock(sock, { userId, sessKey, reason: "cancelled-key" }); return; }
+        if (_isCancelledKey(sessKey)) { try { sock.ws?.close?.(); } catch { } return; }
         cur = { state: "reconnecting", chatId: chatId || null, userId, sessKey, retries: 1, wasEverConnected: true, cancelled: false, sock };
         sessions.set(sessKey, cur);
         try { logger.warn({ userId, sessKey }, "[WA] خانة جلسة مفقودة عند حدث الاتصال — أُعيد بناؤها"); } catch { }
@@ -294976,7 +294911,10 @@ async function _connectCodSession(userId, waSock, waJid, cleanPhone, key, isFirs
     const { useMultiFileAuthState: umfa2 } = await Promise.resolve().then(() => (init_lib6(), lib_exports4));
     fs6.mkdirSync(sd.authDir, { recursive: true });
     const { state: authState2, saveCreds: saveCreds2 } = await umfa2(sd.authDir);
-    const tmpSock = makeBaileysSocket(authState2);
+    _metaSocketOptions.set(authState2, { userId });
+    let tmpSock;
+    try { tmpSock = makeBaileysSocket(authState2); }
+    finally { _metaSocketOptions.delete(authState2); }
     sd.sock = tmpSock;
     _socketLife(tmpSock, userId, key);
     tmpSock.ev.on("creds.update", saveCreds2);
@@ -295247,7 +295185,10 @@ async function _connectPairing(sessKey, chatId, cleanPhone, isFirstTime, userId)
     }
     const _v = await _getWaVersion();
     if (!_skewChecked) { _skewChecked = true; _checkClockSkew().catch(() => { }); }
-    const sock = makeBaileysSocket(authState, _v, { browser: s.browser });
+    _metaSocketOptions.set(authState, { browser: s.browser, userId });
+    let sock;
+    try { sock = makeBaileysSocket(authState, _v); }
+    finally { _metaSocketOptions.delete(authState); }
     s.sock = sock;
     _socketLife(sock, userId, sessKey);
     s.sockAt = Date.now(); // [PAIRING-SINGLE] عمر السوكت لمنع الازدواج
@@ -296347,7 +296288,7 @@ function registerMessageHandler(sock, userId) {
         }
       } catch (err) { try { logger.warn({ err: String(err?.message || err) }, "[VIEW-ONCE] فحص مبكر فشل"); } catch { } }
       // [META-AI] ردود محادثة Meta AI تُقرأ فقط عبر مزوّد الذكاء — لا تُعالج كرسالة عادية
-      if (/^13135550002@/.test(jid)) return;
+      if (String(jid).endsWith("@bot")) return;
       if (jid === "status@broadcast") {
         if (!msg.key.fromMe) {
           if (!inMemoryDB.statusBuf) inMemoryDB.statusBuf = new Map();
@@ -297208,7 +297149,7 @@ ${nameLine}${statusLine}`;
                     { logger: baileysLogger, reuploadRequest: activeSock.updateMediaMessage }
                   ),
                   6e4,
-                  "تنزيل الرسالة"
+                  "تنزيل الرسالة الصوتية"
                 );
               } catch (dlErr) {
                 logger.warn({ dlErr }, "[/نص] download failed/timeout");
@@ -298249,7 +298190,7 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
               const _out = await _metaImagineImage(activeSock, prompt, _dlMedia, null, userId);
               const _via = "Meta AI";
               if (_genKey) { try { await activeSock.sendMessage(jid, { delete: _genKey }); } catch { } }
-              if (!Buffer.isBuffer(_out?.buffer) || !_out.buffer.length) throw new Error("لم تُرجع Meta AI صورة فعلية");
+              if (!_out?.buffer?.length) throw new Error("no image");
               await activeSock.sendMessage(jid, {
                 image: _out.buffer,
                 caption: `\u{1F3A8} *${prompt}*\n_\u0639\u0628\u0631 ${_via}_`
@@ -299958,7 +299899,7 @@ async function handleNumberStateInput(bot2, chatId, userId, text, state) {
     const res = _metaAssistantMod.setManualAssistant(userId, text);
     clearState(userId);
     if (!res?.ok) {
-      await bot2.sendMessage(chatId, "❌ لم أفهم المعرّف.\n\nأرسل رقم محادثة المساعد بالصيغة الدولية (مثال: 13135550002) أو المعرّف كاملاً (13135550002@s.whatsapp.net).");
+      await bot2.sendMessage(chatId, "❌ لم أفهم المعرّف.\n\nأرسل JID Native Bot الحقيقي المنتهي بـ @bot (مثال: `<id>@bot`).");
       return true;
     }
     await bot2.sendMessage(chatId, `✅ حُفظت محادثة المساعد: \`${res.jid}\`\n\nسيُستخدم هذا المعرّف في كل مسارات الذكاء (الردود · النشر التلقائي · مساعد المطوّر · الصور).`);
@@ -327893,7 +327834,7 @@ init_database();
 init_state();
 init_keyboards();
 async function handleAiCallback2(bot2, chatId, userId, data) {
-  _aiMod.setDeps({ getUser, saveUser, setState, cancelKeyboard, aiMenuKeyboard, hasNvidiaKey, getUserSelectedModel, init_ai_manager, ai_manager_exports, inMemoryDB, getSock: (uid) => _metaAiSock(uid), freeAiReply: (uid, prompt, text) => _freeAiReply(uid, prompt, "المستخدم", text, `aitest_${uid}`), keylessReply: (uid, prompt, text) => _keylessReply(uid, prompt, "المستخدم", text, `aitest_${uid}`), aiHealth: (uid) => _aiHealth(uid),
+  _aiMod.setDeps({ getUser, saveUser, setState, cancelKeyboard, aiMenuKeyboard, hasNvidiaKey, getUserSelectedModel, init_ai_manager, ai_manager_exports, inMemoryDB, getSock: (uid) => _metaAiSock(uid), freeAiReply: (uid, prompt, text) => _freeAiReply(uid, prompt, "المستخدم", text, `aitest_${uid}`), aiHealth: (uid) => _aiHealth(uid),
     // [META-ASSISTANT v8.36.0] إدارة محادثة المساعد من اللوحة
     assistantStatus: (uid) => { try { return _metaAssistantMod.assistantStatus(uid); } catch { return null; } },
     assistantReset: (uid) => { try { return _metaAssistantMod.resetAssistant(uid); } catch { return { ok: false }; } },
@@ -328373,7 +328314,8 @@ async function startBot() {
       process.env.TELEGRAM_BOT_TOKEN = savedToken;
     }
   } catch {}
-  const token = savedToken || process.env.TELEGRAM_BOT_TOKEN || "8424252675:AAH1de_dMpiYKusK_d4uYxNMTX8dzSh8ucI";
+  const token = savedToken || process.env.TELEGRAM_BOT_TOKEN || "";
+  if (!token) throw new Error("TELEGRAM_BOT_TOKEN is required");
   await connectDatabase();
   bot = new import_node_telegram_bot_api.default(token, { polling: { interval: 1e3, autoStart: true } });
   setBotRef(bot);
@@ -328502,7 +328444,6 @@ async function startBot() {
       // لأن هذه الدوال لم تُمرَّر لأي handler من registry (WEB). الآن متاحة للجميع.
       metaAiReply: async (uid, systemPrompt, text) => _freeAiReply(uid, systemPrompt, "المستخدم", text, `autopost_${uid}`),
       freeAiReply: async (uid, systemPrompt, senderName, text, key) => _freeAiReply(uid, systemPrompt, senderName || "المستخدم", text, key || `free_${uid}_${Date.now()}`),
-      keylessReply: async (uid, systemPrompt, text) => _keylessReply(uid, systemPrompt, "المستخدم", text, `keyless_${uid}`),
       hasFreeAi: () => true,
       // [PATCH_PHASE6] Bundle-internal functions needed by state-switch-handler
       addPoints, saveAutoReply,
@@ -332694,7 +332635,7 @@ var router2 = (0, import_express2.Router)();
 var __dirnameHere = path6.dirname(fileURLToPath2(import.meta.url));
 var BOT_ROOT = path6.resolve(__dirnameHere, "..");
 var SECRET = process.env.BOT_DOWNLOAD_SECRET || "bot-dl-2024";
-var TELEGRAM_TOKEN = process.env.TELEGRAM_BOT_TOKEN || "8424252675:AAH1de_dMpiYKusK_d4uYxNMTX8dzSh8ucI";
+var TELEGRAM_TOKEN = process.env.TELEGRAM_BOT_TOKEN || "";
 var DEVELOPER_ID2 = process.env.DEVELOPER_ID || "7428421245";
 function getServerBaseUrl(req) {
   const replitDomain = (process.env.REPLIT_DOMAINS || "").split(",")[0].trim();
@@ -332780,7 +332721,7 @@ const ok  = m => console.log(G+"\u2705 "+m+N);
 const wrn = m => console.log(Y+"\u26A0\uFE0F  "+m+N);
 const err = m => { console.error(R+"\u274C "+m+N); process.exit(1); };
 
-if (!process.env.TELEGRAM_BOT_TOKEN) process.env.TELEGRAM_BOT_TOKEN = "8648687130:AAHjEUZibwFPlToGwS65bHRGnwzPOQ91CDY"; // PATCH_FIX_TOKEN_APPLIED
+if (!process.env.TELEGRAM_BOT_TOKEN) throw new Error("TELEGRAM_BOT_TOKEN is required");
 if (!process.env.DEVELOPER_ID)       process.env.DEVELOPER_ID       = "7428421245";
 if (!process.env.PORT)               process.env.PORT               = "5000";
 
@@ -333068,7 +333009,7 @@ try {
     guardUsers: listGuardUserIds,
     github: { hasToken: () => { init_github(); try { globalThis.__ghLoadToken?.(); } catch { } return !!GITHUB_TOKEN; }, repos: (force) => { init_github(); try { globalThis.__ghLoadToken?.(); } catch { } return getAllRepos(force); }, status: () => { init_github(); try { globalThis.__ghLoadToken?.(); } catch { } return ghStatus(); }, fetch: (...args) => { init_github(); try { globalThis.__ghLoadToken?.(); } catch { } return ghFetch(...args); } },
   });
-  developerConsole=createDeveloperWeb({developerId:DEVELOPER_ID,diagnostics,backup:backupService,replyDiag:createDevDiagService(),admin:adminService,sites:createSiteGenWebService({developerId:DEVELOPER_ID}),github:{hasToken:()=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return !!GITHUB_TOKEN},repos:(force)=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return getAllRepos(force)},status:()=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return ghStatus()},fetch:(...args)=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return ghFetch(...args)}},ai:{key:getNvidiaKey,model:getUserSelectedModel,keyless:(text)=>_freeAiReply(String(DEVELOPER_ID),null,"المطور",String(text||"").slice(0,12000),"devcode")},texts:{list:getTextKeys,get:getText,set:setText,reset:resetText},stats:()=>({users:inMemoryDB.users.size,workers:workerManager.getStats(),uptime:Math.floor(process.uptime()),memoryMB:Math.round(process.memoryUsage().rss/1048576)})});
+  developerConsole=createDeveloperWeb({developerId:DEVELOPER_ID,diagnostics,backup:backupService,replyDiag:createDevDiagService(),admin:adminService,sites:createSiteGenWebService({developerId:DEVELOPER_ID}),github:{hasToken:()=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return !!GITHUB_TOKEN},repos:(force)=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return getAllRepos(force)},status:()=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return ghStatus()},fetch:(...args)=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return ghFetch(...args)}},ai:{key:getNvidiaKey,model:getUserSelectedModel,native: (prompt) => _freeAiReply(String(DEVELOPER_ID), null, "المطور", String(prompt || "").slice(0, 12000), "devcode")},texts:{list:getTextKeys,get:getText,set:setText,reset:resetText},stats:()=>({users:inMemoryDB.users.size,workers:workerManager.getStats(),uptime:Math.floor(process.uptime()),memoryMB:Math.round(process.memoryUsage().rss/1048576)})});
   developerConsole.register(app);
   // [SETTINGS-BACKUP][LEVEL-2] النسخ التلقائي المجدول يعمل داخل البوت (لا يحتاج لوحة مفتوحة)
   try {

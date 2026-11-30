@@ -1,62 +1,51 @@
 /**
- * services/ai/meta-ai-provider.mjs
- * ────────────────────────────────────────────────────────────────
- * [META-AI] مزوّد ذكاء اصطناعي **بلا مفتاح**: يستخدم محادثة «Meta AI»
- * المدمجة في واتساب نفسه (JID: 13135550002@s.whatsapp.net).
+ * Native WhatsApp Meta AI client.
  *
- * الفكرة: البوت يرسل السؤال من رقم المستخدم إلى محادثة Meta AI،
- * وينتظر الرد الوارد من نفس المحادثة، ثم يعيده كردّ.
- *
- * قيود يجب معرفتها:
- *  - متاح في حسابات واتساب العادية فقط (لا Business).
- *  - التوفّر يعتمد على الدولة/الحساب؛ إن لم تتوفر المحادثة فلن يأتي رد
- *    (نستخدم مهلة + قاطع دائرة في طبقة البوت).
- *  - ذاكرة المحادثة عند Meta AI واحدة لكل محادثة، لذلك نبني «السياق»
- *    داخل نص الرسائل (history) بدل الاعتماد على ذاكرتها.
+ * Meta AI is a first-party native bot, not a phone contact.  Targets are
+ * discovered from real WhatsApp events and must be JIDs ending in @bot.
+ * There is deliberately no legacy phone-number fallback here.
  */
-export const META_AI_JID = "13135550002@s.whatsapp.net";
-export const META_AI_JID_BOT = "13135550002@bot";
+import { recordBotMessage } from "./meta-bot-store.mjs";
+import { inspectMetaResponse, textFromMessage, waitForMetaResponse } from "./meta-response.mjs";
 
-/** هل هذا معرّف محادثة Meta AI المعروفة؟ */
-export function isMetaAiJid(jid) {
-  const s = String(jid || "").trim();
-  if (!s) return false;
-  return s === META_AI_JID || s === META_AI_JID_BOT || /^13135550002@/.test(s);
+// Kept as exports for callers that imported the old names; there is no default
+// target. A target is accepted only after a real @bot JID is discovered/passed.
+export const META_AI_JID = null;
+export const META_AI_JID_BOT = null;
+
+export function isNativeBotJid(jid) {
+  const s = String(jid || "").trim().toLowerCase();
+  return Boolean(s && /^[^@]+@bot$/.test(s));
 }
 
-/**
- * [META-ASSISTANT v8.36.0] هل الرسائل الواردة من نفس المحادثة التي أرسلنا إليها؟
- * السبب: محادثة المساعد في WhatsApp Business («مساعد الأعمال») لها معرّف مختلف عن
- * 13135550002 ⇒ الفلترة القديمة كانت ترفض كل ردودها فيبدو الأمر «يكتب ثم لا شيء».
- */
+/** Meta AI/native bot recognition is domain based, never a phone-number guess. */
+export function isMetaAiJid(jid) {
+  return isNativeBotJid(jid);
+}
+
+/** Compare chat identities without collapsing a bot into a linked-device @lid. */
 export function sameChat(a, b) {
-  const x = String(a || "").trim();
-  const y = String(b || "").trim();
+  const x = String(a || "").trim().toLowerCase();
+  const y = String(b || "").trim().toLowerCase();
   if (!x || !y) return false;
   if (x === y) return true;
-  const dx = x.split("@")[0].split(":")[0].replace(/\D/g, "");
-  const dy = y.split("@")[0].split(":")[0].replace(/\D/g, "");
-  return Boolean(dx && dy && dx === dy);
+  // Normalize the two ordinary WhatsApp spellings only. Native bot JIDs must
+  // remain exact: `123@bot` and `123@lid` are different conversations.
+  const normal = (value) => value.replace(/@c\.us$/, "@s.whatsapp.net").replace(/:\d+@/, "@");
+  return normal(x) === normal(y) && !isNativeBotJid(x) && !isNativeBotJid(y);
 }
 
-/** يستخرج نصاً من أي شكل رسالة واتساب */
 export function extractReplyText(msg) {
-  const m = msg?.message || {};
-  const inner = m.ephemeralMessage?.message || m.viewOnceMessage?.message || m.viewOnceMessageV2?.message || m.documentWithCaptionMessage?.message || m;
-  const t = inner.conversation
-    || inner.extendedTextMessage?.text
-    || inner.imageMessage?.caption
-    || inner.videoMessage?.caption
-    || inner.buttonsResponseMessage?.selectedDisplayText
-    || inner.listResponseMessage?.title
-    || inner.aiMessage?.text
-    || "";
-  return String(t || "").trim();
+  return textFromMessage(msg);
+}
+
+export function inspectReply(msg) {
+  return inspectMetaResponse(msg);
 }
 
 /**
- * يبني نص الرسالة المرسلة إلى Meta AI مع سياق المحادثة السابقة.
- * @param {{system?:string, history?:Array<{role:string,content:string}>, senderName?:string, text:string, maxTurns?:number}} input
+ * Builds the user prompt while keeping the bot's own conversation memory in the
+ * application. The WhatsApp target itself remains one native bot chat.
  */
 export function buildMetaPrompt({ system, history, senderName, text, maxTurns = 6 } = {}) {
   const lines = [];
@@ -80,99 +69,84 @@ export function buildMetaPrompt({ system, history, senderName, text, maxTurns = 
 }
 
 /**
- * عميل Meta AI فوق سوكت Baileys واحد.
- * كل الأسئلة على نفس السوكت تُنفَّذ بالتسلسل (Meta AI لا يحب الأسئلة المتزامنة،
- * ولأن الردود لا تُوسم بمعرّف سؤال يمكن أن تختلط).
- * @param {{sock:any, jid?:string, logger?:any, timeoutMs?:number}} opts
+ * Create a serialized client for a single Baileys socket. `jids` must be the
+ * actual bot JIDs found in events or explicitly selected by the operator.
  */
-export function createMetaAiClient({ sock, jid = META_AI_JID, jids = null, logger, timeoutMs = 25000, perChatTimeoutMs, onHit } = {}) {
+export function createMetaAiClient({
+  sock,
+  jid = null,
+  jids = null,
+  userId = "",
+  logger,
+  timeoutMs = 25000,
+  perChatTimeoutMs,
+  onHit,
+  onSent,
+} = {}) {
   if (!sock || typeof sock.sendMessage !== "function") throw Error("لا توجد جلسة واتساب متصلة");
-  let chain = Promise.resolve();
   const targets = (() => {
-    const list = [jid, ...(Array.isArray(jids) ? jids : [])].filter(Boolean).map((x) => String(x).trim());
+    const list = [jid, ...(Array.isArray(jids) ? jids : [])]
+      .filter(isNativeBotJid)
+      .map((x) => String(x).trim());
     const seen = [];
-    for (const t of list) if (t && !seen.some((x) => sameChat(x, t))) seen.push(t);
-    return seen.length ? seen : [META_AI_JID];
+    for (const t of list) if (!seen.some((x) => sameChat(x, t))) seen.push(t);
+    return seen;
   })();
+  let chain = Promise.resolve();
 
-  /** يرسل إلى محادثة واحدة وينتظر ردّاً **منها هي** فقط. */
   async function askOnce(prompt, target, budget) {
     const text = String(prompt || "").trim();
-    if (!text) return null;
-    return new Promise((resolve) => {
-      let done = false;
-      const finish = (value) => {
-        if (done) return;
-        done = true;
-        try { sock.ev?.off?.("messages.upsert", onUpsert); } catch { }
-        clearTimeout(timer);
-        resolve(value);
-      };
-      const onUpsert = (ev) => {
-        try {
-          const list = ev?.messages || [];
-          for (const msg of list) {
-            const from = msg?.key?.remoteJid || "";
-            if (!sameChat(from, target)) continue;
-            if (msg?.key?.fromMe) continue;
-            const reply = extractReplyText(msg);
-            if (reply) return finish(reply);
-          }
-        } catch { }
-      };
-      const timer = setTimeout(() => {
-        try { logger?.warn?.({ target }, "[META-AI] لم يصل رد خلال المهلة"); } catch { }
-        finish(null);
-      }, Math.max(4000, Number(budget) || Number(timeoutMs) || 25000));
-      try { sock.ev?.on?.("messages.upsert", onUpsert); } catch { }
-      Promise.resolve()
-        .then(() => sock.sendMessage(target, { text }))
-        .catch((err) => {
-          try { logger?.warn?.({ err: String(err?.message || err).slice(0, 160), target }, "[META-AI] فشل الإرسال"); } catch { }
-          finish(null);
-        });
+    if (!text || !isNativeBotJid(target)) return null;
+    const response = await waitForMetaResponse({
+      sock,
+      target,
+      timeoutMs: budget,
+      logger,
+      needMedia: false,
+      send: () => sock.sendMessage(target, { text }),
+      onSent: (sent) => {
+        try { recordBotMessage(userId, sent, target); } catch { }
+        try { onSent?.(sent, target); } catch { }
+      },
     });
+    const reply = String(response?.text || "").trim();
+    if (reply) {
+      try { onHit?.(target, reply, response); } catch { }
+      return reply;
+    }
+    return null;
   }
 
   return {
-    jid: targets[0],
+    jid: targets[0] || null,
     jids: targets,
-    /**
-     * يسأل المساعد: يجرّب المحادثات بالترتيب (المثبَّتة أولاً) ويعيد أول رد.
-     * @param {string} prompt
-     * @param {{only?:string, perChatTimeoutMs?:number}} [opts]
-     */
     ask(prompt, opts = {}) {
       const run = async () => {
-        const list = opts?.only ? [opts.only] : targets;
+        const requested = opts?.only ? String(opts.only).trim() : "";
+        const list = requested
+          ? targets.filter((target) => sameChat(target, requested))
+          : targets;
         const budget = opts?.perChatTimeoutMs || perChatTimeoutMs || timeoutMs;
         for (const target of list) {
+          if (!isNativeBotJid(target)) continue;
           const reply = await askOnce(prompt, target, budget);
-          if (reply) {
-            try { onHit?.(target, reply); } catch { }
-            return reply;
-          }
+          if (reply) return reply;
         }
         return null;
       };
       chain = chain.then(run, run);
       return chain;
     },
-    /** مسبار خفيف: أي محادثة تردّ فعلاً؟ (يُستخدم قبل إرسال محتوى المستخدم) */
     async probe({ text = "مرحبا", perChatTimeoutMs: budget = 6000 } = {}) {
       for (const target of targets) {
         const reply = await askOnce(text, target, budget).catch(() => null);
-        if (reply) {
-          try { onHit?.(target, reply); } catch { }
-          return { jid: target, reply };
-        }
+        if (reply) return { jid: target, reply };
       }
       return null;
     },
   };
 }
 
-/** هل السوكت يصلح لإرسال رسائل (مفتوح) */
 export function sockReady(sock) {
   const r = sock?.ws?.readyState;
   return r === 1 || (r === undefined && typeof sock?.sendMessage === "function");
