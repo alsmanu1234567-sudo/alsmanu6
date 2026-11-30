@@ -21,7 +21,18 @@ function syncExternalManifest(baseDir, externalDir) {
     const existing=JSON.parse(readFileSync(destination,'utf8'));
     if (existing.name !== manifest.name) throw new Error(`مجلد المكتبات الخارجي مستخدم لمشروع آخر (${existing.name ?? 'بدون اسم'}). اختر مجلداً مخصصاً للبوت.`);
   }
-  writeFileSync(destination, JSON.stringify(createExternalInstallManifest(manifest),null,2)+'\n',{mode:0o600});
+  const externalManifest=createExternalInstallManifest(manifest);
+  // The install runs from the persistent sibling directory, not from the
+  // downloaded project. Rebase vendored `file:` packages so npm can still
+  // resolve them after the host gives the project a different folder name.
+  for (const section of ['dependencies','optionalDependencies']) {
+    for (const [name, spec] of Object.entries(externalManifest[section] ?? {})) {
+      if (typeof spec === 'string' && spec.startsWith('file:')) {
+        externalManifest[section][name]=`file:${resolve(baseDir,spec.slice(5))}`;
+      }
+    }
+  }
+  writeFileSync(destination, JSON.stringify(externalManifest,null,2)+'\n',{mode:0o600});
 }
 function packagePath(root, name) {
   if (!VALID_NAME.test(name)) throw new Error(`اسم حزمة غير صالح: ${name}`);
@@ -33,7 +44,7 @@ function packageProblem(root, name, expected) {
   try { meta=JSON.parse(readFileSync(join(dir,'package.json'),'utf8')); }
   catch { return 'مجلد أو package.json ناقص أو تالف'; }
   if (meta.name !== name || typeof meta.version !== 'string' || !meta.version.trim()) return 'بيانات الحزمة غير صالحة';
-  if (name === '@whiskeysockets/baileys' && expected && meta.version !== expected) return `الإصدار ${meta.version} لا يطابق ${expected}`;
+  if (name === '@whiskeysockets/baileys' && expected && !String(expected).startsWith('file:') && meta.version !== expected) return `الإصدار ${meta.version} لا يطابق ${expected}`;
   // Check concrete package-root exports too; a folder and package.json alone do not
   // prove that an interrupted extraction contains the exported entry point.
   const rootExport = meta.exports && (typeof meta.exports === 'string' || Array.isArray(meta.exports) ? meta.exports : (meta.exports['.'] ?? (Object.keys(meta.exports).some(k=>k.startsWith('.')) ? null : meta.exports)));
