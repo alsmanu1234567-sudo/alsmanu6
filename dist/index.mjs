@@ -463,6 +463,12 @@ function _pruneViewOnceMaps(now = Date.now()) {
   } catch { }
 }
 function _tapPush(rec) { try { _waTap.last.push(rec); if (_waTap.last.length > 40) _waTap.last.shift(); } catch { } }
+function _tapError(error) {
+  try {
+    _waTap.captureErrors.push(String(error?.message || error).slice(0, 200));
+    if (_waTap.captureErrors.length > 20) _waTap.captureErrors.splice(0, _waTap.captureErrors.length - 20);
+  } catch { }
+}
 function _tapCount(type) { try { _waTap.types[type === "notify" || type === "append" ? type : "other"]++; } catch { } }
 
 function _isViewOnceIngress(msg) {
@@ -294640,8 +294646,8 @@ async function _connectQr(sessKey, chatId, userId) {
     _socketLife(sock, userId, sessKey);
     sessions.set(sessKey, s);
     _waConnecting.delete(sessKey);
-    sock.ev.on("creds.update", saveCreds);
-    sock.ev.on("connection.update", async (update) => {
+    _listenSocket(sock, userId, "creds.update", saveCreds);
+    _listenSocket(sock, userId, "connection.update", async (update) => {
       const { connection, lastDisconnect, qr } = update;
       // [WA-NO-PINGPONG] حدث من سوكت استُبدل بسوكت أحدث ⇒ تجاهله تماماً
       if (_sockIsStale(sessKey, sock)) {
@@ -294917,8 +294923,8 @@ async function _connectCodSession(userId, waSock, waJid, cleanPhone, key, isFirs
     finally { _metaSocketOptions.delete(authState2); }
     sd.sock = tmpSock;
     _socketLife(tmpSock, userId, key);
-    tmpSock.ev.on("creds.update", saveCreds2);
-    tmpSock.ev.on("connection.update", async (upd) => {
+    _listenSocket(tmpSock, userId, "creds.update", saveCreds2);
+    _listenSocket(tmpSock, userId, "connection.update", async (upd) => {
       const { connection: conn2, lastDisconnect: ld2 } = upd;
       const cur = _codSessions.get(key);
       if (!cur || cur.cancelled) { _teardownSock(tmpSock, { userId, sessKey: key, reason: "stale-cod-event" }); return; }
@@ -295194,14 +295200,14 @@ async function _connectPairing(sessKey, chatId, cleanPhone, isFirstTime, userId)
     s.sockAt = Date.now(); // [PAIRING-SINGLE] عمر السوكت لمنع الازدواج
     sessions.set(sessKey, s);
     _waConnecting.delete(sessKey);
-    sock.ev.on("creds.update", saveCreds);
+    _listenSocket(sock, userId, "creds.update", saveCreds);
     // [STEAM-LEARN] كود الربط يُطلب **بعد** حدث الاتصال (connecting أو أول QR) لا بعد
     // تأخير أعمى — وهذا ما يفعله بوت STEAM الناجح.
     let _pairReadyResolve = null;
     let _pairReadySignal = null;
     const _pairReadyAt0 = Date.now();
     const _pairReady = new Promise((res) => { _pairReadyResolve = res; });
-    sock.ev.on("connection.update", async (update) => {
+    _listenSocket(sock, userId, "connection.update", async (update) => {
       const { connection, lastDisconnect } = update;
       try {
         // [PAIRING-READY-FIX v8.19.2] لا نعتمد على connection==="connecting": المكتبة
@@ -295771,11 +295777,10 @@ function setupAlwaysOnline(sock, userId) {
   const onConnectionUpdate = (u3) => {
     if (u3?.connection === "close") { clearInterval(watchDead); stop(); }
   };
-  sock.ev.on("connection.update", onConnectionUpdate);
+  _listenSocket(sock, userId, "connection.update", onConnectionUpdate);
   life?.cleanups?.add(() => {
     clearInterval(watchDead);
     stop();
-    try { sock.ev.off?.("connection.update", onConnectionUpdate); } catch { }
   });
 }
 async function cancelSession(sessKeyOrUserId) {
@@ -295860,6 +295865,7 @@ const setupMsgPipeline_registered = new Set(); // [PIPELINE-FIX]
 let _pipelineSetup    = null;
 let _fwApplyFn        = null;
 let _pipelineStats = null;
+let _pipelinePrune = null;
 let _pipelineTeardown = null; // [PIPELINE-FIX v2] إلغاء مهام المستخدم عند قطع الاتصال
 let _pipelineTeardownSocket = null; // [SOCKET-LIFECYCLE] تنظيف مهام سوكت واحد فقط
 async function _ensurePipeline() {
@@ -295870,6 +295876,7 @@ async function _ensurePipeline() {
   ]);
   _pipelineSetup    = pipelineMod.setupMsgPipeline;
   _pipelineStats    = pipelineMod.getPipelineStats;
+  _pipelinePrune    = pipelineMod.prunePipelineState;
   _fwApplyFn        = fwMod.applyForwardRules;
   _pipelineTeardown = pipelineMod.teardown; // [PIPELINE-FIX v2]
   _pipelineTeardownSocket = pipelineMod.teardownSocket; // [SOCKET-LIFECYCLE]
@@ -296016,6 +296023,11 @@ function _startMemorySweep() {
       total += _trimMap(userSentMsgCache, "userSentMsgCache");
       total += _trimMap(userSentMsgIdSet, "userSentMsgIdSet");
       if (typeof conversationHistory !== "undefined") total += _trimMap(conversationHistory, "conversationHistory");
+      if (typeof workingModelsCache !== "undefined") total += _trimMap(workingModelsCache, "workingModelsCache");
+      if (typeof lastProbeTime !== "undefined") total += _trimMap(lastProbeTime, "lastProbeTime");
+      if (typeof _metaAiHealth !== "undefined") total += _trimMap(_metaAiHealth, "metaAiHealth");
+      if (typeof groupsViewMessages !== "undefined") total += _trimMap(groupsViewMessages, "groupsViewMessages");
+      try { total += Number(_pipelinePrune?.() || 0); } catch { }
       if (inMemoryDB.statusBuf) total += _trimMap(inMemoryDB.statusBuf, "statusBuf");
       const _beforeVo = _voPending.size + _voSentIds.size + _voInFlight.size;
       _pruneViewOnceMaps();
@@ -296158,7 +296170,7 @@ function registerMessageHandler(sock, userId) {
             _voSentIds.set(key, Date.now());
             _pruneViewOnceMaps();
             _captureViewOnce({ sock: tapSock || sock, msg: m, userId: uid, jid, isGroup: jid.endsWith("@g.us"), senderName: m.pushName || String(m.key?.participant || jid).split("@")[0], botRef, deliver: true, retryTries: 4 })
-              .catch((err) => { try { _waTap.captureErrors.push(String(err?.message || err).slice(0, 200)); } catch { } });
+              .catch((err) => { _tapError(err); });
           }
         }
       }
@@ -296166,8 +296178,9 @@ function registerMessageHandler(sock, userId) {
   } catch { }
 
   // ── [WA-TAP v8.43.0] نرى كل شيء يصل إلى السوكت — حتى رسائل history sync (append) التي تُسقطها الـ pipeline ──
+  let _rawTapFallbackListener = null;
   try {
-    on("messages.upsert", (payload = {}) => {
+    _rawTapFallbackListener = on("messages.upsert", (payload = {}) => {
       try {
         const type = payload?.type || "other";
         _tapCount(type);
@@ -296193,11 +296206,11 @@ function registerMessageHandler(sock, userId) {
               _voSentIds.set(key, Date.now());
               _pruneViewOnceMaps();
               _captureViewOnce({ sock, msg: m, userId, jid, isGroup: jid.endsWith("@g.us"), senderName: m.pushName || String(m.key?.participant || jid).split("@")[0], botRef, deliver: true, retryTries: 4 })
-                .catch((err) => { try { _waTap.captureErrors.push(String(err?.message || err).slice(0, 200)); } catch { } });
+                .catch((err) => { _tapError(err); });
             }
           }
         }
-      } catch (err) { try { _waTap.captureErrors.push(String(err?.message || err).slice(0, 200)); } catch { } }
+      } catch (err) { _tapError(err); }
     });
   } catch { }
   // ── [VO-RESEND v8.40.0] واتساب يُعيد إرسال وسائط «عرض مرة واحدة» بعد طلبنا (mediaKey/url) ──
@@ -296236,6 +296249,18 @@ function registerMessageHandler(sock, userId) {
   // [PIPELINE-FIX] تحميل الـ pipeline مرة واحدة ثم تسجيله
   _ensurePipeline().then(() => {
     if (_socketLifecycle.get(sock)?.cleaned) return;
+    // The raw tap above is only a bootstrap fallback while the shared pipeline
+    // is loading. Once the pipeline owns the ingress path, remove the fallback
+    // so every upsert is recorded/captured exactly once (not once per tap).
+    if (_rawTapFallbackListener) {
+      try { sock.ev?.off?.("messages.upsert", _rawTapFallbackListener); } catch { }
+      try {
+        const refs = _socketLifecycle.get(sock)?.listenerRefs;
+        const index = refs?.findIndex?.(([event, fn]) => event === "messages.upsert" && fn === _rawTapFallbackListener);
+        if (Number.isInteger(index) && index >= 0) refs.splice(index, 1);
+      } catch { }
+      _rawTapFallbackListener = null;
+    }
     setupMsgPipeline_registered.add(userId);
     _pipelineSetup(
       sock,

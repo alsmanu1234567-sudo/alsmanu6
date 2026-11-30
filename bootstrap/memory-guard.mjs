@@ -309,6 +309,10 @@ export function startMemoryGuard({
   const check = () => {
     const child = getChild?.();
     if (!child?.pid) return last;
+    // Keep one start timestamp for the current child only. A long-lived
+    // bootstrap can see many crash/restart PIDs; retaining every historical PID
+    // made this otherwise tiny guard grow forever.
+    for (const pid of startedAt.keys()) if (pid !== child.pid) startedAt.delete(pid);
     if (!startedAt.has(child.pid)) startedAt.set(child.pid, Date.now());
     const uptimeMs = Date.now() - (startedAt.get(child.pid) || Date.now());
     const m = measure(child);

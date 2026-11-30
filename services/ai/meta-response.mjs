@@ -277,6 +277,56 @@ function messageKey(msg) {
   return `${String(msg?.key?.remoteJid || "")}|${String(msg?.key?.id || "")}|${String(msg?.key?.fromMe || false)}`;
 }
 
+// A prompt used to install two listeners of its own. That was correct for one
+// request, but concurrent native Meta requests could grow the EventEmitter
+// listener list, trigger MaxListenersExceededWarning, and scan the same event
+// once per request. Keep one dispatcher per socket and fan out only to the
+// short-lived waiters that actually target that socket.
+const _responseDispatchers = new WeakMap();
+
+function responseDispatcherFor(sock) {
+  if (!sock?.ev?.on) return null;
+  const existing = _responseDispatchers.get(sock);
+  if (existing) return existing;
+
+  const dispatcher = {
+    waiters: new Set(),
+    onUpsert: null,
+    onUpdate: null,
+  };
+  dispatcher.onUpsert = (payload) => {
+    const messages = eventMessages(payload, "messages.upsert");
+    if (!messages.length) return;
+    for (const waiter of [...dispatcher.waiters]) {
+      for (const message of messages) {
+        try { Promise.resolve(waiter.accept(message)).catch(() => {}); } catch { }
+      }
+    }
+  };
+  dispatcher.onUpdate = (payload) => {
+    const messages = eventMessages(payload, "messages.update");
+    if (!messages.length) return;
+    for (const waiter of [...dispatcher.waiters]) {
+      for (const message of messages) {
+        try { Promise.resolve(waiter.accept(message)).catch(() => {}); } catch { }
+      }
+    }
+  };
+  try { sock.ev.on("messages.upsert", dispatcher.onUpsert); } catch { }
+  try { sock.ev.on("messages.update", dispatcher.onUpdate); } catch { }
+  _responseDispatchers.set(sock, dispatcher);
+  return dispatcher;
+}
+
+function releaseResponseWaiter(sock, dispatcher, waiter) {
+  if (!dispatcher) return;
+  dispatcher.waiters.delete(waiter);
+  if (dispatcher.waiters.size) return;
+  try { sock.ev?.off?.("messages.upsert", dispatcher.onUpsert); } catch { }
+  try { sock.ev?.off?.("messages.update", dispatcher.onUpdate); } catch { }
+  if (_responseDispatchers.get(sock) === dispatcher) _responseDispatchers.delete(sock);
+}
+
 /**
  * Listen for a decrypted response while sending one prompt. The listener is
  * attached before sendMessage, handles upsert and stream/edit updates, and only
@@ -300,13 +350,14 @@ export function waitForMetaResponse({
     let textTimer = null;
     let pendingText = null;
     const processing = new Set();
+    const dispatcher = responseDispatcherFor(sock);
+    const waiter = { accept: null };
     const finish = (value) => {
       if (done) return;
       done = true;
       try { clearTimeout(timer); } catch { }
       try { clearTimeout(textTimer); } catch { }
-      try { sock.ev?.off?.("messages.upsert", onUpsert); } catch { }
-      try { sock.ev?.off?.("messages.update", onUpdate); } catch { }
+      releaseResponseWaiter(sock, dispatcher, waiter);
       resolve(value);
     };
     const queueText = (value) => {
@@ -325,7 +376,7 @@ export function waitForMetaResponse({
       return jid === String(target || "").trim();
     };
     const accept = async (msg) => {
-      if (!msg?.key?.id || !isTarget(msg)) return;
+      if (done || !msg?.key?.id || !isTarget(msg)) return;
       // The linked phone's own copy of a prompt is routed to the bot chat by
       // Baileys, but it is not the bot's answer.
       if (msg.key.fromMe === true) return;
@@ -342,28 +393,19 @@ export function waitForMetaResponse({
       let buffer = null;
       try { buffer = await downloadMetaMedia(sock, msg, download); } catch { }
       processing.delete(id);
+      if (done) return;
       if (buffer?.length) {
         finish({ ...inspected, buffer, key: msg.key, raw: msg });
       } else {
         try { onProgress?.({ ...inspected, key: msg.key, reason: "empty-media-buffer" }); } catch { }
       }
     };
-    const onUpsert = (payload) => {
-      for (const msg of eventMessages(payload, "messages.upsert")) {
-        accept(msg).catch(() => { });
-      }
-    };
-    const onUpdate = (payload) => {
-      for (const msg of eventMessages(payload, "messages.update")) {
-        accept(msg).catch(() => { });
-      }
-    };
+    waiter.accept = accept;
+    if (dispatcher) dispatcher.waiters.add(waiter);
     timer = setTimeout(() => {
       try { logger?.warn?.({ target }, "[META-AI] لم يصل رد مفكوك خلال المهلة"); } catch { }
       finish(null);
     }, Math.max(100, Number(timeoutMs) || 25000));
-    try { sock.ev?.on?.("messages.upsert", onUpsert); } catch { }
-    try { sock.ev?.on?.("messages.update", onUpdate); } catch { }
     Promise.resolve()
       .then(() => send?.())
       .then((sent) => { try { onSent?.(sent); } catch { } })

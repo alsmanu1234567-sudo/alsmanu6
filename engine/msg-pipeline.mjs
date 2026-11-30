@@ -56,13 +56,43 @@ function _socketId(sock) {
 const _stats = { received: 0, commands: 0, notify: 0, newsletter: 0, dropped: 0 };
 
 // ── إحصائيات per-user ────────────────────────────────────────────
-/** @type {Map<string, {commands:number, notify:number, newsletter:number, dropped:number}>} */
+/** @type {Map<string, {commands:number, notify:number, newsletter:number, dropped:number, lastAt:number}>} */
 const _userStats = new Map();
+const USER_STATS_MAX = 2048;
+const USER_STATS_TTL_MS = 6 * 60 * 60 * 1000;
+
+function _pruneUserStats(now = Date.now()) {
+  let removed = 0;
+  for (const [key, value] of _userStats) {
+    if (now - Number(value?.lastAt || 0) > USER_STATS_TTL_MS) {
+      _userStats.delete(key);
+      removed++;
+    }
+  }
+  while (_userStats.size > USER_STATS_MAX) {
+    let oldestKey;
+    let oldestAt = Infinity;
+    for (const [key, value] of _userStats) {
+      const at = Number(value?.lastAt || 0);
+      if (at < oldestAt) { oldestAt = at; oldestKey = key; }
+    }
+    if (oldestKey === undefined) break;
+    _userStats.delete(oldestKey);
+    removed++;
+  }
+  return removed;
+}
 
 function _uStat(userId) {
-  if (!_userStats.has(userId))
-    _userStats.set(userId, { commands: 0, notify: 0, newsletter: 0, dropped: 0 });
-  return _userStats.get(userId);
+  const key = String(userId);
+  let value = _userStats.get(key);
+  if (!value) {
+    value = { commands: 0, notify: 0, newsletter: 0, dropped: 0, lastAt: 0 };
+    _userStats.set(key, value);
+  }
+  value.lastAt = Date.now();
+  if (_userStats.size > USER_STATS_MAX) _pruneUserStats(value.lastAt);
+  return value;
 }
 
 // ── عيّنة سجلات الحذف (لا نُسجّل كل رسالة محذوفة) ───────────────
@@ -369,7 +399,12 @@ export function getPipelineStats() {
  * @param {string} userId
  */
 export function getUserStats(userId) {
-  return _userStats.get(userId) ?? { commands: 0, notify: 0, newsletter: 0, dropped: 0 };
+  return _userStats.get(String(userId)) ?? { commands: 0, notify: 0, newsletter: 0, dropped: 0 };
+}
+
+/** تنظيف حالة التشخيص الخاملة دون لمس الطوابير أو المهام الجارية. */
+export function prunePipelineState(now = Date.now()) {
+  return _pruneUserStats(now);
 }
 
 /** للاختبار: إعادة تعيين */
