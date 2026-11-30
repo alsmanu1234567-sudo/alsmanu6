@@ -1521,11 +1521,15 @@ async function load(){
     document.getElementById("subTitle").textContent =
       (ST.waConnected ? "واتساب متصل" : "واتساب غير متصل") +
       " · " + ST.rules.length + " قاعدة · " + ST.channels.length + " قناة · " + ST.groups.length + " مجموعة";
-    if(!((TAB === "messages" && document.getElementById("messagesForm")) || TAB === "members" || TAB === "status"))render();
+    // لا نعيد رسم الأقسام التي تحتوي نماذج يحررها المستخدم؛ إعادة الرسم التلقائي
+    // كل 30 ثانية كانت تمسح مدخلات «رسائلي» وخصوصاً إعدادات النسخ بالتفاعل.
+    if(!((TAB === "messages" && document.getElementById("messagesForm")) || TAB === "members" || TAB === "status" || (TAB === "mymsgs" && document.querySelector("#view .mm"))))render();
   } catch(e){
     document.getElementById("subTitle").textContent = "⚠️ " + e.message;
     if (TAB === "groups") { GROUPS_ERROR = e.message || "تعذّر تحميل المجموعات"; render(); }
-    else if (TAB === "replies" || TAB === "ai" || TAB === "mymsgs" || TAB === "messages" || TAB === "members" || TAB === "status") render();
+    else if (TAB === "mymsgs" && document.querySelector("#view .mm")) {
+      // إبقاء مدخلات «رسائلي» كما هي حتى عند فشل تحديث الملخص العام مؤقتاً.
+    } else if (TAB === "replies" || TAB === "ai" || TAB === "mymsgs" || TAB === "messages" || TAB === "members" || TAB === "status") render();
     else document.getElementById("view").innerHTML = '<div class="empty"><div class="big">🔒</div>' + esc(e.message) + '<br>افتح الرابط من داخل البوت مجدداً.</div>';
   }
 }
@@ -1540,7 +1544,9 @@ document.getElementById("srchIn").addEventListener("input", (e)=>{
     srchTimer = setTimeout(()=>previewChannel(Q), 450);
   } else {
     document.getElementById("chPreview").classList.add("hide");
-    if(TAB!=="messages" && TAB!=="members")render();
+    // البحث العام لا يعيد رسم «رسائلي» أثناء الكتابة؛ حتى لا تُفقد
+    // القيم غير المحفوظة في بطاقة نسخ بالتفاعل.
+    if(TAB!=="messages" && TAB!=="members" && !(TAB==="mymsgs" && document.querySelector("#view .mm")))render();
   }
 });
 
