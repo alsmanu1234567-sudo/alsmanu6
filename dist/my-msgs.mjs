@@ -27,6 +27,8 @@ const DEFAULTS = {
   delCmd: "/del",
   aiImgCmd: "/\u0635\u0648\u0631\u0629",
   filmCmd: "/film",
+  statusAutoSaveCmd: "/statusas",
+  statusAutoSave: false,
   profilePicEnabled: true,
   exportMembersEnabled: true,
   copyEnabled: true,
@@ -77,6 +79,7 @@ export const COMMAND_CONTROL_FEATURES = [
   { id: "cod", name: "ربط رقم واتساب", commandKey: "codCmd", defaultCommand: "/cod", enabledKey: "codEnabled", defaultEnabled: true, help: "أرسل الكود ثم الرقم المطلوب ربطه." },
   { id: "stt", name: "تحويل الصوت إلى نص", commandKey: "sttCmd", defaultCommand: "/نص", enabledKey: "sttEnabled", defaultEnabled: true, help: "ردّ على رسالة صوتية بالكود لتفريغها نصاً." },
   { id: "tts", name: "تحويل النص إلى صوت", commandKey: "ttsCmd", defaultCommand: "/صوت", enabledKey: "ttsEnabled", defaultEnabled: true, help: "أرسل الكود ثم النص لتحويله إلى صوت." },
+  { id: "statusas", name: "الحفظ التلقائي للحالات", commandKey: "statusAutoSaveCmd", defaultCommand: "/statusas", enabledKey: "statusAutoSave", defaultEnabled: false, help: "أرسل هذا الكود مع on أو off لتشغيل أو إيقاف حفظ حالات WhatsApp تلقائياً." },
 ];
 
 export function getMyMsgsSettings(user) {

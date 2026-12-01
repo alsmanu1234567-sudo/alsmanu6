@@ -25,7 +25,7 @@ import {evaluateIncoming} from '../services/messages-settings.mjs';
 import {webappUrlFor,webappBaseUrl,tokenForUser,isSafePublicBase} from './webapp-auth.mjs';
 import { sendInteractiveAutoReply, resolveInteractiveAnswer, resolveInteractiveAction, formatInteractiveFallback } from '../services/auto-reply-interactive.mjs';
 import { setMessageCutoff, advanceMessageCutoff, setMessageProcessingPaused } from "../engine/message-cutoff.mjs";
-import { isGeneratedAutoReply, protectAutoReplySocket, matchesReplyTarget } from '../services/auto-reply-routing.mjs';
+import { isGeneratedAutoReply, protectAutoReplySocket, matchesAutoReplyRule, matchesReplyTarget, isUnknownReplyTarget } from '../services/auto-reply-routing.mjs';
 import { buildKnownWaPeople, normalizeWaJid, isPrivateWaJid, getStoredKnownWaPeople, saveStoredKnownWaPeople, rememberKnownWaPerson, forgetKnownWaPerson } from '../services/known-wa-people.mjs';
 import { getAutoJoinSettings, saveAutoJoinSettings, autoJoinFromMessage, buildGroupCard, getAutoJoinHistory, clearAutoJoinHistory } from '../services/wa-auto-join.mjs';
 import { canForwardWaToTelegram, waToTelegramDisabledResult } from '../services/wa-to-telegram-policy.mjs';
@@ -295785,7 +295785,12 @@ async function _handleConnected(sock, userId, chatId, qrMsgId, isAutoRestore = f
     }
   }
   if (_pendingConnect.get(String(userId)) === _effSessKey) _pendingConnect.delete(String(userId));
-  const _patchSockPhone = (sock.user?.id || "").split(":")[0].split("@")[0].replace(/[^0-9]/g, "");
+  const _patchSockPhoneRaw = sock.user?.pn || sock.user?.phoneNumber || sock.user?.id || sock.user?.jid || "";
+  const _patchSockPhoneAt = String(_patchSockPhoneRaw).lastIndexOf("@");
+  const _patchSockPhoneDomain = _patchSockPhoneAt > 0 ? String(_patchSockPhoneRaw).slice(_patchSockPhoneAt + 1).toLowerCase() : "";
+  const _patchSockPhone = _patchSockPhoneDomain === "lid"
+    ? ""
+    : String(_patchSockPhoneRaw).slice(0, _patchSockPhoneAt > 0 ? _patchSockPhoneAt : undefined).split(":")[0].replace(/[^0-9]/g, "");
   // [MULTI-NUM] سجل سوكت هذا الرقم بمفاتيح متعددة (رقم + هوية جلسة) — لا يُلمس سوكت رقم آخر
   if (_patchSockPhone) {
     inMemoryDB.sessions.set(`${userId}_+${_patchSockPhone}`, sock);
@@ -296614,18 +296619,20 @@ function registerMessageHandler(sock, userId) {
       const cacheKey = `${userId}:${jid}`;
       async function runAutoReplies(baseSock, msg, text, senderName) {
         if (isGeneratedAutoReply(msg.key?.id)) return;
-        const sock = msg.key?.fromMe ? protectAutoReplySocket(baseSock) : baseSock;
+        // Use the same guarded socket for inbound and fromMe paths.  Replies
+        // generated for an incoming private message are emitted as fromMe by
+        // WhatsApp too; recording their ids here prevents a self-trigger loop.
+        const sock = protectAutoReplySocket(baseSock);
         const senderJid = msg.key?.fromMe ? (baseSock.user?.id || jid) : (msg.key?.participant || jid);
         const rawPhone = (baseSock.user?.id || "").split(":")[0].split("@")[0].replace(/[^0-9]/g, "");
         const _findNumBySock = (arr) => arr.find(n => (n.number || "").replace(/[^0-9]/g, "") === rawPhone) || arr.find(n => n.status === "active");
       const replies = getUserReplies(userId);
-      const _unknownWildcard = replies.some((candidate) => {
-        const target = String(candidate?.target || '').toLowerCase();
-        return candidate?.isActive !== false
-          && (target === 'unknown' || target === 'unknown-person' || target === 'unknown_person')
-          && !String(candidate?.trigger || '').trim()
-          && matchesReplyTarget(candidate, msg);
-      });
+      const _unknownWildcard = replies.some((candidate) =>
+        candidate?.isActive !== false
+        && isUnknownReplyTarget(candidate)
+        && !String(candidate?.trigger || '').trim()
+        && matchesReplyTarget(candidate, msg)
+      );
       // Ordinary rules do not react to media-only messages. The exception is
       // the explicitly configured unknown-person wildcard, which means any
       // private message, including a message with no text body.
@@ -296643,47 +296650,12 @@ function registerMessageHandler(sock, userId) {
       const _gsFooter = String(_gs?.defaultFooter || '').slice(0, 60);
       const _gsImageRef = String(_gs?.defaultImageRef || '');
       for (const reply of replies) {
-        if (!reply.isActive || !matchesReplyTarget(reply, msg)) continue;
-        if (reply.scope === "private" && isGroup) continue;
-        if ((reply.scope === "groups" || reply.scope === "group") && !isGroup) continue;
+        // Keep target, scope, and trigger semantics identical to reply-test and
+        // other ingress callers. The shared matcher also gives an empty
+        // unknown-person trigger its intentional private-message wildcard.
+        if (!matchesAutoReplyRule(reply, msg, text, { isGroup })) continue;
         // [REPLY-ADV v8.33.0] مجموعات مستثناة: البوت لا يرد فيها إطلاقاً
         if (isGroup && Array.isArray(reply.excludeGroups) && reply.excludeGroups.includes(jid)) continue;
-        const _replyTarget = String(reply.target || '').toLowerCase();
-        const _isUnknownTarget = _replyTarget === 'unknown' || _replyTarget === 'unknown-person' || _replyTarget === 'unknown_person';
-        if (!text && !(_isUnknownTarget && !String(reply.trigger || '').trim())) continue;
-        let matched = false;
-        const _caseSensitive = _isUnknownTarget ? false : reply.caseSensitive === true;
-        const _triggerRaw = String(reply.trigger || '');
-        const trigger = _caseSensitive ? _triggerRaw : _triggerRaw.toLowerCase();
-        let matchText = String(text || '');
-        const msgText = _caseSensitive ? matchText : matchText.toLowerCase();
-        // For this target an empty keyword is a wildcard, not an empty exact
-        // string. matchesReplyTarget has already restricted it to private
-        // unknown senders.
-        if (_isUnknownTarget && !_triggerRaw.trim()) matched = true;
-        switch (reply.triggerType) {
-          case "exact":
-            if (!_isUnknownTarget || _triggerRaw.trim()) matched = msgText === trigger;
-            break;
-          case "contains":
-            matched = msgText.includes(trigger);
-            break;
-          case "starts":
-            matched = msgText.startsWith(trigger);
-            break;
-          case "ends":
-            matched = msgText.endsWith(trigger);
-            break;
-          case "regex":
-            try {
-              matched = new RegExp(reply.trigger, _caseSensitive ? "" : "i").test(matchText);
-            } catch {
-            }
-            break;
-          default:
-            matched = msgText === trigger;
-        }
-        if (!matched) continue;
         if (reply.scheduleFrom && reply.scheduleTo) {
           const now = /* @__PURE__ */ new Date();
           const [fh, fm] = reply.scheduleFrom.split(":").map(Number);
@@ -299315,7 +299287,9 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
         return;
       }
       // [VIEW-ONCE-EARLY v8.38.0] انتقل الفحص إلى أعلى دالة _dispatchIncomingMsg
-      const text = msg.message?.conversation || msg.message?.extendedTextMessage?.text || "";
+      // Use the same extractor as the reply dispatcher: captions, ephemeral
+      // envelopes and list/button text are valid private reply input too.
+      const text = extractText(msg);
       const user = getUser(userId);
       const ms2 = user.msgSettings || {};
       const _unknownPersonWa = isPrivateWaJid(jid) && !_knownPersonBefore;
@@ -299375,7 +299349,13 @@ ${msg.message.videoMessage.caption}` : ""}`;
         }
       }
       if (policy.stopReplies) return;
-      if (!text) return; // [DISPATCH-FIX]
+      // Let runAutoReplies handle media-only private messages when an explicit
+      // unknown-person wildcard is configured.  Ordinary rules still return
+      // without sending anything, but the wildcard must not be lost here.
+      if (!text) {
+        await runAutoReplies(sock, msg, text, senderName);
+        return;
+      }
       if(policy.delayMs && !policy.autoText)await new Promise(r=>setTimeout(r,policy.delayMs));
       const relays = getBridgeRelays(userId);
       if (relays.length > 0 && sock) {

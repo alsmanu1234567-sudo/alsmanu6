@@ -54,7 +54,7 @@ export const NEVER_EXPORT = Object.freeze([
   "contactNumber", "contactNumbers", "mobile", "mobiles", "waNumber", "waNumbers",
   "fromNumber", "toNumber", "sourcePhone", "destinationPhone",
   // invite codes and the daily counter are runtime state, not portable settings
-  "seenCodes", "usedToday", "dayKey", "inviteCode", "inviteCodes", "joinCode", "joinCodes",
+  "seenCodes", "seenCodeKeys", "usedToday", "dayKey", "inviteCode", "inviteCodes", "joinCode", "joinCodes",
 ]);
 const NEVER_EXPORT_KEYS = new Set(NEVER_EXPORT.map((key) => key.toLowerCase()));
 
@@ -110,8 +110,8 @@ function portableAutoJoin(value) {
   for (const key of ["requireJoinRequest", "notifyTelegram"]) {
     if (typeof clean[key] === "boolean") out[key] = clean[key];
   }
-  // dayKey, usedToday and seenCodes are deliberately omitted: they are
-  // runtime counters/invite state and must never cross a backup boundary.
+  // dayKey, usedToday and invite-code state are deliberately omitted: they
+  // are runtime counters/state and must never cross a backup boundary.
   return Object.keys(out).length ? out : null;
 }
 

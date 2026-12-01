@@ -56,9 +56,11 @@ test('group chat UI is text/reply/member only', () => {
   assert.doesNotMatch(src, /send-media|chat\/media|selftest|MediaRecorder|view-once|uploadFile|gcw-pic|gcw-mic/);
 });
 
-test('webapp exposes only the text chat routes', () => {
+test('webapp exposes only the text chat routes and passes ChatUI its object contract', () => {
   const src = readFileSync(new URL('../../dist/webapp.mjs', import.meta.url), 'utf8');
   assert.match(src, /\/api\/wa\/chat\/messages/);
   assert.match(src, /\/api\/wa\/chat\/send/);
+  assert.match(src, /ChatUI\.open\(\{[\s\S]*jid:/);
+  assert.doesNotMatch(src, /ChatUI\.open\(groupId,/);
   assert.doesNotMatch(src, /\/api\/wa\/chat\/send-media|\/api\/wa\/chat\/media|\/api\/wa\/chat\/selftest/);
 });

@@ -14,7 +14,10 @@ export const AUTO_JOIN_DEFAULTS = Object.freeze({
   dayKey: '',
   usedToday: 0,
   // Invite codes are local runtime state, not part of a backup/export.
+  // seenCodes keeps the original token for display/replay; seenCodeKeys is the
+  // canonical, case-insensitive key used only for duplicate detection.
   seenCodes: [],
+  seenCodeKeys: [],
 });
 
 const MAX_DAILY_LIMIT = 100;
@@ -34,6 +37,19 @@ function todayKey(now = Date.now()) {
 }
 function emptyState() { return Object.create(null); }
 function uidKey(uid) { return String(uid ?? '').trim(); }
+
+/**
+ * WhatsApp invite tokens are opaque and must be sent with their original
+ * spelling.  For duplicate detection only, use a canonical case-insensitive
+ * key so `AbCdEf` and `abcdef` represent the same invite.
+ */
+export function canonicalInviteCode(code) {
+  return String(code || '').trim().toLowerCase();
+}
+
+function isInviteCode(value) {
+  return /^[A-Za-z0-9_-]{6,80}$/.test(String(value || '').trim());
+}
 
 function loadState() {
   if (state) return state;
@@ -88,11 +104,38 @@ export function normalizeAutoJoinSettings(raw = {}, now = Date.now()) {
   const usedToday = sameDay
     ? Math.max(0, Math.min(dailyLimit || MAX_DAILY_LIMIT, Math.trunc(Number(source.usedToday) || 0)))
     : 0;
-  const seenCodes = Array.isArray(source.seenCodes)
-    ? [...new Set(source.seenCodes
-      .map((x) => String(x).trim().toUpperCase())
-      .filter((x) => /^[A-Z0-9_-]{8,80}$/.test(x)))].slice(-MAX_SEEN_CODES)
-    : [];
+  // WhatsApp invite codes are opaque tokens.  Do not uppercase or otherwise
+  // rewrite them: some invite links contain mixed-case codes and the exact
+  // token must be passed to groupGetInviteInfo/groupAcceptInvite.
+  const seenCodes = [];
+  const seenCodeKeys = [];
+  const addSeen = (raw, { preserveCode = true } = {}) => {
+    const code = String(raw || '').trim();
+    const key = canonicalInviteCode(code);
+    if (!key || !isInviteCode(code) || seenCodeKeys.includes(key)) return;
+    seenCodeKeys.push(key);
+    if (preserveCode) seenCodes.push(code);
+  };
+  // Existing installations only have seenCodes. Derive the canonical keys
+  // from them so the migration is automatic and preserves their original case.
+  if (Array.isArray(source.seenCodes)) {
+    for (const code of source.seenCodes) addSeen(code);
+  }
+  // Keep a separately persisted key list for future comparisons. Keys that
+  // came from a newer state have no display token, which is intentional: the
+  // exact token is only needed for the history/UI list in seenCodes.
+  if (Array.isArray(source.seenCodeKeys)) {
+    for (const key of source.seenCodeKeys) {
+      const canonical = canonicalInviteCode(key);
+      if (isInviteCode(canonical) && !seenCodeKeys.includes(canonical)) seenCodeKeys.push(canonical);
+    }
+  }
+  // Bound both arrays while retaining the newest entries. In normal operation
+  // they stay aligned; the separate key list may also contain migrated keys.
+  const boundedKeys = seenCodeKeys.slice(-MAX_SEEN_CODES);
+  const boundedCodes = seenCodes
+    .filter((code) => boundedKeys.includes(canonicalInviteCode(code)))
+    .slice(-MAX_SEEN_CODES);
   return {
     enabled: source.enabled === true,
     dailyLimit,
@@ -101,7 +144,8 @@ export function normalizeAutoJoinSettings(raw = {}, now = Date.now()) {
     notifyTelegram: source.notifyTelegram === true,
     dayKey: day,
     usedToday,
-    seenCodes,
+    seenCodes: boundedCodes,
+    seenCodeKeys: boundedKeys,
   };
 }
 
@@ -113,7 +157,11 @@ export function getAutoJoinSettings(uid, now = Date.now()) {
     loadState()[key] = next;
     persist();
   }
-  return { ...next, seenCodes: [...next.seenCodes] };
+  return {
+    ...next,
+    seenCodes: [...next.seenCodes],
+    seenCodeKeys: [...next.seenCodeKeys],
+  };
 }
 
 export function saveAutoJoinSettings(uid, patch = {}, now = Date.now()) {
@@ -123,20 +171,31 @@ export function saveAutoJoinSettings(uid, patch = {}, now = Date.now()) {
   const next = normalizeAutoJoinSettings({ ...current, ...patch }, now);
   loadState()[key] = next;
   persist();
-  return { ...next, seenCodes: [...next.seenCodes] };
+  return {
+    ...next,
+    seenCodes: [...next.seenCodes],
+    seenCodeKeys: [...next.seenCodeKeys],
+  };
 }
 
 export function extractInviteCodes(text) {
   const raw = String(text || '');
   const codes = [];
+  const seen = new Set();
   // Accept the normal link, optional www, optional invite/ path, and links
   // pasted next to Arabic punctuation or a query string. The character class
   // deliberately stops before punctuation so the stored URL remains usable.
   const re = /(?:https?:\/\/)?(?:www\.)?chat\.whatsapp\.com\/(?:invite\/)?([A-Za-z0-9_-]{6,80})/gi;
   let match;
   while ((match = re.exec(raw))) {
-    const code = String(match[1]).trim().toUpperCase();
-    if (code && !codes.includes(code)) codes.push(code);
+    // Preserve the token exactly as it appeared in the first link, but use a
+    // canonical key so case-only variants are one invite for this run too.
+    const code = String(match[1]).trim();
+    const key = canonicalInviteCode(code);
+    if (code && key && !seen.has(key)) {
+      seen.add(key);
+      codes.push(code);
+    }
   }
   return codes;
 }
@@ -194,7 +253,8 @@ export function normalizeInviteMetadata(metadata = {}, code = '') {
   return {
     id: jid,
     jid,
-    code: String(code || metadata?.code || '').toUpperCase() || null,
+    // Keep the exact invite token for both logging and a reusable URL.
+    code: String(code || metadata?.code || '').trim() || null,
     subject: metadataName(metadata),
     name: metadataName(metadata),
     description,
@@ -315,7 +375,7 @@ function historyReason(reasonCode, error = '') {
 export function recordAutoJoinResult(uid, input = {}) {
   const key = uidKey(uid);
   if (!key) return null;
-  const code = String(input.code || '').trim().toUpperCase();
+  const code = String(input.code || '').trim();
   if (!code) return null;
   const info = normalizeInviteMetadata(input.metadata || input.result?.metadata || {}, code);
   const status = ['joined', 'pending', 'failed', 'skipped'].includes(input.status)
@@ -394,7 +454,8 @@ async function joinUnlocked({ uid, sock, text, settings, save, now, inspect = in
   }
 
   for (const code of codes) {
-    if (current.seenCodes.includes(code)) {
+    const codeKey = canonicalInviteCode(code);
+    if (current.seenCodeKeys.includes(codeKey)) {
       const entry = { code, status: 'skipped', reason: 'already-seen', reasonCode: 'alreadySeen' };
       skipped.push(entry);
       remember(entry);
@@ -448,6 +509,7 @@ async function joinUnlocked({ uid, sock, text, settings, save, now, inspect = in
         : await sock.groupAcceptInvite(code);
       current.usedToday += 1;
       current.seenCodes = [...current.seenCodes, code].slice(-MAX_SEEN_CODES);
+      current.seenCodeKeys = [...current.seenCodeKeys, codeKey].slice(-MAX_SEEN_CODES);
       const result = {
         code,
         jid: (typeof joinResult === 'string' ? joinResult : joinResult?.jid) || inspected?.jid || null,

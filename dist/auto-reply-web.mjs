@@ -58,9 +58,12 @@ function normalizeReplyImage(uid, replyType, input, existing) {
   return normalizeImageRef(uid, raw);
 }
 export function validateWebReply(uid, input, existing = {}) {
-  const target=String(input.target||'all');
-  if(!['all','self','specific','multiple','unknown'].includes(target)) throw Error('الهدف غير صالح');
-  const unknownTarget = target === 'unknown' || target === 'unknown-person' || target === 'unknown_person';
+  const requestedTarget=String(input.target||'all').trim().toLowerCase();
+  const unknownTarget = requestedTarget === 'unknown' || requestedTarget === 'unknown-person' || requestedTarget === 'unknown_person';
+  if(!['all','self','specific','multiple'].includes(requestedTarget) && !unknownTarget) throw Error('الهدف غير صالح');
+  // Store one canonical value so the web test, live dispatcher, and older
+  // internal aliases all use the same unknown-person contract.
+  const target = unknownTarget ? 'unknown' : requestedTarget;
   const trigger=STR(input.trigger,300,'المفتاح');
   // An empty keyword is intentional for the unknown-person target: it means
   // every private message from a person absent from the Persons list.

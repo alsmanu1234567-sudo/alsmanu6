@@ -14,6 +14,7 @@ import * as MemberCard from "./lib/member-card.mjs";
 import * as TgSend from "./lib/tg-send.mjs";
 import {
   webGetOverview,
+  refreshUserChannelMetadata,
   webToggleGroupPin,
   webPreviewChannel,
   webAddChannel,
@@ -666,17 +667,20 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   app.post('/api/replies/typing',parseJson,guard(async(uid,req)=>reply().saveTyping(uid,req.body)));
   app.post('/api/replies/delay', parseJson, guard(async (uid, req) => reply().delay(uid, req.body?.id, req.body?.enabled)));
 
-  app.get("/api/fw/overview", guard(async (uid) => webGetOverview(uid)));
+  app.get("/api/fw/overview", guard(async (uid) => {
+    await refreshUserChannelMetadata(uid);
+    return webGetOverview(uid);
+  }));
 
   // [GROUP-PIN v8.21.0] تثبيت/إزالة تثبيت مجموعة من لوحة الويب
   app.post("/api/fw/groups/pin", parseJson, guard(async (uid, req) => webToggleGroupPin(uid, req.body?.groupId)));
 
   app.post("/api/fw/channel/preview", parseJson, guard(async (uid, req) => {
-    return await webPreviewChannel(uid, req.body?.input);
+    return await webPreviewChannel(uid, req.body?.input, req.body?.phoneNumber || null);
   }));
 
   app.post("/api/fw/channel/add", parseJson, guard(async (uid, req) => {
-    return webAddChannel(uid, req.body || {});
+    return await webAddChannel(uid, req.body || {});
   }));
 
   app.post("/api/fw/channel/delete", parseJson, guard(async (uid, req) => {
@@ -854,7 +858,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   }));
 
   app.get("/api/fw/pic", guard(async (uid, req, res) => {
-    const url = await webChatPicture(uid, String(req.query.jid || ""));
+    const url = await webChatPicture(uid, String(req.query.jid || ""), req.query.phoneNumber || null);
     res.json({ url: url || null });
   }));
 
@@ -875,9 +879,10 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     if (domain === "newsletter") return `${left}@newsletter`;
     return raw;
   };
-  const overviewGroupFor = (uid, jid) => {
+  const overviewGroupFor = async (uid, jid) => {
     try {
-      return (webGetOverview(uid).groups || []).find((group) => canonChatJid(group.id) === jid) || null;
+      const overview = webGetOverview(uid);
+      return (overview.groups || []).find((group) => canonChatJid(group.id) === jid) || null;
     } catch { return null; }
   };
 
@@ -886,7 +891,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     if (!jid.endsWith("@g.us")) throw new Error("اختر مجموعة أولاً");
     const limit = Math.min(150, Math.max(10, Number(req.query?.limit) || 80));
     const info = CL().groupInfo(uid, jid);
-    const saved = overviewGroupFor(uid, jid);
+    const saved = await overviewGroupFor(uid, jid);
     return {
       group: {
         jid,
@@ -1039,7 +1044,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     if (!jid.endsWith("@g.us")) throw new Error("معرّف المجموعة غير صالح");
     if (!text) throw new Error("اكتب رسالة أولاً");
     const info = CL().groupInfo(uid, jid);
-    const savedGroup = overviewGroupFor(uid, jid);
+    const savedGroup = await overviewGroupFor(uid, jid);
     const quotedEntry = replyTo ? CL().getMessage(uid, jid, replyTo) : null;
     const out = await webSendGroupMessage(
       uid,
@@ -1553,7 +1558,7 @@ let srchTimer = null;
 document.getElementById("srchIn").addEventListener("input", (e)=>{
   Q = e.target.value.trim();
   clearTimeout(srchTimer);
-  const looksLikeChannel = Q.includes("whatsapp.com/channel/") || Q.endsWith("@newsletter");
+  const looksLikeChannel = /(?:https?:\\/\\/)?(?:www\\.)?whatsapp\\.com\\/channel\\//i.test(Q) || /@newsletter$/i.test(Q);
   if (looksLikeChannel && TAB === "channels") {
     srchTimer = setTimeout(()=>previewChannel(Q), 450);
   } else {
@@ -1564,13 +1569,21 @@ document.getElementById("srchIn").addEventListener("input", (e)=>{
   }
 });
 
-async function previewChannel(input){
+async function previewChannel(input, phoneNumber = ''){
   const box = document.getElementById("chPreview");
   box.classList.remove("hide");
   box.innerHTML = '<div class="card prev"><div class="row"><span class="spin"></span><span style="color:var(--mut);font-size:14px">جارٍ جلب معلومات القناة من واتساب…</span></div></div>';
   try {
-    const p = await api("/api/fw/channel/preview", { input });
+    const p = await api("/api/fw/channel/preview", { input, phoneNumber: phoneNumber || null });
     const subs = p.subscribers ? Number(p.subscribers).toLocaleString("ar") + " مشترك" : "";
+    const phoneOptions = Array.isArray(p.phoneOptions) ? p.phoneOptions : [];
+    const phonePicker = phoneOptions.length > 1
+      ? '<label class="meta" style="display:block;margin-top:10px">📱 المعاينة والمتابعة من الرقم<select id="chPhone" onchange="previewChannel(document.getElementById(\'srchIn\').value,this.value)" style="margin-inline-start:8px">' + phoneOptions.map(n=>'<option value="'+esc(n)+'" '+(p.phoneNumber && String(n).replace(/\\D/g,'')===String(p.phoneNumber).replace(/\\D/g,'')?'selected':'')+'>'+esc(n)+'</option>').join('') + '</select></label>'
+      : '';
+    const channelPayload = JSON.stringify(JSON.stringify({
+      id:p.id, name:p.name, picture:p.picture || null, description:p.description || '',
+      subscribers:p.subscribers || 0, verified:p.verified === true,
+    }));
     box.innerHTML =
       '<div class="card prev"><div class="row">' +
       '<div class="avatar">' + (p.picture ? '<img src="'+esc(p.picture)+'" onerror="this.parentNode.textContent=\\'📺\\'">' : "📺") + '</div>' +
@@ -1578,8 +1591,8 @@ async function previewChannel(input){
       '<div class="meta">' + esc(subs) + (p.description ? " · " + esc(p.description.slice(0,60)) : "") + '</div></div>' +
       (p.alreadySaved
         ? '<span class="badge on">محفوظة ✓</span>'
-        : '<button class="btn btn-p btn-ic" onclick=\\'addChannel(' + JSON.stringify(JSON.stringify({id:p.id,name:p.name})) + ')\\'>+</button>') +
-      '</div></div>';
+        : '<button class="btn btn-p btn-ic" onclick=\\'addChannel(' + channelPayload + ')\\'>＋ إضافة</button>') +
+      '</div>' + phonePicker + '</div>';
   } catch(e){
     box.innerHTML = '<div class="card prev"><div class="meta">❌ ' + esc(e.message) + '</div></div>';
   }
@@ -1588,6 +1601,8 @@ async function previewChannel(input){
 async function addChannel(jsonStr){
   try {
     const ch = JSON.parse(jsonStr);
+    const phone = document.getElementById('chPhone')?.value || '';
+    if (phone) ch.phoneNumber = phone;
     await api("/api/fw/channel/add", ch);
     toast("✅ تمت إضافة القناة: " + ch.name);
     document.getElementById("srchIn").value = ""; Q = "";
@@ -1630,10 +1645,10 @@ function nrmSearch(value){
 }
 
 function filt(arr){
-  if (!Q || Q.includes("whatsapp.com/") || Q.endsWith("@newsletter")) return arr;
+  if (!Q || /whatsapp\\.com\\//i.test(Q) || /@newsletter$/i.test(Q)) return arr;
   const q = nrmSearch(Q);
   if (!q) return arr;
-  const compact = q.replace(/\s+/g,"");
+  const compact = q.replace(/\\s+/g,"");
   return arr.filter(x => {
     const name = nrmSearch(x.name);
     const id = nrmSearch(x.id);
@@ -1777,7 +1792,8 @@ function renderRules(v){
     '<div class="card"><div class="row">' +
     '<div class="grow" onclick="openRuleSheet(\\''+r.id+'\\')" style="cursor:pointer">' +
     '<div class="nm">' + esc(r.name) + '</div>' +
-    '<div class="meta">📥 ' + r.sources.length + ' مصدر ← 📤 ' + esc(nameOf(r.destination)) +
+    '<div class="meta">📥 ' + r.sources.length + ' مصدر ← 📤 ' +
+    esc((r.destinations || (r.destination ? [r.destination] : [])).map(nameOf).join(' + ')) +
     (r.sourceNumber ? ' · 📱 ' + esc(r.sourceNumber) : "") + '</div>' +
     '<div class="chips">' +
     (r.blockLinks?'<span class="chip">🚫 روابط</span>':"") +
@@ -1799,13 +1815,13 @@ async function toggleRule(id, on){
 // ─── القنوات ────────────────────────────────────────────────────
 function renderChannels(v){
   const items = filt(ST.channels);
-  let html = '<div class="sechead"><span class="t">القنوات المحفوظة (' + ST.channels.length + ')</span></div>';
+  let html = '<div class="sechead"><span class="t">القنوات المحفوظة (' + ST.channels.length + ')</span><button class="btn btn-p" id="addChannelLink">＋ إضافة قناة برابط</button></div>';
   if (!items.length) {
     html += '<div class="empty"><div class="big">📺</div>لا توجد قنوات' + (Q?' مطابقة للبحث':'') + '<br>الصق رابط قناة واتساب في البحث بالأعلى لإضافتها</div>';
   } else {
     html += items.map(c =>
       '<div class="card"><div class="row">' +
-      '<div class="avatar" data-jid="'+esc(c.id)+'">📺</div>' +
+      '<div class="avatar" data-jid="'+esc(c.id)+'" data-phone="'+esc(c.phoneNumber||'')+'">📺</div>' +
       '<div class="grow"><div class="nm">' + esc(c.name) + '</div>' +
       '<div class="meta">📺 قناة واتساب</div></div>' +
       '<button class="btn btn-d btn-ic" onclick="delChannel(\\''+esc(c.id)+'\\',\\''+esc(c.phoneNumber||'')+'\\')">🗑</button>' +
@@ -1813,7 +1829,17 @@ function renderChannels(v){
     ).join("");
   }
   v.innerHTML = html;
+  v.querySelector('#addChannelLink')?.addEventListener('click', addChannelFromLink);
   lazyPics();
+}
+
+async function addChannelFromLink(){
+  const input = window.prompt('الصق رابط قناة WhatsApp، ويمكن أن يحتوي على query parameters:', 'https://whatsapp.com/channel/');
+  if (!input?.trim()) return;
+  Q = input.trim();
+  const search = document.getElementById('srchIn');
+  if (search) search.value = Q;
+  await previewChannel(Q);
 }
 
 async function delChannel(id, phoneNumber=''){
@@ -1826,8 +1852,8 @@ async function delChannel(id, phoneNumber=''){
 function renderGroups(v){
   const all = Array.isArray(ST.groups) ? ST.groups : [];
   const pinned = new Set(Array.isArray(ST.groupsPinned) ? ST.groupsPinned : []);
-  const connectedNumbers = (ST.numbers || []).map(n => String(n).replace(/\D/g, ""));
-  const isConnected = g => ST.waConnected && (g.phoneNumber ? connectedNumbers.includes(String(g.phoneNumber).replace(/\D/g, "")) : connectedNumbers.length === 1);
+  const connectedNumbers = (ST.numbers || []).map(n => String(n).replace(/\\D/g, ""));
+  const isConnected = g => ST.waConnected && (g.phoneNumber ? connectedNumbers.includes(String(g.phoneNumber).replace(/\\D/g, "")) : connectedNumbers.length === 1);
   let items = filt(all);
   if (GROUP_FILTER === "connected") items = items.filter(isConnected);
   if (GROUP_FILTER === "pinned") items = items.filter(g => pinned.has(g.id));
@@ -1852,9 +1878,9 @@ function renderGroups(v){
   } else {
     html += '<div class="gc-list">'+items.map(g=>{
       const live = isConnected(g);
-      const phone = g.phoneNumber ? '+'+String(g.phoneNumber).replace(/\D/g,'') : 'الرقم يُحدّد عند الاتصال';
+      const phone = g.phoneNumber ? '+'+String(g.phoneNumber).replace(/\\D/g,'') : 'الرقم يُحدّد عند الاتصال';
       return '<article class="gc-card" data-card="'+esc(g.id)+'"><div class="gc-head" data-toggle="1" role="button" tabindex="0" aria-expanded="false">' +
-        '<span class="gc-pic avatar" data-jid="'+esc(g.id)+'">👥</span><span class="gc-meta"><span class="gc-name">'+esc(g.name||'مجموعة بلا اسم')+'</span><span class="gc-sub"><span class="gc-count">'+(g.members?esc(g.members)+' عضو':'عدد الأعضاء غير متاح')+'</span><span>·</span><span>'+esc(phone)+'</span></span></span>' +
+        '<span class="gc-pic avatar" data-jid="'+esc(g.id)+'" data-phone="'+esc(g.phoneNumber||'')+'">👥</span><span class="gc-meta"><span class="gc-name">'+esc(g.name||'مجموعة بلا اسم')+'</span><span class="gc-sub"><span class="gc-count">'+(g.members?esc(g.members)+' عضو':'عدد الأعضاء غير متاح')+'</span><span>·</span><span>'+esc(phone)+'</span></span></span>' +
         '<span class="gc-head-actions"><button class="gc-pin '+(pinned.has(g.id)?'on':'')+'" data-pin="1" title="'+(pinned.has(g.id)?'إلغاء التثبيت':'تثبيت المجموعة')+'">'+(pinned.has(g.id)?'★':'☆')+'</button><span class="gc-status '+(live?'':'off')+'"><i></i><span>'+(live?'جاهزة':'غير جاهزة')+'</span></span><span class="gc-caret">⌄</span></span></div>' +
         '<div class="gc-body"><div class="gc-actions"><button class="gc-act chat" data-act="chat"><b>💬</b> فتح الدردشة</button><button class="gc-act manage" data-act="details"><b>⚙️</b> التفاصيل والإدارة</button><button class="gc-act" data-act="guard"><b>🛡️</b> الحماية والتحذيرات</button><button class="gc-act" data-act="docs"><b>📖</b> أوامر المجموعة</button></div></div></article>';
     }).join('')+'</div>';
@@ -1879,7 +1905,16 @@ function renderGroups(v){
 }
 function openGroupChat(groupId){
   const group = (ST.groups || []).find(item => item.id === groupId);
-  if (window.ChatUI) window.ChatUI.open(groupId, group?.name || "", group?.phoneNumber || "");
+  // ChatUI.open has an object contract.  Passing positional arguments leaves
+  // jid undefined and makes the chat silently refuse to open.  Prefer the
+  // number stored with the group; a single connected number is a safe legacy
+  // fallback for old rows that predate per-number binding.
+  const phoneNumber = group?.phoneNumber || ((ST.numbers || []).length === 1 ? ST.numbers[0] : "");
+  if (window.ChatUI) window.ChatUI.open({
+    jid: group?.id || groupId,
+    name: group?.name || groupId,
+    phoneNumber,
+  });
   else toast("❌ واجهة المحادثة لم تُحمَّل — حدّث الصفحة");
 }
 
@@ -2024,7 +2059,7 @@ function renderGroupDetails(){
     '<div class="group-detail-block"><div class="group-detail-title">فلتر الكلمات الممنوعة</div>' +
     '<label class="group-message-toggle"><input id="bannedWordsEnabled" type="checkbox" style="width:18px;height:18px;margin:0" '+
     (detail.groupMessages?.bannedWordsEnabled?"checked":"")+'><span>تفعيل فلتر الكلمات السيئة العربية والإنجليزية</span></label>' +
-    '<div class="fld"><label for="bannedWords">كلمات إضافية للمجموعة (اختياري)</label><textarea id="bannedWords" maxlength="2000" placeholder="كلمة أو عبارة في كل سطر">'+
+    '<div class="fld"><label for="bannedWords">الكلمات والعبارات الممنوعة الإضافية (اختياري)</label><textarea id="bannedWords" maxlength="2000" placeholder="كلمة أو عبارة في كل سطر">'+
     esc((detail.groupMessages?.bannedWords||[]).join("\\n"))+'</textarea><div class="meta">القاعدة العربية والإنجليزية المدمجة تعمل تلقائياً عند التفعيل. أضف حتى 50 كلمة أو عبارة اختيارية، سطراً لكل بند. الفلتر يعتمد على الكلمات لا السياق، وقد يخطئ أو يفوّت بعض الصيغ.</div></div>' +
     '<div class="fld"><label for="bannedWordWarningMessage">رسالة التنبيه عند تعذّر الحذف</label><textarea id="bannedWordWarningMessage" maxlength="1000" placeholder="مثال: الرجاء الالتزام بقواعد المجموعة">'+
     esc(detail.groupMessages?.bannedWordWarningMessage||"")+'</textarea></div>' +
@@ -2586,25 +2621,28 @@ async function sendGroupMessage(){
 function lazyPics(){
   document.querySelectorAll(".avatar[data-jid]").forEach(async el=>{
     const jid = el.dataset.jid;
-    if (picCache[jid] === null) return;
-    if (picCache[jid]) { el.innerHTML = '<img src="'+picCache[jid]+'">'; return; }
+    const phone = el.dataset.phone || '';
+    const cacheKey = jid + '|' + phone;
+    if (picCache[cacheKey] === null) return;
+    if (picCache[cacheKey]) { el.innerHTML = '<img src="'+picCache[cacheKey]+'">'; return; }
     try {
-      const r = await api("/api/fw/pic?jid=" + encodeURIComponent(jid) + "&token=" + TOKEN);
-      picCache[jid] = r.url || null;
+      const r = await api("/api/fw/pic?jid=" + encodeURIComponent(jid) + "&phoneNumber=" + encodeURIComponent(phone));
+      picCache[cacheKey] = r.url || null;
       if (r.url) el.innerHTML = '<img src="'+r.url+'" onerror="this.remove()">';
-    } catch(e){ picCache[jid] = null; }
+    } catch(e){ picCache[cacheKey] = null; }
   });
 }
 
+
 // ─── شاشة إنشاء/تعديل قاعدة ─────────────────────────────────────
-let SHEET = { srcSel:[], dst:null, flags:{}, editing:null, num:null };
+let SHEET = { srcSel:[], dstSel:[], flags:{}, editing:null, num:null };
 
 function openRuleSheet(ruleId){
   const r = ruleId ? ST.rules.find(x=>x.id===ruleId) : null;
   SHEET = {
     editing: r ? r.id : null,
-    srcSel: r ? [...r.sources] : [],
-    dst: r ? r.destination : null,
+    srcSel: r ? [...(r.sources || [])] : [],
+    dstSel: r ? [...(r.destinations || (r.destination ? [r.destination] : []))] : [],
     num: r ? r.sourceNumber : (ST.numbers[0] || null),
     flags: {
       blockLinks: !!r?.blockLinks, blockImages: !!r?.blockImages,
@@ -2646,16 +2684,16 @@ function drawSheet(){
     ).join("") : '<div class="it" style="color:var(--mut)">لا توجد عناصر — أضف قنوات أو حدّث المجموعات أولاً</div>') +
     '</div></div>' +
 
-    '<div class="fld"><label>📤 الوجهة — اختر واحدة</label>' +
+    '<div class="fld"><label>📤 المستلمون — اختر واحداً أو أكثر بعلامات الصح (' + SHEET.dstSel.length + ' محدد)</label>' +
     '<input type="text" placeholder="🔍 فلترة سريعة…" oninput="filterPick(this,\\'dstPick\\')" style="margin-bottom:8px">' +
     '<div class="pick" id="dstPick">' +
     (dstAll.length ? dstAll.map(x =>
-      '<div class="it '+(SHEET.dst===x.id?"sel":"")+'" data-nm="'+esc((x.name||"").toLowerCase())+'" onclick="SHEET.dst=\\''+esc(x.id)+'\\';drawSheet()">' +
+      '<div class="it '+(SHEET.dstSel.includes(x.id)?"sel":"")+'" data-nm="'+esc((x.name||"").toLowerCase())+'" onclick="togDst(\\''+esc(x.id)+'\\')">' +
       '<span class="chk">✓</span>' + (x._t==="ch"?"📺 ":"👥 ") + esc(x.name) + '</div>'
     ).join("") : '<div class="it" style="color:var(--mut)">لا توجد عناصر</div>') +
     '</div>' +
-    '<div style="margin-top:8px"><input type="text" id="dstPhone" placeholder="👤 أو رقم شخص مباشرة: 9665XXXXXXXX" value="' +
-    (SHEET.dst && SHEET.dst.endsWith("@s.whatsapp.net") ? esc(SHEET.dst.split("@")[0]) : "") + '" oninput="dstFromPhone(this.value)"></div></div>' +
+    '<div style="margin-top:8px"><input type="text" id="dstPhones" placeholder="👤 أرقام أشخاص مباشرة، افصل بينها بفاصلة أو مسافة" value="' +
+    SHEET.dstSel.filter(id=>String(id).endsWith("@s.whatsapp.net")).map(id=>esc(id.split("@")[0])).join(", ") + '" oninput="dstFromPhones(this.value)"></div></div>' +
 
     '<div class="fld"><label>⚙️ خيارات التحويل</label><div class="flags">' +
     flagBtn("blockLinks","🚫 حذف الروابط") + flagBtn("noForward","↩️ بدون علامة توجيه") +
@@ -2680,9 +2718,16 @@ function togSrc(id){
   if (i>=0) SHEET.srcSel.splice(i,1); else SHEET.srcSel.push(id);
   drawSheet();
 }
-function dstFromPhone(v){
-  const d = v.replace(/\\D/g,"");
-  if (d.length >= 7) SHEET.dst = d + "@s.whatsapp.net";
+function togDst(id){
+  const i = SHEET.dstSel.indexOf(id);
+  if (i >= 0) SHEET.dstSel.splice(i, 1); else SHEET.dstSel.push(id);
+  drawSheet();
+}
+function dstFromPhones(value){
+  const phones = String(value || '').split(/[,،\\s]+/).map(x=>x.replace(/\\D/g,''))
+    .filter(x=>x.length >= 7 && x.length <= 15);
+  const nonPrivate = SHEET.dstSel.filter(id=>!String(id).endsWith("@s.whatsapp.net"));
+  SHEET.dstSel = [...new Set([...nonPrivate, ...phones.map(x=>x+"@s.whatsapp.net")])];
 }
 function filterPick(inp, pickId){
   const q = inp.value.trim().toLowerCase();
@@ -2694,19 +2739,21 @@ function filterPick(inp, pickId){
 async function saveRule(){
   const name = document.getElementById("ruleName")?.value?.trim() || "";
   if (!SHEET.srcSel.length) return toast("⚠️ اختر مصدراً واحداً على الأقل");
-  if (!SHEET.dst) return toast("⚠️ اختر وجهة");
+  if (!SHEET.dstSel.length) return toast("⚠️ اختر مستلماً واحداً على الأقل");
   try {
+    const route = {
+      sources: SHEET.srcSel,
+      destinations: SHEET.dstSel,
+      // Compatibility for older server processes and imported rules.
+      destination: SHEET.dstSel[0],
+      sourceNumber: SHEET.num,
+      ...SHEET.flags, ...(name ? {name} : {}),
+    };
     if (SHEET.editing) {
-      await api("/api/fw/rule/update", { id: SHEET.editing, patch: {
-        sources: SHEET.srcSel, destination: SHEET.dst, sourceNumber: SHEET.num,
-        ...SHEET.flags, ...(name ? {name} : {}),
-      }});
+      await api("/api/fw/rule/update", { id: SHEET.editing, patch: route });
       toast("✅ تم حفظ التعديلات");
     } else {
-      await api("/api/fw/rule/create", {
-        sources: SHEET.srcSel, destination: SHEET.dst, sourceNumber: SHEET.num,
-        ...SHEET.flags, ...(name ? {name} : {}),
-      });
+      await api("/api/fw/rule/create", route);
       toast("✅ تم إنشاء القاعدة");
     }
     closeSheet(); await load();

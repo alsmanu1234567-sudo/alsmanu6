@@ -46,6 +46,44 @@ export function isKnownPersonMessage(msg) {
     || msg?.key?.isKnownPerson === true;
 }
 
+export function isUnknownReplyTarget(rule) {
+  const target = String(rule?.target || 'all').trim().toLowerCase();
+  return target === 'unknown' || target === 'unknown-person' || target === 'unknown_person';
+}
+
+/** Match only the trigger portion of a rule.  This is shared by the live
+ * dispatcher and diagnostics/tests so an empty unknown-person trigger keeps
+ * the same wildcard meaning everywhere. */
+export function matchesReplyTrigger(rule, text = '') {
+  const unknown = isUnknownReplyTarget(rule);
+  const raw = String(rule?.trigger || '');
+  if (unknown && !raw.trim()) return true;
+  if (!raw.trim() && !String(text || '')) return false;
+  const caseSensitive = unknown ? false : rule?.caseSensitive === true;
+  const trigger = caseSensitive ? raw : raw.toLowerCase();
+  const value = String(text || '');
+  const candidate = caseSensitive ? value : value.toLowerCase();
+  switch (String(rule?.triggerType || 'exact')) {
+    case 'contains': return candidate.includes(trigger);
+    case 'starts': return candidate.startsWith(trigger);
+    case 'ends': return candidate.endsWith(trigger);
+    case 'regex':
+      try { return new RegExp(raw, caseSensitive ? '' : 'i').test(value); } catch { return false; }
+    case 'exact':
+    default: return candidate === trigger;
+  }
+}
+
+/** Complete target/scope/trigger match used by a message ingress path. */
+export function matchesAutoReplyRule(rule, msg, text = '', { isGroup = null } = {}) {
+  if (!rule || rule.isActive === false || !matchesReplyTarget(rule, msg)) return false;
+  const group = isGroup == null ? /@g\.us$/i.test(String(msg?.key?.remoteJid || '')) : Boolean(isGroup);
+  const scope = String(rule.scope || 'both').toLowerCase();
+  if (scope === 'private' && group) return false;
+  if ((scope === 'groups' || scope === 'group') && !group) return false;
+  return matchesReplyTrigger(rule, text);
+}
+
 export function matchesReplyTarget(rule, msg) {
   const target = String(rule?.target || 'all').toLowerCase();
   // «الجميع» يعني كل الرسائل التي تمر في مسار الرد، بما فيها رسائل صاحب
@@ -58,9 +96,13 @@ export function matchesReplyTarget(rule, msg) {
   if (msg?.key?.fromMe) return target === 'self';
   if (target === 'self') return false;
   if (target === 'specific' || target === 'multiple') {
-    const jid = msg.key?.participantAlt || msg.key?.participant || msg.key?.remoteJid || '';
+    const key = msg?.key || {};
+    const jid = key.participantAlt || key.participant || key.remoteJid || '';
     const number = jid.split('@')[0].split(':')[0].replace(/\D/g, '');
-    return !!number && (rule.targetNumbers || []).some(n => String(n).replace(/\D/g, '') === number);
+    const configured = Array.isArray(rule.targetNumbers)
+      ? rule.targetNumbers
+      : String(rule.targetNumbers || '').split(/[\s,،]+/);
+    return !!number && configured.some(n => String(n).replace(/\D/g, '') === number);
   }
   return false;
 }

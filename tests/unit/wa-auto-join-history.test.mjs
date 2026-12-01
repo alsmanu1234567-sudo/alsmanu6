@@ -18,13 +18,47 @@ test('web app exposes auto-join as a real tab with settings, processing and hist
   assert.match(web, /joined.*pending.*skipped.*failed/);
 });
 
-test('normalizes invite links and keeps the first reliable positive member count', () => {
+test('extracts invite links without changing the token case and keeps the first reliable positive member count', () => {
   assert.deepEqual(
-    autoJoin.extractInviteCodes('https://chat.whatsapp.com/aaa111, www.chat.whatsapp.com/invite/BBB222?x=1 aaa111'),
-    ['AAA111', 'BBB222'],
+    autoJoin.extractInviteCodes('https://chat.whatsapp.com/aAa111, www.chat.whatsapp.com/invite/BBB222?x=1 aAa111'),
+    ['aAa111', 'BBB222'],
   );
   assert.equal(autoJoin.normalizeInviteMetadata({ size: 0, participantsCount: 14, memberCount: 99 }).members, 14);
   assert.equal(autoJoin.normalizeInviteMetadata({ size: 0, participants: [{ id: '1' }, { id: '2' }] }).members, 2);
+});
+
+test('uses a canonical duplicate key without changing the stored invite token case', async () => {
+  autoJoin._resetAutoJoinForTest();
+  const calls = [];
+  const sock = {
+    async groupGetInviteInfo(code) {
+      calls.push(['inspect', code]);
+      return { id: '120000000000009@g.us', subject: 'Case group', size: 3 };
+    },
+    async groupAcceptInvite(code) {
+      calls.push(['join', code]);
+      return '120000000000009@g.us';
+    },
+  };
+  let saved = autoJoin.normalizeAutoJoinSettings({ enabled: true, dailyLimit: 3 });
+  const first = await autoJoin.autoJoinFromMessage({
+    uid: 'case-key-user', sock, text: 'chat.whatsapp.com/aAa111', settings: saved,
+    save: (next) => { saved = next; },
+  });
+  assert.equal(first.accepted[0].code, 'aAa111');
+  assert.deepEqual(saved.seenCodes, ['aAa111']);
+  assert.deepEqual(saved.seenCodeKeys, ['aaa111']);
+
+  const second = await autoJoin.autoJoinFromMessage({
+    uid: 'case-key-user', sock, text: 'chat.whatsapp.com/AAA111', settings: saved,
+    save: (next) => { saved = next; },
+  });
+  assert.equal(second.skipped[0].reasonCode, 'alreadySeen');
+  assert.deepEqual(calls, [['inspect', 'aAa111'], ['join', 'aAa111']]);
+
+  const migrated = autoJoin.normalizeAutoJoinSettings({ seenCodes: ['MiXeD77'] });
+  assert.deepEqual(migrated.seenCodes, ['MiXeD77']);
+  assert.deepEqual(migrated.seenCodeKeys, ['mixed77']);
 });
 
 test('records joined, skipped and failed outcomes with metadata and reasons', async () => {
@@ -33,7 +67,7 @@ test('records joined, skipped and failed outcomes with metadata and reasons', as
   const settings = autoJoin.normalizeAutoJoinSettings({ enabled: true, dailyLimit: 5, memberThreshold: 50 });
   const sock = {
     async groupGetInviteInfo(code) {
-      if (code === 'AAA111') return { id: '120000000000001@g.us', subject: 'Large group', size: 80 };
+      if (code === 'aAa111') return { id: '120000000000001@g.us', subject: 'Large group', size: 80 };
       return { id: '120000000000002@g.us', subject: 'Small group', participantsCount: 12, desc: 'A useful description' };
     },
     async groupAcceptInvite(code) {
@@ -44,7 +78,7 @@ test('records joined, skipped and failed outcomes with metadata and reasons', as
   const result = await autoJoin.autoJoinFromMessage({
     uid,
     sock,
-    text: 'https://chat.whatsapp.com/AAA111 https://www.chat.whatsapp.com/BBB222 https://chat.whatsapp.com/CCC333',
+    text: 'https://chat.whatsapp.com/aAa111 https://www.chat.whatsapp.com/BBB222 https://chat.whatsapp.com/CCC333',
     settings,
     save: () => {},
   });
