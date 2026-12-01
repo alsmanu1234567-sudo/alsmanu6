@@ -212,10 +212,11 @@ function spawnCloudflared(port, log) {
     let proc;
     try {
       const executable = await ensureCloudflared(log);
-      // HTTP/2 over TCP 443 is more reliable on hosts that block QUIC/UDP.
-      // IPv4 avoids a second common failure mode on containers without IPv6.
+      // Keep the command compatible with current cloudflared builds. The
+      // bundled build no longer accepts the old --protocol flag; its transport
+      // negotiation is automatic. IPv4 avoids a common container IPv6 failure.
       proc = spawn(executable, [
-        "tunnel", "--no-autoupdate", "--protocol", "http2", "--edge-ip-version", "4",
+        "tunnel", "--no-autoupdate", "--edge-ip-version", "4",
         "--url", `http://127.0.0.1:${port}`,
       ], {
         stdio: ["ignore", "pipe", "pipe"],
