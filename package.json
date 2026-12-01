@@ -8,7 +8,7 @@
     "start:no-install": "node --enable-source-maps startup.no-install.mjs"
   },
   "dependencies": {
-    "@whiskeysockets/baileys": "7.0.0-rc14",
+    "@whiskeysockets/baileys": "file:./vendor/baileys-native-14f42c.tgz",
     "archiver": "^8.0.0",
     "cors": "^2.8.6",
     "express": "^5.2.1",

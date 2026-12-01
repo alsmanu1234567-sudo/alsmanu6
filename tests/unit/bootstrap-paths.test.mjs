@@ -119,7 +119,7 @@ test("bot-data يُنقل خارج المشروع ويبقى رابطاً رمز
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("جلسات داخل البوت وخارجه معاً: تُدمج بلا استبدال بدل فشل التشغيل", async () => {
+test("جلسات داخل البوت وخارجه معاً: يُرفض التعارض قبل أي دمج أو حذف", async () => {
   const { prepareExternalSessionStorage } = await import("../../bootstrap/external-deps.mjs");
   const root = fixture();
   try {
@@ -130,11 +130,14 @@ test("جلسات داخل البوت وخارجه معاً: تُدمج بلا ا
     mkdirSync(join(store, "wa-sessions", "111_222"), { recursive: true });
     writeFileSync(join(store, "wa-sessions", "111_222", "creds.json"), "{\"old\":true}");
     writeFileSync(join(store, "wa-sessions", "111_222", "app-state.json"), "[]");
-    const result = prepareExternalSessionStorage(project, store);
-    assert.equal(result.externalSessions, join(store, "wa-sessions"));
-    assert.equal(readFileSync(join(store, "wa-sessions", "111_222", "creds.json"), "utf8"), "{\"old\":true}", "لا يُستبدل الموجود");
+    assert.throws(
+      () => prepareExternalSessionStorage(project, store),
+      /توجد جلسات داخل البوت وخارجه/
+    );
+    assert.equal(readFileSync(join(project, "wa-sessions", "111_222", "creds.json"), "utf8"), "{\"new\":true}");
+    assert.equal(readFileSync(join(store, "wa-sessions", "111_222", "creds.json"), "utf8"), "{\"old\":true}");
     assert.ok(existsSync(join(store, "wa-sessions", "111_222", "app-state.json")));
-    assert.ok(lstatSync(join(project, "wa-sessions")).isSymbolicLink());
+    assert.equal(lstatSync(join(project, "wa-sessions")).isDirectory(), true);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

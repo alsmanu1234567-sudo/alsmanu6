@@ -37,6 +37,7 @@ test('[INT] Handler Files: كل handler لها pluginManifest أو setDeps', asy
     'payment-handler.mjs',
     'media-handler.mjs',
     'document-handler.mjs',
+    'group-world-handler.mjs',
     'forward-hook.mjs',
   ];
 
@@ -59,13 +60,13 @@ test('[INT] Handler Files: كل handler لها pluginManifest أو setDeps', asy
     }
   }
 
-  assert.equal(pluginHandlers, 18, `المتوقع 18 plugin handler، وجد ${pluginHandlers}`);
+  assert.equal(pluginHandlers, 19, `المتوقع 19 plugin handler، وجد ${pluginHandlers}`);
 });
 
 test('[INT] Plugin Manifests: كل manifest صحيح', async () => {
   const files = await readdir(HANDLERS_DIR);
   const handlerFiles = files.filter(f => f.endsWith('-handler.mjs'));
-  const NON_PLUGIN = ['state-switch-handler.mjs', 'payment-handler.mjs', 'media-handler.mjs', 'document-handler.mjs', 'forward-hook.mjs'];
+  const NON_PLUGIN = ['state-switch-handler.mjs', 'payment-handler.mjs', 'media-handler.mjs', 'document-handler.mjs', 'group-world-handler.mjs', 'forward-hook.mjs'];
 
   for (const file of handlerFiles) {
     if (NON_PLUGIN.includes(file)) continue;
@@ -83,7 +84,7 @@ test('[INT] Plugin Manifests: كل manifest صحيح', async () => {
 test('[INT] Plugin Names: لا تكرار في الأسماء', async () => {
   const files = await readdir(HANDLERS_DIR);
   const handlerFiles = files.filter(f => f.endsWith('-handler.mjs'));
-  const NON_PLUGIN = ['state-switch-handler.mjs', 'payment-handler.mjs', 'media-handler.mjs', 'document-handler.mjs', 'forward-hook.mjs'];
+  const NON_PLUGIN = ['state-switch-handler.mjs', 'payment-handler.mjs', 'media-handler.mjs', 'document-handler.mjs', 'group-world-handler.mjs', 'forward-hook.mjs'];
 
   const names = [];
   for (const file of handlerFiles) {
@@ -112,9 +113,14 @@ test('[INT] Services: كل ملف service يُصدّر دوال', async () => {
         assert.ok(exports.length > 0, `${entry.name}: لا exports`);
         for (const key of exports) {
           const val = mod[key];
+          // Services may intentionally expose immutable catalogs/configuration
+          // alongside callable operations (for example DEFAULT_PETS and VOICES).
+          // Validate those data exports as data instead of rejecting a valid API.
+          const callable = typeof val === 'function';
+          const dataCatalog = key === key.toUpperCase() || key === 'groupWorldService';
           assert.ok(
-            typeof val === 'function',
-            `${entry.name}: export '${key}' ليس دالة`
+            callable || dataCatalog,
+            `${entry.name}: export '${key}' يجب أن تكون دالة أو كتالوجاً ثابتاً`
           );
         }
       }

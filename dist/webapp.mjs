@@ -86,8 +86,33 @@ function guard(handler) {
   };
 }
 
+// Member lists contain phone/JID data and long-running actions, so this
+// surface requires the per-user web-app token even though the legacy web app
+// owner fallback remains enabled for the older panels.
+function strictGuard(handler) {
+  return async (req, res) => {
+    const token = req?.query?.token
+      || req?.headers?.["x-webapp-token"]
+      || (req?.headers?.authorization || "").replace(/^Bearer\s+/i, "");
+    if (!token || !userForToken(token)) {
+      return res.status(401).json({ error: "غير مصرح — أرسل رمز الويب آب" });
+    }
+    return guard(handler)(req, res);
+  };
+}
+
+const PERSONS_HTML = String.raw`<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>الأشخاص والانضمام التلقائي</title><style>
+:root{color-scheme:dark;--bg:#0b1020;--card:#151c30;--line:#2b3858;--txt:#edf3ff;--mut:#9eacce;--ok:#34d399;--warn:#fbbf24;--bad:#fb7185}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.6 system-ui,Tahoma,Arial;padding:18px;max-width:980px;margin-inline:auto}h1{font-size:22px;margin:0 0 4px}.mut{color:var(--mut);font-size:13px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-top:16px}.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:15px}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}label{display:flex;gap:8px;align-items:center;margin:8px 0}input{width:100%;background:#0f172a;color:var(--txt);border:1px solid var(--line);border-radius:9px;padding:9px;font:inherit}input[type=checkbox]{width:auto;accent-color:var(--ok)}button{border:0;border-radius:9px;padding:9px 12px;background:var(--ok);color:#06251a;font-weight:700;cursor:pointer}button.danger{background:var(--bad);color:#360611}button.secondary{background:#293858;color:var(--txt)}.person{display:flex;justify-content:space-between;gap:10px;align-items:center;border-top:1px solid var(--line);padding:9px 0}.person:first-child{border-top:0}.person small{display:block;color:var(--mut);direction:ltr;text-align:right}.status{min-height:25px;color:var(--ok);margin-top:8px}.error{color:var(--bad)}a{color:var(--ok)}</style></head><body><h1>👥 الأشخاص المعروفون</h1><div class="mut">لا يُعتبر عضو المجموعة شخصاً معروفاً تلقائياً. تُستخدم القائمة لحماية الردود والتحويل من الأشخاص غير المعروفين.</div><p><a href="/webapp" onclick="location.href='/webapp'+location.search;return false">← العودة إلى الويب آب</a></p><div class="grid"><section class="card"><h2>القائمة</h2><div class="row"><input id="jid" inputmode="tel" placeholder="رقم مع رمز الدولة، مثال 249912345678"/><button id="add">إضافة</button></div><div id="people" class="mut">جارٍ التحميل…</div></section><section class="card"><h2>سياسة الشخص المجهول</h2><label><input id="blockReply" type="checkbox"> منع الردود الآلية عن الأشخاص غير المعروفين</label><label><input id="blockTg" type="checkbox" checked> منع تحويل رسائل الشخص المجهول إلى Telegram</label><button id="savePolicy">حفظ السياسة</button><div id="policyStatus" class="status"></div></section><section class="card"><h2>الانضمام التلقائي للمجموعات</h2><div class="mut">يتطلب تفعيلًا صريحاً، ويُوقف عند بلوغ الحد اليومي. افحص رابط الدعوة قبل الانضمام عندما يدعم واتساب ذلك.</div><label><input id="ajEnabled" type="checkbox"> تفعيل</label><label>الحد اليومي<input id="ajLimit" type="number" min="0" max="100" value="0"></label><label>تخطي المجموعات الأكبر من<input id="ajThreshold" type="number" min="0" max="100000" value="0"></label><label><input id="ajRequest" type="checkbox"> وضع طلب الانضمام عند الحاجة</label><label><input id="ajNotify" type="checkbox"> إرسال بطاقة النتيجة إلى Telegram</label><button id="saveAj">حفظ إعدادات الانضمام</button><div id="ajStatus" class="status"></div></section></div><script>
+const $=id=>document.getElementById(id);const api=async(url,body)=>{const r=await fetch(url+(location.search||''),{method:body?'POST':'GET',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||'فشل الطلب');return d};
+function show(id,text,ok=true){$(id).textContent=text;$(id).className=ok?'status':'status error'}
+async function load(){try{const d=await api('/api/persons/overview');const box=$('people');box.className='';box.innerHTML='';(d.people||[]).forEach(p=>{const row=document.createElement('div');row.className='person';const info=document.createElement('div');info.textContent=p.name||p.jid;const sub=document.createElement('small');sub.textContent=p.jid;info.appendChild(sub);const b=document.createElement('button');b.className='danger';b.textContent='حذف';b.onclick=async()=>{try{await api('/api/persons/known',{action:'remove',jid:p.jid});await load()}catch(e){show('policyStatus',e.message,false)}};row.append(info,b);box.appendChild(row)});if(!(d.people||[]).length)box.textContent='لا توجد أسماء معروفة بعد.';$('blockReply').checked=d.policy?.blockUnknownAutoReplies!==false;$('blockTg').checked=d.policy?.blockUnknownWaToTelegram!==false;const a=d.autoJoin||{};$('ajEnabled').checked=a.enabled===true;$('ajLimit').value=a.dailyLimit||0;$('ajThreshold').value=a.memberThreshold||0;$('ajRequest').checked=a.requireJoinRequest===true;$('ajNotify').checked=a.notifyTelegram===true}catch(e){show('policyStatus',e.message,false)}}
+$('add').onclick=async()=>{try{const jid=$('jid').value.trim();if(!jid)throw Error('أدخل الرقم');await api('/api/persons/known',{action:'add',jid,name:jid});$('jid').value='';await load()}catch(e){show('policyStatus',e.message,false)}};
+$('savePolicy').onclick=async()=>{try{await api('/api/persons/policy',{blockUnknownAutoReplies:$('blockReply').checked,blockUnknownWaToTelegram:$('blockTg').checked});show('policyStatus','✅ تم حفظ السياسة')}catch(e){show('policyStatus',e.message,false)}};
+$('saveAj').onclick=async()=>{try{await api('/api/wa/auto-join',{enabled:$('ajEnabled').checked,dailyLimit:Number($('ajLimit').value),memberThreshold:Number($('ajThreshold').value),requireJoinRequest:$('ajRequest').checked,notifyTelegram:$('ajNotify').checked});show('ajStatus','✅ تم حفظ إعدادات الانضمام')}catch(e){show('ajStatus',e.message,false)}};load();
+</script></body></html>`;
+
 // ─── التسجيل في تطبيق Express ──────────────────────────────────────
-export function registerWebApp(app, { replyService, aiService, myMsgsService, siteGenService, messagesService, memberService, statusService, devDiag, sessionBridge, health } = {}) {
+export function registerWebApp(app, { replyService, aiService, myMsgsService, siteGenService, messagesService, memberService, statusService, devDiag, sessionBridge, health, personsService } = {}) {
   // JSON body parsing خاص بمسارات الويب آب فقط (لا يؤثر على بقية البوت)
   const parseJson = (req, res, next) => {
     if (req.headers["content-type"]?.includes("application/json") && !req.body) {
@@ -115,9 +140,32 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   app.get("/webapp", (req, res) => {
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.setHeader("Cache-Control", "no-store");
-    const navigation = '<a class="btn btn-s btn-sm" style="margin-top:10px;text-decoration:none" href="/group-world" onclick="location.href=\'/group-world\'+location.search;return false">🌍 عالم المجموعات</a>\n  <a class="btn btn-s btn-sm" style="margin-top:10px;text-decoration:none" href="/dev-diag" onclick="location.href=\'/dev-diag\'+location.search;return false">🩺 تشخيص الرد</a>';
+    const navigation = '<a class="btn btn-s btn-sm" style="margin-top:10px;text-decoration:none" href="/group-world" onclick="location.href=\'/group-world\'+location.search;return false">🌍 عالم المجموعات</a>\n  <a class="btn btn-s btn-sm" style="margin-top:10px;text-decoration:none" href="/persons" onclick="location.href=\'/persons\'+location.search;return false">👥 الأشخاص والانضمام</a>\n  <a class="btn btn-s btn-sm" style="margin-top:10px;text-decoration:none" href="/dev-diag" onclick="location.href=\'/dev-diag\'+location.search;return false">🩺 تشخيص الرد</a>';
     res.end(HTML_PAGE.replace('<div class="hdr">', `<div class="hdr">\n  ${navigation}`));
   });
+
+  app.get("/persons", (_req, res) => {
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.setHeader("Cache-Control", "no-store");
+    res.end(PERSONS_HTML);
+  });
+  const personsWeb = () => {
+    if (!personsService) throw new Error("قسم الأشخاص غير جاهز");
+    return personsService;
+  };
+  app.get("/api/persons/overview", guard(async (uid) => ({
+    people: personsWeb().list(uid),
+    policy: personsWeb().policy(uid),
+    autoJoin: personsWeb().autoJoin(uid),
+  })));
+  app.post("/api/persons/known", parseJson, guard(async (uid, req) => {
+    const action = String(req.body?.action || "add");
+    if (action === "remove") return personsWeb().remove(uid, req.body?.jid);
+    return personsWeb().add(uid, { jid: req.body?.jid, name: req.body?.name });
+  }));
+  app.post("/api/persons/policy", parseJson, guard(async (uid, req) => personsWeb().savePolicy(uid, req.body || {})));
+  app.get("/api/wa/auto-join", guard(async (uid) => personsWeb().autoJoin(uid)));
+  app.post("/api/wa/auto-join", parseJson, guard(async (uid, req) => personsWeb().saveAutoJoin(uid, req.body || {})));
 
   app.get("/steam-games/:name", async (req,res) => {res.setHeader("Cache-Control","no-store");res.setHeader("Referrer-Policy","no-referrer");try{const {loadSteamGame}=await import("../services/steam-games.mjs");res.type("html").send(await loadSteamGame(req.params.name));}catch{res.status(404).send("اللعبة غير موجودة");}});
   app.get("/ludo", async (_req, res) => { res.setHeader("Content-Type", "text/html; charset=utf-8"); res.setHeader("Cache-Control", "no-store"); res.setHeader("Referrer-Policy", "no-referrer"); try {res.end(await loadLudoHtml());} catch {res.status(500).end("تعذر تحميل اللعبة");} });
@@ -161,14 +209,14 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
 
   const membersWeb=()=>{if(!memberService)throw Error('مركز الأعضاء غير جاهز');return memberService;};
   app.get('/member-manager.js',(_req,res)=>{res.setHeader('Content-Type','application/javascript; charset=utf-8');res.setHeader('Cache-Control','no-store');res.end(readFileSync(fileURLToPath(new URL('../public/member-manager.js',import.meta.url))));});
-  app.get('/api/member-manager/overview',guard(async uid=>membersWeb().overview(uid)));
-  app.get('/api/member-manager/groups',guard(async uid=>({groups:await membersWeb().groups(uid)})));
-  app.get('/api/member-manager/members',guard(async(uid,req)=>membersWeb().members(uid,req.query?.id,req.query?.q)));
-  app.get('/api/member-manager/job',guard(async(uid,req)=>membersWeb().jobDetail(uid,req.query?.id)));
-  app.post('/api/member-manager/extract',parseJson,guard(async(uid,req)=>membersWeb().extract(uid,req.body)));
-  app.post('/api/member-manager/delete-list',parseJson,guard(async(uid,req)=>membersWeb().removeList(uid,req.body?.id)));
-  app.post('/api/member-manager/start',parseJson,guard(async(uid,req)=>membersWeb().createJob(uid,req.body)));
-  app.post('/api/member-manager/control',parseJson,guard(async(uid,req)=>membersWeb().control(uid,req.body?.id,req.body?.action)));
+  app.get('/api/member-manager/overview',strictGuard(async uid=>membersWeb().overview(uid)));
+  app.get('/api/member-manager/groups',strictGuard(async uid=>({groups:await membersWeb().groups(uid)})));
+  app.get('/api/member-manager/members',strictGuard(async(uid,req)=>membersWeb().members(uid,req.query?.id,req.query?.q)));
+  app.get('/api/member-manager/job',strictGuard(async(uid,req)=>membersWeb().jobDetail(uid,req.query?.id)));
+  app.post('/api/member-manager/extract',parseJson,strictGuard(async(uid,req)=>membersWeb().extract(uid,req.body)));
+  app.post('/api/member-manager/delete-list',parseJson,strictGuard(async(uid,req)=>membersWeb().removeList(uid,req.body?.id)));
+  app.post('/api/member-manager/start',parseJson,strictGuard(async(uid,req)=>membersWeb().createJob(uid,req.body)));
+  app.post('/api/member-manager/control',parseJson,strictGuard(async(uid,req)=>membersWeb().control(uid,req.body?.id,req.body?.action)));
   // ═══ [GROUP-GUARD] حماية المجموعات: تحذيرات تصاعدية، كروت، أوامر النقطة ═══
   const guardGroupId = (req) => {
     const id = String(req.body?.groupId || req.query?.groupId || "").trim();
@@ -537,6 +585,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   app.post('/api/my-msgs/custom',parseJson,guard(async(uid,req)=>myMsgsWeb().custom(uid,req.body?.phone,req.body||{})));
   app.post('/api/my-msgs/delete',parseJson,guard(async(uid,req)=>myMsgsWeb().remove(uid,req.body?.phone,req.body?.id)));
   app.post('/api/my-msgs/group',parseJson,guard(async(uid,req)=>myMsgsWeb().group(uid,req.body?.phone,req.body?.jid)));
+  app.post('/api/my-msgs/ai-image',parseJson,guard(async(uid,req)=>myMsgsWeb().aiImage(uid,req.body?.phone,req.body||{})));
   app.post('/api/my-msgs/react-copy',parseJson,guard(async(uid,req)=>myMsgsWeb().reactCopy(uid,req.body?.phone,req.body||{})));
   // [RC-DIAG v8.22.1] تشخيص: لماذا لا تُنسخ التفاعلات
   app.get('/api/my-msgs/react-copy/diag',guard(async(uid,req)=>myMsgsWeb().reactCopyDiag(uid,req.query?.phone)));
@@ -557,7 +606,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   app.post('/api/ai/memory/clear',parseJson,guard(async uid=>aiWeb().clear(uid)));
   app.post('/api/ai/meta',parseJson,guard(async(uid,req)=>aiWeb().metaAi(uid,!!req.body?.enabled)));
   app.post('/api/ai/meta/test',parseJson,guard(async uid=>aiWeb().metaAiTest(uid)));
-  app.post('/api/ai/keyless/test',parseJson,guard(async uid=>aiWeb().keylessTest(uid)));
+  // Native Bot is tested through /api/ai/meta/test after its @bot JID is confirmed.
 
   const reply = () => { if (!replyService) throw new Error('خدمة الردود غير جاهزة'); return replyService; };
   app.get('/auto-replies.js', (_req, res) => { res.setHeader('Content-Type','application/javascript; charset=utf-8'); res.setHeader('Cache-Control','no-store'); res.end(readFileSync(fileURLToPath(new URL('../public/auto-replies.js', import.meta.url)))); });
@@ -868,6 +917,13 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     const sock = CL().sockFor(uid, jid);
     if (!sock) throw new Error("واتساب غير متصل");
     const guard = _memberGuard();
+    // Gate the Telegram action before building the card: getMemberCard may
+    // fetch the member's profile picture, which must not happen for a blocked
+    // unknown participant. Other member actions remain independent.
+    const memberJid = /@/.test(id) ? id : `${String(id).replace(/\D/g, "")}@s.whatsapp.net`;
+    if (action === "to-telegram" && personsService?.canForwardWaToTelegram && !personsService.canForwardWaToTelegram(uid, memberJid)) {
+      return personsService.unknownForwardResult?.(uid, memberJid, id) || { ok: false, sent: false, disabled: true, reason: "تحويل WA→Telegram للأشخاص غير المعروفين معطّل" };
+    }
     const card = await MemberCard.getMemberCard({ uid, jid, id, sock, guard });
 
     if (action === "kick" || action === "promote" || action === "demote") {
@@ -877,6 +933,8 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     }
 
     if (action === "to-telegram") {
+      // The gate above intentionally runs before fetching the profile picture;
+      // profile-copy actions below remain independent.
       const buf = await MemberCard.pictureBuffer(sock, jid, id);
       const caption =
         `👤 *بطاقة عضو*\n` +
@@ -987,77 +1045,6 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
       message: pubSaved ? { ...pubSaved, time: new Date(pubSaved.ts).toLocaleTimeString("ar", { hour: "2-digit", minute: "2-digit", timeZone: "Africa/Khartoum" }) } : null,
     };
   }));
-  // [v8.50.0] مُحلّل جسم خام للوسائط (في الرام فقط — لا قرص، حد 16MB)
-  function expressRaw(req, res, next) {
-    const chunks = [];
-    let size = 0;
-    let aborted = false;
-    req.on("data", (c) => {
-      size += c.length;
-      if (size > 16 * 1024 * 1024) { aborted = true; try { req.destroy(); } catch {} return; }
-      chunks.push(c);
-    });
-    req.on("end", () => { if (aborted) return; req.body = Buffer.concat(chunks); next(); });
-    req.on("error", () => { if (!aborted) next(); });
-  }
-
-  // [v8.54.0] إرسال صورة/فيديو/صوت/ملف من الويب آب (في الرام فقط — لا قرص)
-  app.post("/api/wa/chat/send-media", expressRaw, guard(async (uid, req, res) => {
-    const jid = canonChatJid(req.query?.jid);
-    const kind = String(req.query?.kind || "image").toLowerCase();
-    const caption = String(req.query?.caption || "").slice(0, 900);
-    const replyTo = String(req.query?.replyTo || "").trim();
-    const phoneNumber = String(req.query?.phoneNumber || "").trim();
-    const fileName = String(req.headers["x-file-name"] || "").slice(0, 180);
-    if (!jid.endsWith("@g.us")) throw new Error("معرّف المجموعة غير صالح");
-    const buffer = req.body;
-    if (!buffer?.length) throw new Error("لم يُرسل أي ملف");
-    if (buffer.length > 16 * 1024 * 1024) throw new Error("الحجم أكبر من 16 ميجابايت");
-    const selected = await webResolveGroupSocket(uid, jid, phoneNumber, { preferredSock: CL().sockFor(uid, jid) });
-    const sock = selected.sock;
-    const quotedEntry = replyTo ? CL().getMessage(uid, jid, replyTo) : null;
-    const quoted = quotedEntry?.raw ? { quoted: quotedEntry.raw } : undefined;
-    const mime = String(req.headers["x-mime"] || "").trim();
-    const isVoice = kind === "ptt" || kind === "voice" || mime.startsWith("audio/");
-    const isVideo = kind === "video" || mime.startsWith("video/");
-    const isImage = kind === "image" || mime.startsWith("image/");
-    const isDocument = kind === "document" || (!isVoice && !isVideo && !isImage);
-    const actualKind = isVoice ? (kind === "ptt" ? "ptt" : "audio") : isVideo ? "video" : isDocument ? "document" : "image";
-    const payload = isVoice
-      ? { audio: buffer, mimetype: mime || "audio/ogg; codecs=opus", ptt: kind === "ptt" }
-      : isVideo
-        ? { video: buffer, caption: caption || undefined, mimetype: mime || "video/mp4" }
-        : isDocument
-          ? { document: buffer, fileName: fileName || "ملف", caption: caption || undefined, mimetype: mime || "application/octet-stream" }
-          : { image: buffer, caption: caption || undefined, mimetype: mime || "image/jpeg" };
-    const out = await sock.sendMessage(jid, payload, quoted);
-    const id = out?.key?.id || null;
-    if (id) {
-      try { voRam.setMedia(jid, id, buffer, { kind: actualKind, mimetype: mime || null }); } catch {}
-      try {
-        const message = isVoice
-          ? { audioMessage: { mimetype: mime || "audio/ogg; codecs=opus", ptt: kind === "ptt" } }
-          : isVideo
-            ? { videoMessage: { mimetype: mime || "video/mp4", caption: caption || null, fileLength: buffer.length } }
-            : isDocument
-              ? { documentMessage: { mimetype: mime || "application/octet-stream", fileName: fileName || "ملف", caption: caption || null, fileLength: buffer.length } }
-              : { imageMessage: { mimetype: mime || "image/jpeg", caption: caption || null, fileLength: buffer.length } };
-        CL().recordMessage(uid, jid, {
-          key: out.key,
-          status: 1,
-          message,
-          messageTimestamp: Math.floor(Date.now() / 1000),
-          pushName: "أنت",
-        }, { sock, groupName: selected.group?.name || null });
-      } catch {}
-      const saved = CL().getMessage(uid, jid, id);
-      const pubSaved = saved ? Object.fromEntries(Object.entries(saved).filter(([k]) => k !== "raw")) : null;
-      res.json({ sent: true, jid, id, kind: actualKind, bytes: buffer.length, phoneNumber: selected.phoneNumber, message: pubSaved });
-      return;
-    }
-    res.json({ sent: true, jid, id: null, kind: actualKind, bytes: buffer.length, phoneNumber: selected.phoneNumber, message: null });
-  }));
-
   // [NO-DISK v8.54.0] بثّ الوسائط عند الطلب: من الرام → store قديم → تنزيل لحظي من واتساب
   async function fetchChatMedia(uid, jid, id) {
     jid = canonChatJid(jid);
@@ -1099,22 +1086,18 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     return { buffer, entry };
   }
 
-  app.get("/api/wa/chat/media", guard(async (uid, req, res) => {
-    const jid = canonChatJid(req.query?.jid);
-    const id = String(req.query?.id || "").trim();
-    const out = await fetchChatMedia(uid, jid, id);
-    if (out.error) { res.status(404).json({ error: out.error }); return; }
-    const mime = out.entry?.mimetype || (out.entry?.type === "image" ? "image/jpeg" : out.entry?.type === "video" ? "video/mp4" : out.entry?.type === "audio" || out.entry?.type === "ptt" ? "audio/ogg" : "application/octet-stream");
-    res.setHeader("Content-Type", mime);
-    res.setHeader("Content-Disposition", `${req.query?.dl === "1" ? "attachment" : "inline"}; filename="${encodeURIComponent(out.entry?.fileName || out.entry?.id || "media")}"`);
-    res.setHeader("Cache-Control", "no-store");
-    res.end(out.buffer);
-  }));
-
   // زر «تنزيل» في الويب آب ⇒ يُرسل الوسيط إلى محادثة تيليجرام الخاصة بالمالك
   app.post("/api/wa/chat/to-telegram", parseJson, guard(async (uid, req) => {
     const jid = canonChatJid(req.body?.jid);
     const id = String(req.body?.id || "").trim();
+    // Keep the copy/viewer endpoint available, but apply the unknown-person
+    // policy before downloading media. View-once delivery has its own
+    // capture/audit path and remains independent of this forwarding switch.
+    const entry = CL().getMessage(uid, jid, id);
+    if (!entry) throw new Error("الرسالة غير مسجّلة في سجل الويب آب — أعد فتح المجموعة بعد وصولها");
+    if (!entry.viewOnce && personsService?.canForwardWaToTelegram && !personsService.canForwardWaToTelegram(uid, jid)) {
+      return personsService.unknownForwardResult?.(uid, jid, id) || { ok: false, sent: false, disabled: true, reason: "تحويل WA→Telegram للأشخاص غير المعروفين معطّل" };
+    }
     const out = await fetchChatMedia(uid, jid, id);
     if (out.error) throw new Error(out.error);
     const bridge = globalThis.__ALSMANU_TG__;
@@ -1124,20 +1107,6 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     const res = await bridge.sendMedia(uid, out.buffer, kind === "ptt" ? "audio" : kind, caption, out.entry?.mimetype || null, out.entry?.fileName || null);
     if (!res?.ok) throw new Error((res?.errors || ["فشل الإرسال"]).slice(0, 2).join(" | "));
     return { sent: true, via: res.method, bytes: out.buffer.length };
-  }));
-
-  // 🩺 فحص ذاتي: يُثبت هل الرسائل تُسجَّل فعلاً وهل الصنبور يعمل
-  app.get("/api/wa/chat/selftest", guard(async (uid) => {
-    const store = CL();
-    const chats = store.listChats(uid).slice(0, 10);
-    const first = chats[0];
-    return {
-      sameModule: Boolean(globalThis.__CHATLOG__),
-      chats: chats.map((c) => ({ jid: c.jid, name: c.name, count: c.count, lastTs: c.lastTs })),
-      totalMessages: chats.reduce((n, c) => n + (c.count || 0), 0),
-      sample: first ? store.listMessages(uid, first.jid, 5).map((m) => ({ id: m.id, type: m.type, viewOnce: m.viewOnce, text: (m.text || "").slice(0, 40), ts: m.ts })) : [],
-      tap: typeof globalThis.__WA_TAP_STATS__ === "function" ? globalThis.__WA_TAP_STATS__() : null,
-    };
   }));
 
   // [v8.49.0] تشخيص المصادقة: افتح /api/webapp/whoami?token=… لتعرف السبب بالضبط

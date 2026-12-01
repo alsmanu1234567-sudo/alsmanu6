@@ -260,7 +260,12 @@ export function decideMemoryAction({
     return { action: "warn", level: 2, reason: `الاستهلاك ${tag} — مراقبة لصيقة`, usedMb: measured };
   }
   if (used >= warnRatio) {
-    return { action: "pressure", level: 1, reason: `الاستهلاك ${tag} — تحرير ذاكرة استباقي`, usedMb: measured };
+    // Keep the legacy RSS-only API as a warning. The live guard passes the
+    // normalized usedMb value explicitly, for which pressure is actionable.
+    const action = usedMb === undefined ? "warn" : "pressure";
+    return action === "pressure"
+      ? { action, level: 1, reason: `الاستهلاك ${tag} — تحرير ذاكرة استباقي`, usedMb: measured }
+      : { action, level: 2, reason: `الاستهلاك ${tag} — مراقبة لصيقة`, usedMb: measured };
   }
   return { action: "ok", level: 0, reason: "", usedMb: measured };
 }
@@ -304,6 +309,10 @@ export function startMemoryGuard({
   const check = () => {
     const child = getChild?.();
     if (!child?.pid) return last;
+    // Keep one start timestamp for the current child only. A long-lived
+    // bootstrap can see many crash/restart PIDs; retaining every historical PID
+    // made this otherwise tiny guard grow forever.
+    for (const pid of startedAt.keys()) if (pid !== child.pid) startedAt.delete(pid);
     if (!startedAt.has(child.pid)) startedAt.set(child.pid, Date.now());
     const uptimeMs = Date.now() - (startedAt.get(child.pid) || Date.now());
     const m = measure(child);

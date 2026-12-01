@@ -67,6 +67,9 @@ const NON_PLUGIN_HANDLERS = new Set([
   'payment-handler.mjs',
   'media-handler.mjs',
   'document-handler.mjs',
+  // Group World is an implementation helper imported by groups-handler, not a
+  // separately registered plugin. Keep it out of the manifest/count scan.
+  'group-world-handler.mjs',
   'forward-hook.mjs',
   'registry.mjs',
 ]);
@@ -117,10 +120,10 @@ if (uniqueNames.size === pluginNames.length) {
 // ─── 4. Plugin Count ──────────────────────────────────────────────
 section('4. عدد الـ Plugins');
 
-if (pluginCount === 18) {
-  pass(`عدد صحيح: 18 plugin`);
+if (pluginCount === 19) {
+  pass(`عدد صحيح: 19 plugin`);
 } else {
-  fail(`عدد خاطئ`, `وجد ${pluginCount} بدلاً من 18`);
+  fail(`عدد خاطئ`, `وجد ${pluginCount} بدلاً من 19`);
 }
 
 // ─── 5. Services Integrity ────────────────────────────────────────

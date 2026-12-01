@@ -19,6 +19,7 @@ import {
 import { webappUrlFor } from "./webapp-auth.mjs";
 import { sortGroups } from "./lib/group-sort.mjs";
 import { listPins, togglePin } from "./lib/group-pins.mjs";
+import { isWaToTelegramRule } from "../services/wa-to-telegram-policy.mjs";
 
 /** [GROUP-SORT] ترتيب مجموعات اللوحة بنفس منطق البوت (المثبَّتة أولاً ثم أبجدياً). */
 function _sortGroupsFor(uid, groups) {
@@ -1251,7 +1252,6 @@ export async function handleForwardCallback(query) {
     ans();
     const s = gs(uid);
     if (!s.sources?.length || !s.destJid) { ans("⚠️ بيانات ناقصة — أعد المحاولة"); return true; }
-
     const allItems = [...userGroups(uid), ...userChannels(uid)];
     const srcNames = s.sources.map((id) => {
       const found = allItems.find((x) => x.id === id);
@@ -2013,6 +2013,54 @@ export function webDeleteRule(uid, ruleId) {
   rules = rules.filter((r) => r.id !== ruleId);
   saveRules(rules);
   return { removed: true };
+}
+
+/** Portable forwarding area used by settings backup. Only WA-owned rules are exported. */
+export function exportForwardingSettings(uid) {
+  const owner = String(uid);
+  return {
+    rules: userRules(owner).filter((rule) => !isWaToTelegramRule(rule)).map((rule) => ({
+      name: String(rule.name || '').slice(0, 200),
+      sources: Array.isArray(rule.sources) ? rule.sources.slice(0, 100) : [],
+      destination: String(rule.destination || ''),
+      blockLinks: !!rule.blockLinks,
+      blockImages: !!rule.blockImages,
+      blockVideos: !!rule.blockVideos,
+      blockAudios: !!rule.blockAudios,
+      noForward: !!rule.noForward,
+      enabled: rule.enabled !== false,
+    })),
+    channels: userChannels(owner).map((channel) => ({
+      id: channel.id,
+      name: String(channel.name || '').slice(0, 200),
+      jid: channel.jid || channel.id,
+    })),
+  };
+}
+
+/** Restore portable WA→WA rules without importing owner/phone/session fields. */
+export function importForwardingSettings(uid, payload = {}, { replace = false } = {}) {
+  const owner = String(uid);
+  const incoming = Array.isArray(payload?.rules) ? payload.rules : [];
+  const clean = incoming.map((rule) => ({
+    id: randomUUID(),
+    name: String(rule?.name || 'قاعدة مستعادة').slice(0, 200),
+    ownerUid: owner,
+    sources: Array.isArray(rule?.sources) ? rule.sources.filter((x) => typeof x === 'string').slice(0, 100) : [],
+    destination: String(rule?.destination || ''),
+    blockLinks: !!rule?.blockLinks,
+    blockImages: !!rule?.blockImages,
+    blockVideos: !!rule?.blockVideos,
+    blockAudios: !!rule?.blockAudios,
+    noForward: !!rule?.noForward,
+    enabled: rule?.enabled !== false,
+    createdAt: new Date().toISOString(),
+  })).filter((rule) => rule.sources.length && rule.destination && !isWaToTelegramRule(rule));
+  let all = loadRules();
+  if (replace) all = all.filter((rule) => String(rule.ownerUid) !== owner);
+  all.push(...clean);
+  saveRules(all);
+  return { rules: clean.length, applied: clean.length };
 }
 
 // صورة مجموعة/قناة محفوظة (للويب آب)

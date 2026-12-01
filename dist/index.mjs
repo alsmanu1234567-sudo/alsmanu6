@@ -26,6 +26,10 @@ import {webappUrlFor,webappBaseUrl,tokenForUser,isSafePublicBase} from './webapp
 import { sendInteractiveAutoReply, resolveInteractiveAnswer, resolveInteractiveAction, formatInteractiveFallback } from '../services/auto-reply-interactive.mjs';
 import { setMessageCutoff, advanceMessageCutoff, setMessageProcessingPaused } from "../engine/message-cutoff.mjs";
 import { isGeneratedAutoReply, protectAutoReplySocket, matchesReplyTarget } from '../services/auto-reply-routing.mjs';
+import { buildKnownWaPeople, normalizeWaJid, isPrivateWaJid, getStoredKnownWaPeople, saveStoredKnownWaPeople, rememberKnownWaPerson, forgetKnownWaPerson } from '../services/known-wa-people.mjs';
+import { getAutoJoinSettings, saveAutoJoinSettings, autoJoinFromMessage, buildGroupCard } from '../services/wa-auto-join.mjs';
+import { canForwardWaToTelegram, waToTelegramDisabledResult } from '../services/wa-to-telegram-policy.mjs';
+import * as _forwardMod from './forward.mjs';
 import { attachGroupGuard, detachGroupGuard, exportGuardSettings, importGuardSettings, listGuardUserIds } from '../services/group-guard.mjs';
 import { sendAiReply, getAiCardConfig, setAiCardEnabled } from '../services/ai-card.mjs';
 import * as _waSockMod from './lib/wa-sock.mjs';
@@ -125054,6 +125058,99 @@ function savePersonSettings(userId, jid, data) {
 function getContacts(userId) {
   return inMemoryDB.contacts.get(userId) || [];
 }
+
+function _knownPeopleMap(userId) {
+  const uid = String(userId);
+  let map = inMemoryDB.knownWaPeople.get(uid);
+  if (!map) {
+    map = new Map();
+    try {
+      for (const person of getStoredKnownWaPeople(uid)) map.set(normalizeWaJid(person.jid), { ...person });
+    } catch { }
+    // Migrate an older user record once, without treating incoming message
+    // contacts as known people.
+    try {
+      for (const person of getUser(uid)?.knownWaPeople || []) {
+        const jid = normalizeWaJid(person?.jid || person?.id);
+        if (isPrivateWaJid(jid)) map.set(jid, { ...person, jid });
+      }
+    } catch { }
+    inMemoryDB.knownWaPeople.set(uid, map);
+  }
+  return map;
+}
+function getKnownPeople(userId) {
+  const map = _knownPeopleMap(userId);
+  return buildKnownWaPeople({ contacts: [...map.values()] });
+}
+function saveKnownPeople(userId, people, { replace = true } = {}) {
+  const uid = String(userId);
+  const current = replace ? [] : getKnownPeople(uid);
+  const next = buildKnownWaPeople({ storedPeople: [...current, ...(Array.isArray(people) ? people : [])] });
+  const map = new Map(next.map((person) => [normalizeWaJid(person.jid), { ...person }]));
+  inMemoryDB.knownWaPeople.set(uid, map);
+  try { saveStoredKnownWaPeople(uid, next); } catch { }
+  try { saveUser(uid, { knownWaPeople: next.map(({ jid, name }) => ({ jid, name })) }); } catch { }
+  return next;
+}
+function rememberKnownPersonLocal(userId, item, source = "sync") {
+  const jid = normalizeWaJid(item?.jid || item?.id || item?.key?.remoteJid);
+  if (!isPrivateWaJid(jid)) return null;
+  const current = getKnownPeople(userId);
+  const person = { ...item, jid };
+  const next = buildKnownWaPeople({ storedPeople: [...current.filter((row) => normalizeWaJid(row.jid) !== jid), person] });
+  saveKnownPeople(userId, next, { replace: true });
+  try { rememberKnownWaPerson(userId, { ...person, source }, source); } catch { }
+  return next.find((row) => normalizeWaJid(row.jid) === jid) || null;
+}
+function forgetKnownPersonLocal(userId, jid) {
+  const target = normalizeWaJid(jid);
+  const next = getKnownPeople(userId).filter((row) => normalizeWaJid(row.jid) !== target);
+  saveKnownPeople(userId, next, { replace: true });
+  try { forgetKnownWaPerson(userId, target); } catch { }
+  return next;
+}
+function isKnownPersonForUser(userId, jid) {
+  const target = normalizeWaJid(jid);
+  if (!isPrivateWaJid(target)) return false;
+  return _knownPeopleMap(userId).has(target);
+}
+function getUnknownPersonPolicy(userId) {
+  const configured = getUser(String(userId))?.unknownPersonPolicy;
+  return {
+    // Safe defaults: an unknown private sender is not forwarded to Telegram.
+    blockUnknownAutoReplies: configured?.blockUnknownAutoReplies === true,
+    blockUnknownWaToTelegram: configured?.blockUnknownWaToTelegram !== false,
+  };
+}
+function isUnknownPersonForUser(userId, jid) {
+  const target = normalizeWaJid(jid);
+  return isPrivateWaJid(target) && !isKnownPersonForUser(userId, target);
+}
+function canForwardIncomingWaToTelegram(userId, jid) {
+  const unknownPerson = isUnknownPersonForUser(userId, jid);
+  const policy = getUnknownPersonPolicy(userId);
+  return canForwardWaToTelegram({ unknownPerson, isKnownPerson: !unknownPerson, unknownPersonPolicy: policy });
+}
+function annotateKnownPerson(userId, msg) {
+  try {
+    const jid = normalizeWaJid(msg?.key?.remoteJid || "");
+    const known = isPrivateWaJid(jid) && isKnownPersonForUser(userId, jid);
+    // Non-enumerable would disappear in some Baileys clones; this explicit
+    // annotation is intentionally visible to matchesReplyTarget and tests.
+    msg.isKnownPerson = known;
+    msg.knownPersonBefore = known;
+    msg.unknownPersonPolicy = getUnknownPersonPolicy(userId);
+    if (msg.key && typeof msg.key === "object") msg.key.isKnownPerson = known;
+    return known;
+  } catch { return false; }
+}
+function syncKnownPeople(userId, list, source = "sync") {
+  if (!Array.isArray(list)) return 0;
+  let count = 0;
+  for (const item of list) if (rememberKnownPersonLocal(userId, item, source)) count++;
+  return count;
+}
 function addContact(userId, jid, name) {
   const contacts = inMemoryDB.contacts.get(userId) || [];
   const found = contacts.find((c) => c.jid === jid);
@@ -125183,6 +125280,9 @@ var init_database = __esm({
       personSettings: /* @__PURE__ */ new Map(),
       godModeUsers: /* @__PURE__ */ new Set(),
       contacts: /* @__PURE__ */ new Map(),
+      // Explicit synced/approved people.  Do not infer this from messages in a
+      // group or from the legacy contacts list populated by incoming traffic.
+      knownWaPeople: /* @__PURE__ */ new Map(),
       viewOnceLog: /* @__PURE__ */ new Map(),
       replyStats: /* @__PURE__ */ new Map(),
       bridgeRelays: /* @__PURE__ */ new Map(),
@@ -125973,6 +126073,8 @@ function personsMenuKeyboard() {
       [{ text: "\u{1F4E5} \u062A\u0646\u0632\u064A\u0644 \u0627\u0644\u062D\u0627\u0644\u0629", callback_data: "person_status_dl" }],
       [{ text: "\u{1F441}\uFE0F \u062A\u0646\u0632\u064A\u0644 \u0631\u0633\u0627\u0626\u0644 \u0645\u0624\u0642\u062A\u0629 (\u0645\u064A\u0632\u0627\u062C \u0641\u0642\u0637)", callback_data: "menu_viewonce" }],
       [{ text: "\u21AA\uFE0F \u062A\u0648\u062C\u064A\u0647 \u0631\u0633\u0627\u0626\u0644", callback_data: "person_forward" }, { text: "\u2699\uFE0F \u0625\u0639\u062F\u0627\u062F\u0627\u062A \u0627\u0644\u0623\u0634\u062E\u0627\u0635", callback_data: "person_settings_list" }],
+      [{ text: "\u2705 \u0627\u0644\u0623\u0634\u062E\u0627\u0635 \u0627\u0644\u0645\u0639\u0631\u0648\u0641\u0648\u0646", callback_data: "person_known_list" }, { text: "\u{1F6E1} \u0633\u064A\u0627\u0633\u0629 \u0627\u0644\u0645\u062C\u0647\u0648\u0644", callback_data: "person_unknown_policy" }],
+      [{ text: "\u{1F916} \u0627\u0644\u0627\u0646\u0636\u0645\u0627\u0645 \u0627\u0644\u062A\u0644\u0642\u0627\u0626\u064A \u0644\u0644\u0645\u062C\u0645\u0648\u0639\u0627\u062A", callback_data: "person_auto_join" }],
       backAndHome()
     ]
   };
@@ -126546,6 +126648,7 @@ async function _ensureAssistantChat(userId, sock, { budgetMs = 6000, allowProbe 
     const mod = await import("../services/ai/meta-ai-provider.mjs");
     const client = mod.createMetaAiClient({
       sock,
+      userId: String(userId),
       jids: _metaAssistantJids(userId),
       logger,
       timeoutMs: budgetMs,
@@ -126570,7 +126673,7 @@ async function _metaAiReply(userId, prompt, senderName, incomingText, conversati
     const sock = _metaAiSock(userId);
     if (!sock) return null;
     // [META-ASSISTANT v8.36.0] المحادثة المثبَّتة (أو مسبار آمن) — لا افتراض لرقم واحد
-    const target = await _ensureAssistantChat(userId, sock, { budgetMs: 6000 });
+    const target = await _ensureAssistantChat(userId, sock, { budgetMs: 6000, allowProbe: false });
     if (!target) {
       st.fails = (st.fails || 0) + 1;
       st.lastError = "no-assistant-chat";
@@ -126629,93 +126732,22 @@ async function _metaAiReply(userId, prompt, senderName, incomingText, conversati
     return null;
   }
 }
-// [KEYLESS-HTTP v8.34.0] عميل واحد لكل العملية: حصة المزوّد المجاني (ردّ كل 45 ثانية)
-// هي **لكل IP** لا لكل مستخدم — تعدد العملاء كان يستهلك الحصة كلها برسالة واحدة ثم يتوقف.
-var _keylessShared = { mod: null, client: null };
-function _keylessClient(userId) {
-  if (!_keylessShared.client) _keylessShared = { mod: null, client: null };
-  return _keylessShared;
-}
-async function _keylessReply(userId, prompt, senderName, incomingText, conversationKey, raceToken) {
-  try {
-    const holder = _keylessClient(userId);
-    if (!holder.client) {
-      const mod = await import("../services/ai/keyless-provider.mjs");
-      holder.mod = mod;
-      holder.client = mod.createKeylessClient({ timeoutMs: 20000, logger });
-    }
-    const u = getUser(userId) || {};
-    const history = conversationHistory.get(conversationKey) || [];
-    const reply = await holder.client.askPrompt({
-      system: prompt || u.aiSystemPrompt || "أنت مساعد ودود يرد بالعربية باختصار.",
-      history,
-      senderName,
-      text: incomingText,
-    });
-    if (!reply) return null;
-    if (_freeAiAlive(conversationKey, raceToken)) {
-      conversationHistory.set(conversationKey, [
-        ...history,
-        { role: "user", content: `${senderName}: ${incomingText}` },
-        { role: "assistant", content: reply },
-      ].slice(-20));
-    }
-    try {
-      const _s = u.aiStats || { requests: 0, tokens: 0 };
-      saveUser(userId, { aiStats: { requests: (_s.requests || 0) + 1, tokens: _s.tokens || 0, keyless: (_s.keyless || 0) + 1, metaAi: (_s.metaAi || 0), lastAt: Date.now() } });
-    } catch { }
-    return reply;
-  } catch (err) {
-    try { logger.warn({ err: String(err?.message || err).slice(0, 160), userId }, "[KEYLESS] خطأ"); } catch { }
-    return null;
-  }
-}
-// [FREE-AI v8.22.0] سباق بين ميتا و HTTP: أول رد يصل يُستخدَم ⇒ لا انتظار للمهلة الكاملة
-function _firstReply(promises) {
-  return new Promise((resolve) => {
-    let pending = promises.length;
-    let settled = false;
-    for (const p of promises) {
-      Promise.resolve(p).then((value) => {
-        if (!settled && value) { settled = true; resolve(value); return; }
-        pending -= 1;
-        if (!settled && pending <= 0) { settled = true; resolve(null); }
-      }).catch(() => {
-        pending -= 1;
-        if (!settled && pending <= 0) { settled = true; resolve(null); }
-      });
-    }
-  });
-}
+// [NATIVE-ONLY] No-key AI uses the confirmed Native Bot conversation only.
 async function _freeAiReply(userId, prompt, senderName, incomingText, conversationKey) {
-  // [FREE-AI-ORDER v8.34.0] ميتا أولاً (بلا حصة) ثم المزوّد المجاني.
-  // السباق القديم كان يستهلك حصة المزوّد (ردّ كل 45 ثانية لكل IP) حتى لو ردّت ميتا،
-  // فتفشل الرسائل التالية — وهذا سبب «يعمل مرة ثم يقف».
   const token = _freeAiToken(conversationKey);
   const st = _metaAiState(userId);
   const metaUsable = getUser(userId)?.metaAiEnabled !== false
     && !(st.disabledUntil && Date.now() < st.disabledUntil)
     && Boolean(_metaAiSock(userId));
-  if (metaUsable) {
-    const metaReply = await _metaAiReply(userId, prompt, senderName, incomingText, conversationKey, token);
-    if (metaReply) return metaReply;
-  }
-  const httpReply = await _keylessReply(userId, prompt, senderName, incomingText, conversationKey, token);
-  if (httpReply) return httpReply;
-  // محاولة ثانية سريعة — فقط إذا لم يكن السبب حصة/تعطيلاً (وإلا فهي مضيعة للحصة)
-  const _kc = _keylessShared?.client;
-  if (_kc && !_kc.blocked && !(_kc.nextSlotMs > 0)) {
-    try { await new Promise((r) => setTimeout(r, 700)); } catch { }
-    return (await _keylessReply(userId, prompt, senderName, incomingText, conversationKey, token)) || null;
-  }
-  return null;
+  if (!metaUsable) return null;
+  return (await _metaAiReply(userId, prompt, senderName, incomingText, conversationKey, token)) || null;
 }
 // [META-MEDIA v8.34.0] إنشاء/تعديل صورة عبر محادثة Meta AI (بلا مفتاح)
 async function _metaImagineImage(sock, prompt, download, timeoutMs, userId) {
   try {
     if (!sock) return null;
     // [META-ASSISTANT v8.36.0] نفس المسار الذي أثبت أنه يردّ (عادةً «مساعد الأعمال»)
-    const _target = userId ? await _ensureAssistantChat(userId, sock, { budgetMs: 6000 }) : null;
+    const _target = userId ? await _ensureAssistantChat(userId, sock, { budgetMs: 6000, allowProbe: false }) : null;
     if (!_target) return null;
     const mod = await import("../services/ai/meta-media.mjs");
     const res = await mod.imagine({
@@ -126736,7 +126768,7 @@ async function _metaImagineImage(sock, prompt, download, timeoutMs, userId) {
 async function _metaEditImage(sock, buffer, instruction, download, timeoutMs, userId) {
   try {
     if (!sock || !buffer || !buffer.length) return null;
-    const _target = userId ? await _ensureAssistantChat(userId, sock, { budgetMs: 6000 }) : null;
+    const _target = userId ? await _ensureAssistantChat(userId, sock, { budgetMs: 6000, allowProbe: false }) : null;
     if (!_target) return null;
     const mod = await import("../services/ai/meta-media.mjs");
     const res = await mod.edit({
@@ -126755,10 +126787,9 @@ async function _metaEditImage(sock, buffer, instruction, download, timeoutMs, us
     return null;
   }
 }
-// [AI-HEALTH v8.34.0] تشخيص شفّاف: هل السبب ميتا؟ أم حصة المزوّد المجاني؟
+// [AI-HEALTH v8.34.0] تشخيص شفّاف لمسار Native Bot.
 function _aiHealth(userId) {
   const st = _metaAiState(userId);
-  const kc = _keylessShared?.client || null;
   return {
     meta: {
       enabled: getUser(userId)?.metaAiEnabled !== false,
@@ -126768,18 +126799,12 @@ function _aiHealth(userId) {
       ok: st.ok || 0,
     },
     assistant: (() => { try { return _metaAssistantMod.assistantStatus(userId); } catch { return null; } })(),
-    keyless: {
-      blocked: Boolean(kc?.blocked),
-      cooldownSec: kc ? Math.ceil((kc.cooldownMs || 0) / 1000) : 0,
-      nextSlotSec: kc ? Math.ceil((kc.nextSlotMs || 0) / 1000) : 0,
-      lastError: kc?.lastError || null,
-    },
   };
 }
 async function getAiReply(userId, prompt, senderName, incomingText, conversationKey) {
   const apiKey = getNvidiaKey(userId);
   if (!apiKey) {
-    // [META-AI] لا مفتاح؟ ذكاء ميتا المدمج، وإن فشل (حساب Business) ⇒ مزوّد HTTP بلا مفتاح
+    // [META-AI] لا مفتاح؟ استخدم محادثة Native Bot المؤكدة فقط.
     return await _freeAiReply(userId, prompt, senderName, incomingText, conversationKey);
   }
   const model = getUserSelectedModel(userId);
@@ -126811,11 +126836,11 @@ async function getAiReply(userId, prompt, senderName, incomingText, conversation
       const notForAccount = response.status === 404 && /not found for account/i.test(errDetail);
       if (notForAccount) {
         // النموذج موجود في كتالوج NVIDIA لكن الحساب لم يفعّله بعد.
-        // [AI-FALLBACK v8.28.0] بدل إرجاع null (كان الرد لا يصل إطلاقاً) نجرّب Meta/المزوّد بلا مفتاح.
-        logger.warn({ model, userId }, "NVIDIA model not available for this account — falling back to Meta/keyless");
+        // [NATIVE-FALLBACK] بدل إرجاع null، نجرّب Native Bot المؤكد فقط.
+        logger.warn({ model, userId }, "NVIDIA model not available for this account — using Native Bot after NVIDIA failure");
         return await _freeAiReply(userId, prompt, senderName, incomingText, conversationKey);
       }
-      logger.warn({ status: response.status, model }, "NVIDIA API error — falling back to Meta/keyless");
+      logger.warn({ status: response.status, model }, "NVIDIA API error — using Native Bot after NVIDIA failure");
       return await _freeAiReply(userId, prompt, senderName, incomingText, conversationKey);
     }
     const data = await response.json();
@@ -126835,7 +126860,7 @@ async function getAiReply(userId, prompt, senderName, incomingText, conversation
     } catch {}
     return reply;
   } catch (err) {
-    logger.error({ err }, "NVIDIA AI reply error — falling back to Meta/keyless");
+    logger.error({ err }, "NVIDIA AI reply error — using Native Bot after NVIDIA failure");
     return await _freeAiReply(userId, prompt, senderName, incomingText, conversationKey);
   }
 }
@@ -293967,21 +293992,8 @@ async function searchAndDownloadInstagram(query, count = 3) {
   if (results.length === 0) throw new Error(`\u0644\u0645 \u0623\u062C\u062F \u0645\u0642\u0627\u0637\u0639 \u0625\u0646\u0633\u062A\u062C\u0631\u0627\u0645 \u0644\u0640 "${query}"`);
   return results;
 }
-async function generateAIImage(prompt) {
-  const models = ["flux", "turbo", "flux-realism"];
-  const encoded = encodeURIComponent(prompt);
-  for (const model of models) {
-    try {
-      const url = `https://image.pollinations.ai/prompt/${encoded}?model=${model}&width=1024&height=1024&seed=${Math.floor(Math.random() * 99999)}&nologo=true`;
-      const res = await fetch(url, { signal: AbortSignal.timeout(6e4) });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const buf = Buffer.from(await res.arrayBuffer());
-      if (buf.length > 5e3) return buf;
-    } catch (err) {
-      logger.warn({ err, model }, "[AI Image] model failed, trying next");
-    }
-  }
-  throw new Error("\u0641\u0634\u0644 \u062A\u0648\u0644\u064A\u062F \u0627\u0644\u0635\u0648\u0631\u0629 \u2014 \u062D\u0627\u0648\u0644 \u0645\u062C\u062F\u062F\u0627\u064B \u0628\u0639\u062F \u0642\u0644\u064A\u0644");
+async function generateAIImage(_prompt) {
+  throw new Error("توليد الصور عبر مزوّد HTTP متوقف؛ استخدم Native Bot");
 }
 var execFileP, __dirname2, UA, _ytdlpPath, _ffmpegPath, _nodeBinPath;
 var init_search_utils = __esm({
@@ -294737,7 +294749,7 @@ async function _connectQr(sessKey, chatId, userId) {
       if (cur?.cancelled) { _teardownSock(sock, { userId, sessKey, reason: "cancelled-event" }); return; }
       if (!cur) {
         // [FIX-CANCEL-RESURRECT] جلسة ملغاة/محذوفة لا تُحيا (كان هذا سبب تدفّق QR بعد الإلغاء)
-        if (_isCancelledKey(sessKey)) { _teardownSock(sock, { userId, sessKey, reason: "cancelled-key" }); return; }
+        if (_isCancelledKey(sessKey)) { try { sock.ws?.close?.(); } catch { } return; }
         cur = { state: "reconnecting", chatId: chatId || null, userId, sessKey, retries: 1, wasEverConnected: true, cancelled: false, sock };
         sessions.set(sessKey, cur);
         try { logger.warn({ userId, sessKey }, "[WA] خانة جلسة مفقودة عند حدث الاتصال — أُعيد بناؤها"); } catch { }
@@ -295049,7 +295061,7 @@ async function _connectCodSession(userId, waSock, waJid, cleanPhone, key, isFirs
             for (const [jid, info] of Object.entries(rawContacts)) {
               if (jid.endsWith("@s.whatsapp.net")) {
                 const name = info.name || info.notify || info.verifiedName || jid.split("@")[0];
-                if (name) { addContact(userId, jid, name); synced++; }
+                if (name) { addContact(userId, jid, name); rememberKnownPersonLocal(userId, { ...info, jid, name }, "initial-sync"); synced++; }
               }
             }
             if (synced > 0) logger.info({ userId, count: synced }, "[HOTFIX-004] COD contacts synced");
@@ -295697,7 +295709,7 @@ async function _handleConnected(sock, userId, chatId, qrMsgId, isAutoRestore = f
       for (const [jid, info] of Object.entries(rawContacts)) {
         if (jid.endsWith("@s.whatsapp.net")) {
           const name = info.name || info.notify || info.verifiedName || jid.split("@")[0];
-          if (name) { addContact(userId, jid, name); synced++; }
+          if (name) { addContact(userId, jid, name); rememberKnownPersonLocal(userId, { ...info, jid, name }, "initial-sync"); synced++; }
         }
       }
       if (synced > 0) logger.info({ userId, count: synced }, "[HOTFIX-003] Contacts synced from Baileys after link");
@@ -296136,11 +296148,17 @@ function registerMessageHandler(sock, userId) {
   try { attachGroupGuard({ userId, sock, logger }); } catch (e) { try { logger.warn({ err: String(e?.message || e) }, "[GROUP-GUARD] تعذر تثبيت حماية المجموعات"); } catch { } }
   // [META-ASSISTANT v8.36.0] اكتشاف محادثة المساعد تلقائياً من جهات الاتصال/المحادثات/اسم المرسل
   try {
-    on("contacts.upsert", (list) => { try { _metaAssistantMod.noteFromContacts(userId, list); } catch { } });
+    on("contacts.upsert", (list) => {
+      try { _metaAssistantMod.noteFromContacts(userId, list); } catch { }
+      try { syncKnownPeople(userId, list, "contacts.upsert"); } catch { }
+    });
     on("messaging-history.set", (payload) => {
       try {
         _metaAssistantMod.noteFromChats(userId, payload?.chats || []);
         _metaAssistantMod.noteFromContacts(userId, payload?.contacts || []);
+        // History contacts/direct chats are the only automatic source of a
+        // known person. Group participants are filtered by the service.
+        syncKnownPeople(userId, [...(payload?.contacts || []), ...(payload?.chats || [])], "history");
       } catch { }
     });
     on("messages.upsert", ({ messages } = {}) => {
@@ -296340,6 +296358,36 @@ function registerMessageHandler(sock, userId) {
       const sock = sock2;
       const jid = msg.key.remoteJid || "";
       if (!jid) return; // [DISPATCH-FIX]
+      // Classify before legacy contact bookkeeping: the current unknown sender
+      // must not become "known" merely because this message arrived.
+      const _knownPersonBefore = annotateKnownPerson(uid, msg);
+      // Automatic invite joining is opt-in and deliberately fire-and-forget so
+      // a slow/invalid invite cannot delay replies, logging, or view-once capture.
+      try {
+        const _ajText = extractText(msg);
+        const _ajSettings = getAutoJoinSettings(uid);
+        if (_ajText && _ajSettings.enabled && _ajSettings.dailyLimit > _ajSettings.usedToday) {
+          autoJoinFromMessage({
+            uid,
+            sock,
+            text: _ajText,
+            settings: _ajSettings,
+            save: (next) => saveAutoJoinSettings(uid, next),
+            onResult: async ({ card, result }) => {
+              if (!_ajSettings.notifyTelegram || !botRef) return;
+              const _ajUser = getUser(uid);
+              const _tg = _ajUser?.telegramChatId;
+              if (!_tg || !card?.text) return;
+              const _buttons = (card.buttons || []).map((button) => button.copy
+                ? [{ text: button.text, copy_text: { text: String(button.copy).slice(0, 256) } }]
+                : [{ text: button.text, url: button.url }]);
+              try {
+                await botRef.sendMessage(_tg, card.text, { reply_markup: { inline_keyboard: _buttons.filter((row) => row[0]?.url || row[0]?.copy_text) } });
+              } catch { }
+            },
+          }).catch(() => {});
+        }
+      } catch { }
       // ── [VIEW-ONCE-EARLY v8.38.0] أول شيء يحدث: لا يوجد أي return قبله يمكنه ابتلاع «عرض مرة واحدة» ──
       try {
         if (msg.message) {
@@ -298254,14 +298302,9 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
               _genKey = _gp?.key || null;
             } catch { }
             try {
-              // [META-IMG v8.34.0] ميتا أولاً (كما طُلب) ثم المزوّد المجاني كبديل مضمون
-              let _out = await _metaImagineImage(activeSock, prompt, _dlMedia, null, userId);
-              let _via = "Meta AI";
-              if (!_out?.buffer?.length) {
-                const { generateAIImage: generateAIImage2 } = await Promise.resolve().then(() => (init_search_utils(), search_utils_exports));
-                _out = { buffer: await generateAIImage2(prompt) };
-                _via = "\u0627\u0644\u0645\u0632\u0648\u0651\u062F \u0627\u0644\u0645\u062C\u0627\u0646\u064A";
-              }
+              // [META-IMG v8.34.0] Native Bot only; no HTTP/Pollinations fallback.
+              const _out = await _metaImagineImage(activeSock, prompt, _dlMedia, null, userId);
+              const _via = "Native Bot";
               if (_genKey) { try { await activeSock.sendMessage(jid, { delete: _genKey }); } catch { } }
               if (!_out?.buffer?.length) throw new Error("no image");
               await activeSock.sendMessage(jid, {
@@ -299097,7 +299140,13 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
       const text = msg.message?.conversation || msg.message?.extendedTextMessage?.text || "";
       const user = getUser(userId);
       const ms2 = user.msgSettings || {};
-      const fwdEnabled = ms2.forwardToTelegram || user.forwardWaToTg;
+      const _unknownPersonWa = isPrivateWaJid(jid) && !_knownPersonBefore;
+      const _unknownPersonPolicy = getUnknownPersonPolicy(userId);
+      const fwdEnabled = canForwardWaToTelegram({
+        unknownPerson: _unknownPersonWa,
+        isKnownPerson: !_unknownPersonWa,
+        unknownPersonPolicy: _unknownPersonPolicy,
+      }) && (ms2.forwardToTelegram || user.forwardWaToTg);
       if (fwdEnabled && botRef && user.telegramChatId) {
         const tgId = user.telegramChatId;
         const fwdGroups = ms2.forwardGroupMessages !== false ? true : ms2.forwardGroupMessages;
@@ -299227,6 +299276,7 @@ ${senderName}: ${text}` });
       if (c && c.id && c.id.endsWith("@s.whatsapp.net")) {
         const nm = c.name || c.notify || c.verifiedName || "";
         try { addContact(userId, c.id, nm); } catch {}
+        try { rememberKnownPersonLocal(userId, { ...c, jid: c.id, name: nm }, "contacts.upsert"); } catch {}
       }
     }
   });
@@ -303184,7 +303234,7 @@ async function handleGithubTextInput(bot2, chatId, userId, text, state) {
     try {
       init_ai_manager();
       const {askCodeAI} = await import('../services/developer/code-ai.mjs');
-      const result = await askCodeAI({apiKey:getNvidiaKey(String(userId)),model:getUserSelectedModel(String(userId)),question:text});
+      const result = await askCodeAI({apiKey:getNvidiaKey(String(userId)),model:getUserSelectedModel(String(userId)),question:text,native: (prompt) => _freeAiReply(String(userId), prompt, "المطور", prompt, `code_${userId}`)});
       const reply=`🤖 ${result.model}\n\n${result.reply}${result.finishReason==='length'?'\n\n⚠️ انتهى الرد عند حد النموذج؛ اطلب متابعة الجزء الناقص.':''}`;
       for(let i=0;i<reply.length;i+=3500)await bot2.sendMessage(chatId,reply.slice(i,i+3500));
     } catch(e) {await bot2.sendMessage(chatId,`❌ ${e.message}`);}
@@ -326972,7 +327022,7 @@ function msgsMainKeyboard(s) {
       ],
       // ── الصف 12: سجل الرسائل المؤقتة ──
       [
-        { text: "\u{1F4CB} \u0633\u062C\u0644 \u0627\u0644\u0631\u0633\u0627\u0626\u0644 \u0627\u0644\u0645\u0624\u0642\u062A\u0629", callback_data: "msgs_viewonce_log" },
+        { text: "\u{1F4CB} \u0633\u062C\u0644 \u0627\u0644\u0631\u0633\u0627\u0626\u0644 \u0645\u0624\u0642\u062A\u0629", callback_data: "msgs_viewonce_log" },
         { text: "\u{1F504} \u0645\u0632\u0627\u0645\u0646\u0629 \u0645\u0639 TG", callback_data: "msgs_sync_settings" }
       ],
       // ─��� الصف 13: الرئيسية ──
@@ -327832,15 +327882,19 @@ init_database();
 init_state();
 init_keyboards();
 async function handlePersonsCallback(bot2, chatId, userId, data) {
-  _personsMod.setDeps({ getUser, saveUser, setState, cancelKeyboard, personsMenuKeyboard, personPickerKeyboard, contactsListKeyboard, personChatKeyboard, personSettingsKeyboard, getContacts, getPersonSettings, savePersonSettings, inMemoryDB });
+  _personsMod.setDeps({ getUser, saveUser, setState, clearState, cancelKeyboard, personsMenuKeyboard, personPickerKeyboard, contactsListKeyboard, personChatKeyboard, personSettingsKeyboard, getContacts, getPersonSettings, savePersonSettings, getKnownPeople, rememberKnownPerson: rememberKnownPersonLocal, forgetKnownPerson: forgetKnownPersonLocal, getUnknownPersonPolicy, saveUnknownPersonPolicy: (uid, patch) => saveUser(uid, { unknownPersonPolicy: { ...getUnknownPersonPolicy(uid), ...patch } }), getAutoJoinSettings, saveAutoJoinSettings, inMemoryDB });
   return _personsMod.handlePersonsCallback(bot2, chatId, userId, data);
 }
+async function handlePersonsTextInput(bot2, chatId, userId, text, state) {
+  _personsMod.setDeps({ getUser, saveUser, setState, clearState, cancelKeyboard, personsMenuKeyboard, personPickerKeyboard, contactsListKeyboard, personChatKeyboard, personSettingsKeyboard, getContacts, getPersonSettings, savePersonSettings, getKnownPeople, rememberKnownPerson: rememberKnownPersonLocal, forgetKnownPerson: forgetKnownPersonLocal, getUnknownPersonPolicy, saveUnknownPersonPolicy: (uid, patch) => saveUser(uid, { unknownPersonPolicy: { ...getUnknownPersonPolicy(uid), ...patch } }), getAutoJoinSettings, saveAutoJoinSettings, inMemoryDB });
+  return _personsMod.handlePersonsTextInput?.(bot2, chatId, userId, text, state) || false;
+}
 async function handlePersonPicFromJid(bot2, chatId, userId, jid) {
-  _personsMod.setDeps({ getUser, saveUser, setState, cancelKeyboard, personsMenuKeyboard, personPickerKeyboard, contactsListKeyboard, personChatKeyboard, personSettingsKeyboard, getContacts, getPersonSettings, savePersonSettings, inMemoryDB });
+  _personsMod.setDeps({ getUser, saveUser, setState, clearState, cancelKeyboard, personsMenuKeyboard, personPickerKeyboard, contactsListKeyboard, personChatKeyboard, personSettingsKeyboard, getContacts, getPersonSettings, savePersonSettings, getKnownPeople, rememberKnownPerson: rememberKnownPersonLocal, forgetKnownPerson: forgetKnownPersonLocal, getUnknownPersonPolicy, saveUnknownPersonPolicy: (uid, patch) => saveUser(uid, { unknownPersonPolicy: { ...getUnknownPersonPolicy(uid), ...patch } }), getAutoJoinSettings, saveAutoJoinSettings, inMemoryDB });
   return _personsMod.handlePersonPicFromJid(bot2, chatId, userId, jid);
 }
 async function handlePersonStatusFromJid(bot2, chatId, userId, jid) {
-  _personsMod.setDeps({ getUser, saveUser, setState, cancelKeyboard, personsMenuKeyboard, personPickerKeyboard, contactsListKeyboard, personChatKeyboard, personSettingsKeyboard, getContacts, getPersonSettings, savePersonSettings, inMemoryDB });
+  _personsMod.setDeps({ getUser, saveUser, setState, clearState, cancelKeyboard, personsMenuKeyboard, personPickerKeyboard, contactsListKeyboard, personChatKeyboard, personSettingsKeyboard, getContacts, getPersonSettings, savePersonSettings, getKnownPeople, rememberKnownPerson: rememberKnownPersonLocal, forgetKnownPerson: forgetKnownPersonLocal, getUnknownPersonPolicy, saveUnknownPersonPolicy: (uid, patch) => saveUser(uid, { unknownPersonPolicy: { ...getUnknownPersonPolicy(uid), ...patch } }), getAutoJoinSettings, saveAutoJoinSettings, inMemoryDB });
   return _personsMod.handlePersonStatusFromJid(bot2, chatId, userId, jid);
 }
 // src/bot/features/developer/index.ts — فُصل في dist/developer.mjs [PATCH_DEVELOPER_SPLIT_APPLIED]
@@ -327907,7 +327961,7 @@ init_database();
 init_state();
 init_keyboards();
 async function handleAiCallback2(bot2, chatId, userId, data) {
-  _aiMod.setDeps({ getUser, saveUser, setState, cancelKeyboard, aiMenuKeyboard, hasNvidiaKey, getUserSelectedModel, init_ai_manager, ai_manager_exports, inMemoryDB, getSock: (uid) => _metaAiSock(uid), freeAiReply: (uid, prompt, text) => _freeAiReply(uid, prompt, "المستخدم", text, `aitest_${uid}`), keylessReply: (uid, prompt, text) => _keylessReply(uid, prompt, "المستخدم", text, `aitest_${uid}`), aiHealth: (uid) => _aiHealth(uid),
+  _aiMod.setDeps({ getUser, saveUser, setState, cancelKeyboard, aiMenuKeyboard, hasNvidiaKey, getUserSelectedModel, init_ai_manager, ai_manager_exports, inMemoryDB, getSock: (uid) => _metaAiSock(uid), freeAiReply: (uid, prompt, text) => _freeAiReply(uid, prompt, "المستخدم", text, `aitest_${uid}`), aiHealth: (uid) => _aiHealth(uid),
     // [META-ASSISTANT v8.36.0] إدارة محادثة المساعد من اللوحة
     assistantStatus: (uid) => { try { return _metaAssistantMod.assistantStatus(uid); } catch { return null; } },
     assistantReset: (uid) => { try { return _metaAssistantMod.resetAssistant(uid); } catch { return { ok: false }; } },
@@ -328515,7 +328569,6 @@ async function startBot() {
       // لأن هذه الدوال لم تُمرَّر لأي handler من registry (WEB). الآن متاحة للجميع.
       metaAiReply: async (uid, systemPrompt, text) => _freeAiReply(uid, systemPrompt, "المستخدم", text, `autopost_${uid}`),
       freeAiReply: async (uid, systemPrompt, senderName, text, key) => _freeAiReply(uid, systemPrompt, senderName || "المستخدم", text, key || `free_${uid}_${Date.now()}`),
-      keylessReply: async (uid, systemPrompt, text) => _keylessReply(uid, systemPrompt, "المستخدم", text, `keyless_${uid}`),
       hasFreeAi: () => true,
       // [PATCH_PHASE6] Bundle-internal functions needed by state-switch-handler
       addPoints, saveAutoReply,
@@ -328548,7 +328601,7 @@ async function startBot() {
       handleStart, handleHelp, showConnect, handleLinkQr, handleLinkNumber,
       showMyMsgsCommands, toggleMyMsgsCommand, toggleAllMyMsgsCommands,
       handleAddReply2, showPoints, showFeatures, handleNumbersMenu, handleAiMenu,
-      showReplies2, handleNumberStateInput, handleAutoReplyTextInput,
+      showReplies2, handleNumberStateInput, handleAutoReplyTextInput, handlePersonsTextInput,
       handleGithubTextInput2: handleGithubTextInput, handleGroupsTextInput, handleStatusTextInput2: handleStatusTextInput,
       handleMyMsgsTextInput2: handleMyMsgsTextInput, handleTextEditInput, handleChannelGuardInput,
       handleDevTexts, handleDevChannels, handleDevKeepalive,
@@ -333079,9 +333132,20 @@ try {
     guardExport: exportGuardSettings,
     guardImport: importGuardSettings,
     guardUsers: listGuardUserIds,
+    getForwarding: (uid) => _forwardMod.exportForwardingSettings?.(uid) || null,
+    importForwarding: (uid, payload, opts) => _forwardMod.importForwardingSettings?.(uid, payload, opts) || { rules: 0 },
+    getAutoJoin: (uid) => getAutoJoinSettings(uid),
+    saveAutoJoin: (uid, patch) => saveAutoJoinSettings(uid, patch),
+    getPersons: (uid) => ({ people: getKnownPeople(uid), policy: getUser(uid)?.unknownPersonPolicy || {} }),
+    savePersons: (uid, payload, opts = {}) => {
+      const people = Array.isArray(payload?.people) ? payload.people : [];
+      const out = saveKnownPeople(uid, people, { replace: opts.replace !== false });
+      if (payload?.policy && typeof payload.policy === "object") saveUser(uid, { unknownPersonPolicy: payload.policy });
+      return { people: out.length };
+    },
     github: { hasToken: () => { init_github(); try { globalThis.__ghLoadToken?.(); } catch { } return !!GITHUB_TOKEN; }, repos: (force) => { init_github(); try { globalThis.__ghLoadToken?.(); } catch { } return getAllRepos(force); }, status: () => { init_github(); try { globalThis.__ghLoadToken?.(); } catch { } return ghStatus(); }, fetch: (...args) => { init_github(); try { globalThis.__ghLoadToken?.(); } catch { } return ghFetch(...args); } },
   });
-  developerConsole=createDeveloperWeb({developerId:DEVELOPER_ID,diagnostics,backup:backupService,replyDiag:createDevDiagService(),admin:adminService,sites:createSiteGenWebService({developerId:DEVELOPER_ID}),github:{hasToken:()=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return !!GITHUB_TOKEN},repos:(force)=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return getAllRepos(force)},status:()=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return ghStatus()},fetch:(...args)=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return ghFetch(...args)}},ai:{key:getNvidiaKey,model:getUserSelectedModel,keyless:(text)=>_freeAiReply(String(DEVELOPER_ID),null,"المطور",String(text||"").slice(0,12000),"devcode")},texts:{list:getTextKeys,get:getText,set:setText,reset:resetText},stats:()=>({users:inMemoryDB.users.size,workers:workerManager.getStats(),uptime:Math.floor(process.uptime()),memoryMB:Math.round(process.memoryUsage().rss/1048576)})});
+  developerConsole=createDeveloperWeb({developerId:DEVELOPER_ID,diagnostics,backup:backupService,replyDiag:createDevDiagService(),admin:adminService,sites:createSiteGenWebService({developerId:DEVELOPER_ID}),github:{hasToken:()=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return !!GITHUB_TOKEN},repos:(force)=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return getAllRepos(force)},status:()=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return ghStatus()},fetch:(...args)=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return ghFetch(...args)}},ai:{key:getNvidiaKey,model:getUserSelectedModel,native:(text)=>_freeAiReply(String(DEVELOPER_ID),null,"المطور",String(text||"").slice(0,12000),"devcode")},texts:{list:getTextKeys,get:getText,set:setText,reset:resetText},stats:()=>({users:inMemoryDB.users.size,workers:workerManager.getStats(),uptime:Math.floor(process.uptime()),memoryMB:Math.round(process.memoryUsage().rss/1048576)})});
   developerConsole.register(app);
   // [SETTINGS-BACKUP][LEVEL-2] النسخ التلقائي المجدول يعمل داخل البوت (لا يحتاج لوحة مفتوحة)
   try {
@@ -333249,7 +333313,35 @@ try {
           node: process.version,
         };
       } catch (e) { return { error: String(e?.message || e) }; }
-    }, statusService:_statusMod.getStatusService(), memberService:createGroupMemberManager({inMemoryDB,getUser,getBot:()=>botRef}), messagesService:createMessagesWebService({getUser,saveUser,getContacts,inMemoryDB}), replyService: createAutoReplyWebService({getUserReplies,inMemoryDB,persistReplies,getReplyStat,getUserNumbers,updateNumber,getUser,saveUser}), aiService:aiWebService, myMsgsService:createMyMsgsWebService({getUser,inMemoryDB}), siteGenService:createSiteGenWebService({developerId:DEVELOPER_ID}) });
+    }, statusService:_statusMod.getStatusService(), memberService:createGroupMemberManager({inMemoryDB,getUser,getBot:()=>botRef}), messagesService:createMessagesWebService({getUser,saveUser,getContacts,inMemoryDB}), replyService: createAutoReplyWebService({getUserReplies,inMemoryDB,persistReplies,getReplyStat,getUserNumbers,updateNumber,getUser,saveUser}), aiService:aiWebService, myMsgsService:createMyMsgsWebService({getUser,inMemoryDB,metaAiImage:async ({uid,prompt,to})=>{
+      const userId=String(uid),sock=_metaAiSock(userId);
+      if(!sock)throw Error('لا توجد جلسة Native Bot متصلة لهذا الحساب');
+      const download=async message=>{try{const mod=await Promise.resolve().then(()=>{init_lib6();return lib_exports4});return await mod.downloadMediaMessage(message,'buffer',{}, {logger:baileysLogger,reuploadRequest:sock.updateMediaMessage});}catch{return null;}};
+      const out=await _metaImagineImage(sock,prompt,download,null,userId);
+      if(!out?.buffer?.length)throw Error('لم تصل bytes صورة فعلية من Native Bot');
+      await sock.sendMessage(String(to),{image:out.buffer,caption:`🎨 ${String(prompt||'')}`,mimetype:out.mimetype||'image/jpeg'});
+      return out;
+    }}), siteGenService:createSiteGenWebService({developerId:DEVELOPER_ID}), personsService: {
+      list: (uid) => getKnownPeople(uid),
+      add: (uid, item) => rememberKnownPersonLocal(uid, item, "web"),
+      remove: (uid, jid) => ({ people: forgetKnownPersonLocal(uid, jid) }),
+      policy: (uid) => getUnknownPersonPolicy(uid),
+      savePolicy: (uid, patch = {}) => {
+        const current = getUnknownPersonPolicy(uid);
+        const next = {
+          ...current,
+          blockUnknownAutoReplies: patch.blockUnknownAutoReplies !== false,
+          blockUnknownWaToTelegram: patch.blockUnknownWaToTelegram !== false,
+        };
+        saveUser(uid, { unknownPersonPolicy: next });
+        return next;
+      },
+      isUnknownPerson: (uid, jid) => isUnknownPersonForUser(uid, jid),
+      canForwardWaToTelegram: (uid, jid) => canForwardIncomingWaToTelegram(uid, jid),
+      unknownForwardResult: (uid, jid, id) => waToTelegramDisabledResult({ uid: String(uid), jid, id }),
+      autoJoin: (uid) => getAutoJoinSettings(uid),
+      saveAutoJoin: (uid, patch) => saveAutoJoinSettings(uid, patch),
+    } });
   // [SESSION-RESOLVER] ربط قسم التحويلات بمخزن جلسات البوت الرئيسي —
   // نفس الطريقة التي تجلب بها بقية أقسام البوت المجموعات (مفاتيح userId و userId_+رقم)
   const { setForwardSessionResolver, setForwardGroupsProvider } = await import("./forward.mjs");
@@ -333297,7 +333389,7 @@ try {
   });
   logger.info("[WEBAPP] forward manager mounted at /fw");
 } catch (e) {
-  logger.warn({ e }, "[WEBAPP] mount failed");
+  logger.warn({ e: String(e?.stack || e) }, "[WEBAPP] mount failed");
 }
 var app_default = app;
 
@@ -333330,6 +333422,8 @@ async function main() {
               if (!_tg) return { ok: false, errors: ["جسر تيليجرام غير جاهز بعد"] };
               return await _tg.sendMedia(DEVELOPER_ID, buffer, kind, caption, mimetype, entry?.fileName || null);
             },
+            canForwardWaToTelegram: (uid, jid) => canForwardIncomingWaToTelegram(uid, jid),
+            unknownForwardResult: (uid, jid, id) => waToTelegramDisabledResult({ uid: String(uid), jid, id }),
           });
           globalThis.__DEV_KEY__ = _out?.key || null;
           // ═══ [SERVER-HUB v8.48.0] لوحة السيرفر الدائمة (إيقاف/تشغيل/وكيل) ═══

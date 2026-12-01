@@ -128,5 +128,4 @@ test("مسارات بطاقة العضو مسجّلة في الويب آب", asy
   assert.ok(routes.has("GET /api/wa/chat/member/pic"), "picture route");
   assert.ok(routes.has("POST /api/wa/chat/member/action"), "actions route");
   assert.ok(routes.has("GET /api/wa/chat/stream"), "SSE stream route");
-  assert.ok(routes.has("POST /api/wa/chat/send-media"), "media send route");
 });

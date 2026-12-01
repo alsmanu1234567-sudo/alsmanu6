@@ -1,108 +1,112 @@
-(()=>{
- let data=null,phone='',loading=false,rcDirty=false;const e=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const el=x=>document.getElementById(x);const value=x=>el(x)?.value||'';
- async function fetchData(){data=await api('/api/my-msgs/overview'+(phone?'?phone='+encodeURIComponent(phone):''));if(!phone&&data.numbers.length===1){phone=data.numbers[0].number;return fetchData()}}
- async function refresh(v,q){await fetchData();render(v,q)}
- const opts=(items,selected)=>items.map(([v,n])=>`<option value="${e(v)}" ${v===selected?'selected':''}>${e(n)}</option>`).join('');
- function render(v,q=''){
-  if(!data){v.innerHTML='<div class="empty">جارٍ تحميل رسائلي…</div>';if(!loading){loading=true;refresh(v,q).catch(err=>v.textContent=err.message).finally(()=>loading=false)}return}
-  const features=(data.features||[]).filter(f=>!q||`${f.name} ${f.command}`.toLowerCase().includes(q.toLowerCase()));
-  v.innerHTML=`<style>.mm{display:grid;gap:14px;padding-bottom:35px}.mm-hero{padding:22px;border-radius:18px;background:linear-gradient(135deg,#1e5472,#4e3e91);color:#fff;display:flex;justify-content:space-between;gap:14px;align-items:flex-start}.mm-hero h2{margin:0 0 6px}.mm-hero .mm-refresh{background:#ffffff22;border:1px solid #ffffff44;padding:8px 10px;white-space:nowrap;font-size:12px}.mm-guide{border-inline-start:4px solid #6754bc}.mm-guide ol{margin:7px 0 0;padding-inline-start:22px;line-height:1.9;font-size:12px}.mm-savebar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px}.mm-savebar button{min-width:150px}.mm-save-state{font-size:12px;opacity:.82}.mm-card{border:1px solid #8884;border-radius:16px;padding:16px;background:var(--card,transparent)}.mm-card h3{margin:0 0 10px}.mm-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}.mm label{display:block;margin:8px 0 4px;font-size:12px}.mm input:not([type=checkbox]),.mm textarea,.mm select{box-sizing:border-box;width:100%;border:1px solid #8887;border-radius:9px;padding:9px;background:transparent;color:inherit;font:inherit}.mm textarea{min-height:65px}.mm button{border:0;border-radius:9px;background:#6754bc;color:white;padding:9px 12px;cursor:pointer;font:inherit}.mm button.alt{background:#817b9a}.mm .mut{font-size:12px;opacity:.76;line-height:1.7}.mm .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}.mm details{border-top:1px solid #8884;padding-top:10px;margin-top:10px}.mm summary{cursor:pointer}.mm{max-width:100%;overflow-x:hidden}.mm *{box-sizing:border-box;min-width:0}.mm-card{overflow-wrap:anywhere;word-break:break-word}.mm-pick{margin:10px 0;border:1px solid #8884;border-radius:12px;padding:10px;max-width:100%;overflow:hidden}.mm-pick-h{font-size:13px;font-weight:600;margin-bottom:8px}.mm-pick-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.mm-pick-lab{font-size:12px;opacity:.8;flex:1 1 120px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.mm-picker{border:1px solid #8886;border-radius:12px;padding:10px;margin-top:8px;background:rgba(127,127,127,.06)}.rc-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin-top:10px}.rc-box{border:1px solid #8884;border-radius:12px;padding:10px;min-width:0;overflow:hidden}.rc-t{font-size:13px;font-weight:700;margin-bottom:8px}.rc-row{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;align-items:center}.rc-row input{flex:1 1 120px;min-width:0}.rc-mini{padding:6px 10px!important;font-size:14px}.rc-chips{display:flex;gap:6px;flex-wrap:wrap;min-height:28px}.rc-chip{display:inline-flex;align-items:center;gap:4px;border:1px solid #6754bc;border-radius:20px;padding:3px 10px;font-size:15px}.rc-chip button{border:0;background:transparent;color:inherit;cursor:pointer;font-size:13px;padding:0 2px}.rc-chip-empty{font-size:12px;opacity:.7}.rc-pick{display:flex;flex-direction:column;gap:6px;margin-bottom:10px;min-width:0}.rc-opts{display:grid;gap:6px;margin-top:12px;border-top:1px solid #8884;padding-top:10px}.rc-opt{display:flex;gap:8px;align-items:flex-start;font-size:12px;margin:0!important}.mm-pick-list{max-height:300px;overflow:auto;display:grid;gap:6px;margin-top:8px}.mm-pick-item{display:flex;gap:8px;align-items:center;justify-content:space-between;border:1px solid #8884;border-radius:9px;padding:8px 10px;cursor:pointer;font-size:13px;min-width:0;overflow:hidden}.mm-pick-item:hover{border-color:#6754bc}.mm-pick-item .nm{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.mm-pick-item .sz{flex:0 0 auto}.mm-pick-item .sz{font-size:11px;opacity:.65}.mm-pick-empty{font-size:12px;opacity:.75;padding:8px}</style><div class="mm"><header class="mm-hero"><div><h2>📨 رسائلي</h2><div>تحكم في أوامرك الشخصية لكل رقم، واحفظ التعديلات من نفس البطاقة.</div></div><button class="mm-refresh" id="mm-refresh" type="button">↻ تحديث البيانات</button></header><section class="mm-card"><label>📱 رقم واتساب الذي تريد تعديله</label><select id="mm-phone"><option value="">اختر الرقم</option>${data.numbers.map(n=>`<option value="${e(n.number)}" ${phone===n.number?'selected':''}>${e(n.number)}</option>`).join('')}</select><div class="mut">${data.numbers.length?'هذه نفس إعدادات قسم رسائلي في البوت.':'لا توجد أرقام مرتبطة في حسابك.'}</div></section>${phone?'<section class="mm-card mm-guide"><h3>طريقة الاستخدام السريعة</h3><ol><li>اختر الميزة أو افتح «نسخ بالتفاعل».</li><li>اضبط الإيموجي والمصدر والهدف.</li><li>اضغط «حفظ إعدادات النسخ» وانتظر رسالة «تم الحفظ».</li></ol><div class="mut">لن تُعاد قراءة الصفحة تلقائياً أثناء التعديل؛ يمكنك استخدام «تحديث البيانات» يدوياً عند الحاجة.</div></section>':''}<div id="mm-sitegen"></div>${phone?`<div class="mm-grid">${features.map((f,i)=>`<section class="mm-card"><h3>${e(f.name)}</h3><div class="mut">${e(f.help)}</div><label>الكود</label><input id="cmd-${i}" value="${e(f.command)}" dir="auto"><label><input type="checkbox" id="enabled-${i}" ${f.enabled?'checked':''}> الميزة مفعّلة</label><button data-feature="${i}">حفظ</button></section>`).join('')}</div><section class="mm-card"><h3>⚡ الأكواد الخاصة</h3><div class="mut">الأوامر التي تكتبها أنت في واتساب، بأنواع المطابقة والرد الموجودة في البوت.</div>${(data.customCodes||[]).map((c,i)=>`<details><summary>${c.enabled===false?'⛔':'✅'} ${e(c.trigger)} · ${e(c.replyType||'text')}</summary><label>الكود</label><input id="ct-${i}" value="${e(c.trigger)}"><label>المطابقة</label><select id="cm-${i}">${opts([['exact','تطابق تام'],['contains','يحتوي'],['starts','يبدأ بـ'],['ends','ينتهي بـ']],c.matchType||'exact')}</select><label>نوع الرد</label><select id="cr-${i}">${opts([['text','نص'],['rotating','متناوب مفصول بـ ||'],['ai','ذكاء اصطناعي'],['image','بحث صور']],c.replyType||'text')}</select><label>محتوى الرد أو التعليمات</label><textarea id="cc-${i}">${e(c.replyContent)}</textarea><label><input id="ce-${i}" type="checkbox" ${c.enabled!==false?'checked':''}> مفعّل</label><div class="row"><button data-save-code="${i}">حفظ</button><button class="alt" data-del-code="${i}">حذف</button></div></details>`).join('')}<details><summary>＋ إضافة كود خاص</summary><label>الكود</label><input id="new-trigger" placeholder="!مرحبا"><label>المطابقة</label><select id="new-match">${opts([['exact','تطابق تام'],['contains','يحتوي'],['starts','يبدأ بـ'],['ends','ينتهي بـ']],'exact')}</select><label>نوع الرد</label><select id="new-type">${opts([['text','نص'],['rotating','متناوب مفصول بـ ||'],['ai','ذكاء اصطناعي'],['image','بحث صور']],'text')}</select><label>محتوى الرد أو التعليمات</label><textarea id="new-content"></textarea><button id="mm-add">إضافة</button></details></section><section class="mm-card"><h3>🔗 مجموعة تنزيل الروابط</h3><div class="mut">معرّف مجموعة واتساب المخصصة لتنزيل الروابط تلقائياً؛ اتركه فارغاً لإلغاء التحديد.</div><input id="mm-group" value="${e(data.linkVideoGroupJid)}" placeholder="…@g.us" dir="ltr"><button id="mm-group-save">حفظ المجموعة</button></section><section class="mm-card" id="mm-rc-card"><h3>📥 نسخ الرسالة عند التفاعل</h3><div class="mut">عندما تتفاعل بالإيموجي المختار على رسالة في مجموعة المصدر، ينسخها البوت إلى مجموعة الهدف. الإعدادات لا تُفعّل إلا بعد الضغط على زر الحفظ في الأسفل.</div><div class="rc-grid"><div class="rc-box"><div class="rc-t">1️⃣ اختر الإيموجي المشغّل</div><div id="mm-rc-chips" class="rc-chips"></div><div class="rc-row"><input id="mm-rc-emoji" placeholder="أضف إيموجياً… مثال: ❤️" maxlength="24"><button class="alt" id="mm-rc-emoji-add">➕ إضافة</button></div><div class="rc-row"><button class="alt rc-mini" data-emoji="📌">📌</button><button class="alt rc-mini" data-emoji="⭐">⭐</button><button class="alt rc-mini" data-emoji="❤️">❤️</button><button class="alt rc-mini" data-emoji="🔥">🔥</button><button class="alt rc-mini" data-emoji="👀">👀</button><button class="alt rc-mini" data-emoji="✅">✅</button><button class="alt rc-mini" data-emoji="😂">😂</button><button class="alt rc-mini" data-emoji="👍">👍</button></div><div class="rc-row"><button class="alt rc-mini" id="mm-rc-emoji-clear">🧹 إفراغ</button><button class="alt rc-mini" id="mm-rc-emoji-default">🔁 إرجاع 📌</button></div><div class="mut" id="mm-rc-emoji-hint"></div></div><div class="rc-box"><div class="rc-t">2️⃣ اختر المصدر والهدف</div><div class="rc-pick"><button class="alt" id="mm-rc-from-pick">📤 اختر مجموعة المصدر</button><span id="mm-rc-from-lab" class="mm-pick-lab">${e(data.reactCopy&&data.reactCopy.from?data.reactCopy.from:"أي مجموعة")}</span></div><input id="mm-rc-from" type="hidden" value="${e(data.reactCopy?data.reactCopy.from:"")}"><div class="rc-pick"><button class="alt" id="mm-rc-to-pick">📥 اختر مجموعة الهدف</button><span id="mm-rc-to-lab" class="mm-pick-lab">${e(data.reactCopy&&data.reactCopy.to?data.reactCopy.to:"غير محددة")}</span></div><input id="mm-rc-to" type="hidden" value="${e(data.reactCopy?data.reactCopy.to:"")}"><div class="mut">المثبَّتة 📌 تظهر أول القائمة، ويمكنك تثبيت أي مجموعة من داخل القائمة.</div></div></div><div id="mm-rc-picker" class="mm-picker" hidden><div class="mm-pick-h"><b id="mm-rc-picker-title">اختر مجموعة</b><span style="float:left;display:flex;gap:5px"><button class="alt" id="mm-rc-picker-refresh" style="padding:4px 8px">↻ تحديث</button><button class="alt" id="mm-rc-picker-x" style="padding:4px 10px">✖</button></span></div><input id="mm-rc-picker-q" placeholder="🔍 ابحث باسم المجموعة…"><div id="mm-rc-picker-list" class="mm-pick-list"></div></div><div class="rc-opts"><label class="rc-opt"><input type="checkbox" id="mm-rc-enabled"> تشغيل الميزة</label><label class="rc-opt"><input type="checkbox" id="mm-rc-viewonce"> إبقاء «عرض مرة واحدة» كما هو (اتركه فارغاً ليُفتح دائماً)</label><label class="rc-opt"><input type="checkbox" id="mm-rc-all"> السماح لكل الأعضاء بالتفاعل (وإلا المالك فقط)</label><label class="rc-opt"><input type="checkbox" id="mm-rc-delorig"> حذف الرسالة الأصلية بعد نسخها</label></div><div class="mm-savebar"><button id="mm-rc-save">💾 حفظ إعدادات النسخ</button><button class="alt" id="mm-rc-diag">🩺 لماذا لا تُنسخ؟</button><span id="mm-rc-save-state" class="mm-save-state">التغييرات غير محفوظة حتى تضغط «حفظ إعدادات النسخ».</span></div><pre id="mm-rc-diag-out" class="mut" style="white-space:pre-wrap;margin:8px 0 0"></pre><p id="mm-rc-result" class="mut"></p></section><section class="mm-card"><h3>🔑 رمز ربط رقم</h3><div class="mut">استخدمه فقط لرقم تملكه، ويتطلب جلسة واتساب نشطة مثل البوت.</div><input id="mm-pair-phone" placeholder="الرقم مع رمز الدولة" dir="ltr"><button id="mm-pair">طلب رمز الربط</button><p id="mm-pair-result" class="mut"></p></section>`:''}</div>`;
-  if(window.SiteGenUI) window.SiteGenUI.render(el('mm-sitegen'));
-  const act=async fn=>{try{await fn()}catch(err){toast('❌ '+err.message)}};
-  el('mm-refresh').onclick=()=>act(async()=>{if(rcDirty&&!confirm('لديك تغييرات غير محفوظة في نسخ الرسالة. هل تريد تحديث البيانات وفقدانها؟'))return;rcDirty=false;await refresh(v,q);toast('تم تحديث بيانات رسائلي')});
-  el('mm-phone').onchange=()=>act(async()=>{if(rcDirty&&!confirm('لديك تغييرات غير محفوظة في نسخ الرسالة. هل تريد تغيير الرقم وفقدانها؟')){el('mm-phone').value=phone;return}rcDirty=false;phone=value('mm-phone');await refresh(v,q)});if(!phone)return;
-  v.querySelectorAll('[data-feature]').forEach(btn=>btn.onclick=()=>act(async()=>{const i=Number(btn.dataset.feature);await api('/api/my-msgs/feature',{phone,id:features[i].id,command:value('cmd-'+i),enabled:el('enabled-'+i).checked});await fetchData();toast('تم حفظ الميزة')}));
-  v.querySelectorAll('[data-save-code]').forEach(btn=>btn.onclick=()=>act(async()=>{const i=Number(btn.dataset.saveCode);await api('/api/my-msgs/custom',{phone,id:data.customCodes[i].id,trigger:value('ct-'+i),matchType:value('cm-'+i),replyType:value('cr-'+i),replyContent:value('cc-'+i),enabled:el('ce-'+i).checked});await refresh(v,q);toast('تم حفظ الكود')}));
-  v.querySelectorAll('[data-del-code]').forEach(btn=>btn.onclick=()=>act(async()=>{if(!confirm('حذف الكود؟'))return;await api('/api/my-msgs/delete',{phone,id:data.customCodes[Number(btn.dataset.delCode)].id});await refresh(v,q);toast('تم الحذف')}));
-  el('mm-add').onclick=()=>act(async()=>{await api('/api/my-msgs/custom',{phone,trigger:value('new-trigger'),matchType:value('new-match'),replyType:value('new-type'),replyContent:value('new-content'),enabled:true});await refresh(v,q);toast('تمت الإضافة')});
-  el('mm-group-save').onclick=()=>act(async()=>{await api('/api/my-msgs/group',{phone,jid:value('mm-group')});await fetchData();toast('تم حفظ المجموعة')});
-  if(el('mm-rc-save'))el('mm-rc-save').onclick=async()=>{
-    const saveBtn=el('mm-rc-save'),saveState=el('mm-rc-save-state');
-    saveBtn.disabled=true;if(saveState)saveState.textContent='⏳ جارٍ حفظ إعدادات النسخ…';
-    try{
-      if(el('mm-rc-enabled').checked&&!value('mm-rc-to')){el('mm-rc-result').textContent='⚠️ اختر مجموعة الهدف أولاً قبل تشغيل الميزة.';if(saveState)saveState.textContent='⚠️ حدّد مجموعة الهدف أولاً.';return}
-      const r=await api('/api/my-msgs/react-copy',{phone,enabled:el('mm-rc-enabled').checked,emoji:rcEmojiValue(),from:value('mm-rc-from'),to:value('mm-rc-to'),viewOnce:el('mm-rc-viewonce').checked,allSenders:el('mm-rc-all').checked,deleteOriginal:el('mm-rc-delorig')&&el('mm-rc-delorig').checked});
-      await fetchData();
-      rcEmojis=String((r&&r.emoji)||rcEmojiValue()).split(/[\s,،]+/).filter(Boolean);rcPaintChips();
-      el('mm-rc-result').textContent=r&&r.ok?'✅ تم الحفظ — المشغّل: '+(r.emoji||'📌 (افتراضي)'):'⚠️ لم يتم الحفظ';
-      rcDirty=false;
-      if(saveState)saveState.textContent='✅ محفوظ الآن — آخر حفظ: '+new Date().toLocaleTimeString();
-      toast('تم حفظ إعدادات النسخ بالتفاعل');
-    }catch(err){el('mm-rc-result').textContent='❌ '+err.message;if(saveState)saveState.textContent='❌ لم يُحفظ: '+err.message}
-    finally{saveBtn.disabled=false}
-  };
-  // ───────── [RC-UI v8.22.0] إيموجي بشرائح + اختيار مجموعتين من قائمة حقيقية ─────────
-  let rcEmojis = String((data.reactCopy && data.reactCopy.emoji) || '').split(/[\s,،]+/).filter(Boolean);
-  let rcList = [], rcRole = 'from', rcGroupsAt = 0;
-  const rcNorm = x => String(x || '').replace(/[\uFE0E\uFE0F]/g, '').trim();
-  const rcEmojiValue = () => [...new Set(rcEmojis.map(rcNorm).filter(Boolean))].join(' ');
-  const rcMarkDirty = () => { rcDirty = true; const s = el('mm-rc-save-state'); if (s) s.textContent = '🟡 توجد تغييرات غير محفوظة — اضغط «حفظ إعدادات النسخ».'; };
-  const rcPaintChips = () => {
-    const box = el('mm-rc-chips');
-    if (!box) return;
-    box.innerHTML = rcEmojis.length
-      ? rcEmojis.map((em, i) => `<span class="rc-chip">${e(em)}<button data-rc-rm="${i}" title="حذف">✖</button></span>`).join('')
-      : '<span class="rc-chip-empty">لا إيموجي مخصص — سيُستخدم 📌 تلقائياً</span>';
-    box.querySelectorAll('[data-rc-rm]').forEach(b => b.onclick = () => { rcEmojis.splice(Number(b.dataset.rcRm), 1); rcPaintChips(); rcMarkDirty(); });
-    const hint = el('mm-rc-emoji-hint');
-    if (hint) hint.textContent = rcEmojis.length ? 'المشغّل الآن: ' + rcEmojiValue() : '⚠️ القائمة فارغة ⇒ سيُستخدم 📌 تلقائياً. أضف إيموجي لتغييره.';
-  };
-  const rcAddEmoji = em => { const v = rcNorm(em); if (!v) return; if (!rcEmojis.map(rcNorm).includes(v)) rcEmojis.push(v); rcPaintChips(); rcMarkDirty(); };
-  const rcSet = (role, id, name, dirty = true) => { el('mm-rc-' + role).value = id || ''; el('mm-rc-' + role + '-lab').textContent = id ? (name || id) : (role === 'from' ? 'أي مجموعة' : 'غير محددة'); if (dirty) rcMarkDirty(); };
-  const rcPaint = () => {
-    const box = el('mm-rc-picker-list'), q = value('mm-rc-picker-q').trim().toLowerCase();
-    const rows = rcList.filter(g => !q || String(g.subject).toLowerCase().includes(q));
-    box.innerHTML = rows.length
-      ? rows.map(g => `<div class="mm-pick-item" data-rc-id="${e(g.id)}" data-rc-name="${e(g.subject)}"><span class="nm" title="${e(g.subject)}">${g.pinned ? '📌 ' : ''}${e(String(g.subject).length > 34 ? String(g.subject).slice(0, 34) + '…' : g.subject)}</span><span class="sz">${g.size ? g.size + ' عضو' : ''}</span><button class="alt" data-rc-pin="${e(g.id)}" style="padding:2px 8px">${g.pinned ? '📌' : '☆'}</button></div>`).join('')
-      : '<div class="mm-pick-empty">لا نتائج مطابقة.</div>';
-    box.querySelectorAll('[data-rc-id]').forEach(row => row.onclick = ev => {
-      if (ev.target.closest('[data-rc-pin]')) return;
-      rcSet(rcRole, row.dataset.rcId, row.dataset.rcName);
-      el('mm-rc-picker').hidden = true;
-      el('mm-rc-result').textContent = '✅ تم اختيار «' + row.dataset.rcName + '» — اضغط «💾 حفظ الإعدادات» لتفعيله.';
+/* واجهة قسم «رسائلي» — إعدادات الأوامر لكل رقم، بلا نسخ بالتفاعل أو حالات */
+(function () {
+  'use strict';
+  if (window.MyMsgsUI) return;
+
+  let data = { numbers: [] };
+  let phone = '';
+  let root = null;
+
+  const el = (id) => root && root.querySelector('#' + id);
+  const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const value = (id) => el(id)?.value || '';
+  const opts = (items, selected) => items.map(([id, label]) => `<option value="${esc(id)}" ${id === selected ? 'selected' : ''}>${esc(label)}</option>`).join('');
+
+  async function api(path, body) {
+    const response = await fetch(path, body ? {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    } : {});
+    const json = await response.json().catch(() => ({}));
+    if (!response.ok || json.error) throw Error(json.error || `HTTP ${response.status}`);
+    return json;
+  }
+
+  async function fetchData() {
+    data = await api('/api/my-msgs/overview' + (phone ? '?phone=' + encodeURIComponent(phone) : ''));
+    if (!phone && data.numbers.length === 1) {
+      phone = data.numbers[0].number;
+      return fetchData();
+    }
+  }
+
+  function toast(message) {
+    const fn = window.toast;
+    if (typeof fn === 'function') fn(message);
+    else window.alert(message);
+  }
+
+  async function refresh(renderAgain = true) {
+    await fetchData();
+    if (renderAgain) render(root);
+  }
+
+  function render(host) {
+    root = host;
+    fetchData().then(() => draw()).catch((error) => {
+      root.innerHTML = `<div class="mm"><section class="mm-card"><h2>📨 رسائلي</h2><p class="mut">❌ ${esc(error.message)}</p></section></div>`;
     });
-    box.querySelectorAll('[data-rc-pin]').forEach(btn => btn.onclick = () => act(async () => { await api('/api/fw/groups/pin', { groupId: btn.dataset.rcPin }); await rcOpen(rcRole); }));
-  };
-  const rcOpen = async role => {
-    rcRole = role;
-    el('mm-rc-picker').hidden = false;
-    el('mm-rc-picker-title').textContent = 'اختر مجموعة ' + (role === 'from' ? 'المصدر' : 'الهدف');
-    el('mm-rc-picker-list').innerHTML = '<div class="mm-pick-empty">⏳ جارٍ جلب مجموعاتك من واتساب…</div>';
-    try {
-      if (rcList.length && Date.now() - rcGroupsAt < 60e3) { rcPaint(); return; }
-      const r = await api('/api/my-msgs/groups' + (phone ? '?phone=' + encodeURIComponent(phone) : ''));
-      rcList = (r && r.groups) || [];
-      rcGroupsAt = Date.now();
-      if (!rcList.length) { el('mm-rc-picker-list').innerHTML = '<div class="mm-pick-empty">⚠️ لا توجد مجموعات ظاهرة لهذا الرقم (متصل الآن: ' + (r && r.online ? 'نعم' : 'لا') + '). اضغط «↻ تحديث» بعد التأكد من اتصال الجلسة.</div>'; return; }
-      rcPaint();
-    } catch (err) { el('mm-rc-picker-list').innerHTML = '<div class="mm-pick-empty">❌ ' + e(err.message) + '</div>'; }
-  };
-  rcSet('from', value('mm-rc-from'), el('mm-rc-from-lab').textContent, false);
-  rcSet('to', value('mm-rc-to'), el('mm-rc-to-lab').textContent, false);
-  if (el('mm-rc-enabled')) el('mm-rc-enabled').checked = Boolean(data.reactCopy && data.reactCopy.enabled);
-  if (el('mm-rc-viewonce')) el('mm-rc-viewonce').checked = Boolean(data.reactCopy && data.reactCopy.viewOnce);
-  if (el('mm-rc-all')) el('mm-rc-all').checked = Boolean(data.reactCopy && data.reactCopy.allSenders);
-  rcPaintChips();
-  el('mm-rc-emoji-add').onclick = () => { const v = value('mm-rc-emoji'); if (v.trim()) { rcAddEmoji(v); el('mm-rc-emoji').value = ''; } };
-  el('mm-rc-emoji').onkeydown = ev => { if (ev.key === 'Enter') { ev.preventDefault(); el('mm-rc-emoji-add').click(); } };
-  v.querySelectorAll('[data-emoji]').forEach(b => b.onclick = () => rcAddEmoji(b.dataset.emoji));
-  el('mm-rc-emoji-clear').onclick = () => { rcEmojis = []; rcPaintChips(); rcMarkDirty(); };
-  el('mm-rc-emoji-default').onclick = () => { rcEmojis = ['📌']; rcPaintChips(); rcMarkDirty(); };
-  el('mm-rc-from-pick').onclick = () => rcOpen('from');
-  el('mm-rc-to-pick').onclick = () => rcOpen('to');
-  el('mm-rc-picker-x').onclick = () => { el('mm-rc-picker').hidden = true; };
-  el('mm-rc-picker-refresh').onclick = () => { rcGroupsAt = 0; rcOpen(rcRole); };
-  el('mm-rc-picker-q').oninput = () => rcPaint();
-  if (el('mm-rc-delorig')) el('mm-rc-delorig').checked = Boolean(data.reactCopy && data.reactCopy.deleteOriginal);
-  ['mm-rc-enabled','mm-rc-viewonce','mm-rc-all','mm-rc-delorig'].forEach(id => el(id)?.addEventListener('change', rcMarkDirty));
-  el('mm-rc-emoji')?.addEventListener('input', () => { if (value('mm-rc-emoji').trim()) rcMarkDirty(); });
-  if (el('mm-rc-diag')) el('mm-rc-diag').onclick = () => act(async () => {
-    const d = await api('/api/my-msgs/react-copy/diag' + (phone ? '?phone=' + encodeURIComponent(phone) : ''));
-    const lines = (d.recent || []).map(r => '• ' + new Date(r.at).toLocaleTimeString() + ' — ' + (r.emoji || '-') + ' من ' + String(r.reactor || '-').split('@')[0] + ' ⇒ ' + (r.matched ? '✅ نُسخت' : '⛔ ' + (r.reason === 'not-owner' ? 'ليس صاحب الحساب' : r.reason === 'emoji-mismatch' ? 'إيموجي غير مطابق' : r.reason === 'duplicate' ? 'مكرر' : r.reason || 'مرفوض')));
-    const vo = d.viewOnceCache || { items: 0, bytes: 0 };const st = d.store || { messages: 0, groups: 0, mediaItems: 0, mediaBytes: 0 };
-    el('mm-rc-diag-out').textContent = 'ذاكرة عرض-مرة: ' + vo.items + ' عنصر · ' + Math.round(vo.bytes / 1048576 * 10) / 10 + 'MB\n' + 'آخر طريقة تنزيل: ' + (d.lastMethod || '—') + '\nالمخزن الدائم: ' + st.messages + ' رسالة · ' + st.groups + ' مجموعة · ' + st.mediaItems + ' وسائط · ' + Math.round(st.mediaBytes / 1048576 * 10) / 10 + 'MB\n' + 'المصدر: ' + (d.from || 'أي مجموعة') + '\nالهدف: ' + (d.to || 'غير محدد') + '\nالإيموجي: ' + (d.emoji || '📌 (افتراضي)') + '\nمن يستطيع: ' + (d.allSenders ? 'كل الأعضاء' : 'المالك فقط') + '\n\nآخر التفاعلات:\n' + (lines.length ? lines.join('\n') : 'لا تفاعلات مرصودة بعد.') + (d.allSenders ? '' : '\n\nℹ️ إن كنت تتفاعل من رقم مختلف عن رقم البوت فعّل «السماح لكل الأعضاء».');
-  });
-  el('mm-pair').onclick=()=>act(async()=>{const result=await api('/api/my-msgs/pair',{phone:value('mm-pair-phone')});el('mm-pair-result').textContent='رمز الربط: '+result.code});
- }
- window.MyMsgsUI={render};
+  }
+
+  function draw() {
+    const features = data.features || [];
+    root.innerHTML = `<style>
+      .mm{display:grid;gap:14px;padding-bottom:35px}.mm-hero{padding:22px;border-radius:18px;background:linear-gradient(135deg,#1e5472,#4e3e91);color:#fff;display:flex;justify-content:space-between;gap:14px;align-items:flex-start}.mm-hero h2{margin:0 0 6px}.mm-card{border:1px solid #8884;border-radius:16px;padding:16px;background:var(--card,transparent)}.mm-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}.mm label{display:block;margin:8px 0 4px;font-size:12px}.mm input:not([type=checkbox]),.mm textarea,.mm select{box-sizing:border-box;width:100%;border:1px solid #8887;border-radius:9px;padding:9px;background:transparent;color:inherit;font:inherit}.mm textarea{min-height:65px}.mm button{border:0;border-radius:9px;background:#6754bc;color:white;padding:9px 12px;cursor:pointer;font:inherit}.mm button.alt{background:#817b9a}.mm .mut{font-size:12px;opacity:.76;line-height:1.7}.mm .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}.mm details{border-top:1px solid #8884;padding-top:10px;margin-top:10px}.mm summary{cursor:pointer}.mm-save{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px}
+    </style><div class="mm">
+      <header class="mm-hero"><div><h2>📨 رسائلي</h2><div>تحكم في أوامرك الشخصية لكل رقم، واحفظ التعديلات من نفس البطاقة.</div></div><button class="alt" id="mm-refresh" type="button">↻ تحديث</button></header>
+      <section class="mm-card"><label>📱 رقم واتساب</label><select id="mm-phone"><option value="">اختر الرقم</option>${(data.numbers || []).map((n) => `<option value="${esc(n.number)}" ${phone === n.number ? 'selected' : ''}>${esc(n.number)}</option>`).join('')}</select><p class="mut">${data.numbers?.length ? 'هذه إعدادات الأوامر الخاصة بالرقم المحدد.' : 'لا توجد أرقام مرتبطة في حسابك.'}</p></section>
+      ${phone ? `<section class="mm-card"><h3>🎨 إنشاء صورة عبر Meta AI</h3><p class="mut">لن تُعلن الواجهة النجاح ولن ترسل شيئاً قبل وصول bytes صورة فعلية.</p><label>وصف الصورة</label><textarea id="mm-ai-prompt" maxlength="2000" placeholder="مثال: مدينة مستقبلية فوق السحاب وقت الغروب"></textarea><label>وجهة الإرسال</label><input id="mm-ai-to" value="${esc(phone)}@s.whatsapp.net" dir="ltr"><div class="row"><button id="mm-ai-image" type="button">🖼️ إنشاء وإرسال</button><span id="mm-ai-state" class="mut">بانتظار الطلب.</span></div></section>` : ''}
+      ${phone ? `<div class="mm-grid">${features.map((f, i) => `<section class="mm-card"><h3>${esc(f.name)}</h3><p class="mut">${esc(f.help)}</p><label>الكود</label><input id="mm-cmd-${i}" value="${esc(f.command)}" dir="auto"><label><input type="checkbox" id="mm-enabled-${i}" ${f.enabled ? 'checked' : ''}> الميزة مفعّلة</label><button data-feature="${i}" type="button">حفظ</button></section>`).join('')}</div>
+      <section class="mm-card"><h3>⚡ الأكواد الخاصة</h3><p class="mut">أوامر إضافية تكتبها في واتساب.</p>${(data.customCodes || []).map((c, i) => `<details><summary>${c.enabled === false ? '⛔' : '✅'} ${esc(c.trigger)} · ${esc(c.replyType || 'text')}</summary><label>الكود</label><input id="mm-ct-${i}" value="${esc(c.trigger)}"><label>المطابقة</label><select id="mm-cm-${i}">${opts([['exact','تطابق تام'],['contains','يحتوي'],['starts','يبدأ بـ'],['ends','ينتهي بـ']], c.matchType || 'exact')}</select><label>نوع الرد</label><select id="mm-cr-${i}">${opts([['text','نص'],['rotating','متناوب'],['ai','ذكاء اصطناعي'],['image','بحث صور']], c.replyType || 'text')}</select><label>المحتوى</label><textarea id="mm-cc-${i}">${esc(c.replyContent)}</textarea><label><input id="mm-ce-${i}" type="checkbox" ${c.enabled !== false ? 'checked' : ''}> مفعّل</label><div class="row"><button data-save-code="${i}" type="button">حفظ</button><button class="alt" data-del-code="${i}" type="button">حذف</button></div></details>`).join('')}<details><summary>＋ إضافة كود</summary><label>الكود</label><input id="mm-new-trigger" placeholder="!مرحبا"><label>المطابقة</label><select id="mm-new-match">${opts([['exact','تطابق تام'],['contains','يحتوي'],['starts','يبدأ بـ'],['ends','ينتهي بـ']], 'exact')}</select><label>نوع الرد</label><select id="mm-new-type">${opts([['text','نص'],['rotating','متناوب'],['ai','ذكاء اصطناعي'],['image','بحث صور']], 'text')}</select><label>المحتوى</label><textarea id="mm-new-content"></textarea><button id="mm-add" type="button">إضافة</button></details></section>
+      <section class="mm-card"><h3>🔗 مجموعة تنزيل الروابط</h3><p class="mut">اترك المعرف فارغاً لإلغاء التحديد.</p><input id="mm-group" value="${esc(data.linkVideoGroupJid)}" placeholder="…@g.us" dir="ltr"><button id="mm-group-save" type="button">حفظ المجموعة</button></section>` : ''}
+      ${phone ? `<section class="mm-card"><h3>🔑 رمز ربط رقم</h3><p class="mut">يتطلب جلسة واتساب نشطة.</p><input id="mm-pair-phone" placeholder="الرقم مع رمز الدولة" dir="ltr"><button id="mm-pair" type="button">طلب رمز الربط</button><p id="mm-pair-result" class="mut"></p></section>` : ''}
+    </div>`;
+    wire();
+  }
+
+  function wire() {
+    el('mm-refresh')?.addEventListener('click', () => refresh());
+    el('mm-phone')?.addEventListener('change', () => { phone = value('mm-phone'); refresh(); });
+    el('mm-ai-image')?.addEventListener('click', async () => {
+      const button = el('mm-ai-image');
+      const state = el('mm-ai-state');
+      button.disabled = true; state.textContent = '⏳ جارٍ انتظار صورة فعلية…';
+      try {
+        const result = await api('/api/my-msgs/ai-image', { phone, prompt: value('mm-ai-prompt'), to: value('mm-ai-to') });
+        state.textContent = `✅ وصلت صورة فعلية (${result.bytes} bytes)`;
+      } catch (error) { state.textContent = '❌ ' + error.message; }
+      finally { button.disabled = false; }
+    });
+    root.querySelectorAll('[data-feature]').forEach((button) => button.addEventListener('click', async () => {
+      const i = Number(button.dataset.feature);
+      try { await api('/api/my-msgs/feature', { phone, id: data.features[i].id, command: value('mm-cmd-' + i), enabled: !!el('mm-enabled-' + i).checked }); await refresh(); toast('تم حفظ الميزة'); }
+      catch (error) { toast('❌ ' + error.message); }
+    }));
+    root.querySelectorAll('[data-save-code]').forEach((button) => button.addEventListener('click', async () => {
+      const i = Number(button.dataset.saveCode), code = data.customCodes[i];
+      try { await api('/api/my-msgs/custom', { phone, id: code.id, trigger: value('mm-ct-' + i), matchType: value('mm-cm-' + i), replyType: value('mm-cr-' + i), replyContent: value('mm-cc-' + i), enabled: !!el('mm-ce-' + i).checked }); await refresh(); toast('تم حفظ الكود'); }
+      catch (error) { toast('❌ ' + error.message); }
+    }));
+    root.querySelectorAll('[data-del-code]').forEach((button) => button.addEventListener('click', async () => {
+      const i = Number(button.dataset.delCode);
+      if (!window.confirm('حذف الكود؟')) return;
+      try { await api('/api/my-msgs/delete', { phone, id: data.customCodes[i].id }); await refresh(); toast('تم الحذف'); }
+      catch (error) { toast('❌ ' + error.message); }
+    }));
+    el('mm-add')?.addEventListener('click', async () => {
+      try { await api('/api/my-msgs/custom', { phone, trigger: value('mm-new-trigger'), matchType: value('mm-new-match'), replyType: value('mm-new-type'), replyContent: value('mm-new-content'), enabled: true }); await refresh(); toast('تمت الإضافة'); }
+      catch (error) { toast('❌ ' + error.message); }
+    });
+    el('mm-group-save')?.addEventListener('click', async () => {
+      try { await api('/api/my-msgs/group', { phone, jid: value('mm-group') }); await refresh(); toast('تم حفظ المجموعة'); }
+      catch (error) { toast('❌ ' + error.message); }
+    });
+    el('mm-pair')?.addEventListener('click', async () => {
+      try { const result = await api('/api/my-msgs/pair', { phone: value('mm-pair-phone') }); el('mm-pair-result').textContent = 'رمز الربط: ' + result.code; }
+      catch (error) { el('mm-pair-result').textContent = '❌ ' + error.message; }
+    });
+  }
+
+  window.MyMsgsUI = { render };
 })();

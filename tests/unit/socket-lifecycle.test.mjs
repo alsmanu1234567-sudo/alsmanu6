@@ -50,6 +50,7 @@ test("teardownSocket clears only queued work belonging to the disconnected socke
 
   assert.equal(teardownSocket(first, userId), 1);
   assert.equal(first.ev.listenerCount("messages.upsert"), 0);
+  assert.equal(first.ev.listenerCount("connection.update"), 0);
   assert.equal(second.ev.listenerCount("messages.upsert"), 1);
 
   release();
@@ -58,4 +59,5 @@ test("teardownSocket clears only queued work belonging to the disconnected socke
   assert.equal(secondHandled, 1, "the second socket's queued message survived");
 
   assert.equal(teardownSocket(second, userId), 1);
+  assert.equal(second.ev.listenerCount("connection.update"), 0);
 });

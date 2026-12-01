@@ -17,7 +17,7 @@ export function setDeps(d) {
 }
 
 export async function handleTextMessage(bot2, msg) {
-  const { getUser, saveUser, getState, setState, clearState, DEVELOPER_ID, BOT_USERNAME, DEVELOPER_NAME, inMemoryDB, TIER_NAMES, setDynamicPrice, mainMenuKeyboard, cancelKeyboard, personsMenuKeyboard, callsMenuKeyboard, securityMenuKeyboard, bridgeMenuKeyboard, scheduleMenuKeyboard, replyTargetKeyboard, handleStart, handleHelp, showConnect, handleLinkQr, handleLinkNumber, handleAddReply2, showPoints, showFeatures, handleNumbersMenu, handleAiMenu, showReplies2, handleNumberStateInput, handleAutoReplyTextInput, handleGithubTextInput2, handleGroupsTextInput, handleStatusTextInput2, handleMyMsgsTextInput2, handleTextEditInput, handleChannelGuardInput, handleDevTexts, handleDevChannels, handleDevKeepalive, sendDevPanel, sendDevUsers, sendDevStats, sendDevErrors, sendDevInbox, sendDevEconomy, sendUserProfile, showInfo, showReplies, handleAddReply, handleGodMode, handleImpersonate, handleModifyPoints, handleGrantFeature, handleRevokeFeature, handleBanUser, handleUnbanUser, handleDeleteUser, handlePersonPicV2 } = _deps;
+  const { getUser, saveUser, getState, setState, clearState, DEVELOPER_ID, BOT_USERNAME, DEVELOPER_NAME, inMemoryDB, TIER_NAMES, setDynamicPrice, mainMenuKeyboard, cancelKeyboard, personsMenuKeyboard, callsMenuKeyboard, securityMenuKeyboard, bridgeMenuKeyboard, scheduleMenuKeyboard, replyTargetKeyboard, handleStart, handleHelp, showConnect, handleLinkQr, handleLinkNumber, handleAddReply2, showPoints, showFeatures, handleNumbersMenu, handleAiMenu, showReplies2, handleNumberStateInput, handleAutoReplyTextInput, handlePersonsTextInput, handleGithubTextInput2, handleGroupsTextInput, handleStatusTextInput2, handleMyMsgsTextInput2, handleTextEditInput, handleChannelGuardInput, handleDevTexts, handleDevChannels, handleDevKeepalive, sendDevPanel, sendDevUsers, sendDevStats, sendDevErrors, sendDevInbox, sendDevEconomy, sendUserProfile, showInfo, showReplies, handleAddReply, handleGodMode, handleImpersonate, handleModifyPoints, handleGrantFeature, handleRevokeFeature, handleBanUser, handleUnbanUser, handleDeleteUser, handlePersonPicV2 } = _deps;
   const chatId = msg.chat.id;
   const userId = String(msg.from?.id);
   const text = msg.text || "";
@@ -60,7 +60,7 @@ export async function handleTextMessage(bot2, msg) {
     const handledGh = await handleGithubTextInput2(bot2, chatId, userId, text, state);
     if (handledGh) return;
   }
-  const handled = await handleAutoReplyTextInput(bot2, chatId, userId, text, state) || await handleGroupsTextInput(bot2, chatId, userId, text, state) || await handleNumberStateInput(bot2, chatId, userId, text, state) || await handleTextEditInput(bot2, chatId, userId, text, state) || await handleChannelGuardInput(bot2, chatId, userId, text, state);
+  const handled = await handlePersonsTextInput?.(bot2, chatId, userId, text, state) || await handleAutoReplyTextInput(bot2, chatId, userId, text, state) || await handleGroupsTextInput(bot2, chatId, userId, text, state) || await handleNumberStateInput(bot2, chatId, userId, text, state) || await handleTextEditInput(bot2, chatId, userId, text, state) || await handleChannelGuardInput(bot2, chatId, userId, text, state);
   if (handled) return;
 
   // ── [PATCH_PHASE6_STATE_SWITCH_EXTRACTED] State Switch Handler ────────────

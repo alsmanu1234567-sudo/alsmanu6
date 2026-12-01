@@ -13,6 +13,7 @@ const interactive = (type, config) => ({ replyType: type, replyContent: JSON.str
 const TEMPLATES = [
   {
     id: 'menu',
+    category: 'قوائم وأزرار',
     name: 'قائمة رئيسية بأزرار',
     icon: '🟣',
     description: 'رسالة ترحيب + 3 أزرار، وزر «خدماتنا» يفتح خطوة ثانية.',
@@ -43,6 +44,7 @@ const TEMPLATES = [
   },
   {
     id: 'contact',
+    category: 'قوائم وأزرار',
     name: 'بطاقة تواصل',
     icon: '📞',
     description: 'رقم، اتصال مباشر، رابط واتساب، ونسخ الرقم بضغطة.',
@@ -62,6 +64,7 @@ const TEMPLATES = [
   },
   {
     id: 'hours',
+    category: 'قوائم وأزرار',
     name: 'أوقات العمل',
     icon: '🕐',
     description: 'أوقات العمل مع زر نسخ العنوان.',
@@ -80,6 +83,7 @@ const TEMPLATES = [
   },
   {
     id: 'faq',
+    category: 'دعم وخدمة',
     name: 'أسئلة شائعة (متعددة الخطوات)',
     icon: '🔁',
     description: '3 أسئلة، وكل سؤال يفتح جوابه بأزرار رجوع.',
@@ -104,6 +108,7 @@ const TEMPLATES = [
   },
   {
     id: 'order',
+    category: 'مبيعات',
     name: 'خطوات طلب',
     icon: '🛒',
     description: 'اختيار الفئة ثم تأكيد الطلب بخطوتين.',
@@ -126,6 +131,7 @@ const TEMPLATES = [
   },
   {
     id: 'products',
+    category: 'مبيعات',
     name: 'بطاقات منتجات',
     icon: '🃏',
     description: '3 بطاقات قابلة للتمرير — أضف صورها من المعرض.',
@@ -147,6 +153,7 @@ const TEMPLATES = [
   },
   {
     id: 'welcome',
+    category: 'ترحيب',
     name: 'ترحيب بالعضو',
     icon: '👋',
     description: 'رسالة ترحيب نصية بالمتغيرات — أضف صورة إن أردت.',
@@ -160,6 +167,7 @@ const TEMPLATES = [
   },
   {
     id: 'prices',
+    category: 'مبيعات',
     name: 'قائمة أسعار',
     icon: '💵',
     description: 'قائمة منسدلة بالأسعار (حتى 9 خيارات).',
@@ -177,18 +185,169 @@ const TEMPLATES = [
       }),
     },
   },
+  {
+    id: 'ai',
+    category: 'ذكاء وأتمتة',
+    name: 'رد ذكي مختصر',
+    icon: '✦',
+    description: 'يمرر السؤال إلى الذكاء الاصطناعي مع تعليمات عربية واضحة.',
+    patch: {
+      trigger: 'اسألني', triggerType: 'contains', folder: 'ذكاء', replyType: 'ai',
+      replyContent: 'أجب بالعربية باختصار وبأسلوب ودود. لا تذكر أنك نموذج ذكاء اصطناعي إلا إذا سُئلت مباشرة.',
+    },
+  },
+  {
+    id: 'reaction',
+    category: 'تفاعل',
+    name: 'تفاعل بإعجاب',
+    icon: '❤️',
+    description: 'يرسل تفاعلاً عند وصول المفتاح المطابق.',
+    patch: { trigger: 'شكراً', triggerType: 'contains', folder: 'تفاعل', replyType: 'reaction', replyContent: '❤️' },
+  },
+  {
+    id: 'rotating',
+    category: 'نصوص متقدمة',
+    name: 'رسائل متناوبة',
+    icon: '🔄',
+    description: 'يبدّل بين عدة رسائل في كل مرة.',
+    patch: {
+      trigger: 'متاح', triggerType: 'contains', folder: 'نصوص', replyType: 'rotating',
+      replyContent: 'متاح الآن', rotatingMessages: ['نعم، الخدمة متاحة الآن ✅', 'أهلاً بك، يسعدنا خدمتك 🌟', 'تفضل، نحن جاهزون لمساعدتك.'],
+    },
+  },
+  {
+    id: 'morphing',
+    category: 'نصوص متقدمة',
+    name: 'رسالة تتطور',
+    icon: '🪄',
+    description: 'يُظهر رسالة ثم يعدّلها على مراحل.',
+    patch: {
+      trigger: 'جاري', triggerType: 'exact', folder: 'نصوص', replyType: 'morphing',
+      replyContent: '⏳ جارٍ تجهيز طلبك…',
+      morphEdits: [{ delaySeconds: 2, text: '✅ تم تجهيز طلبك.' }],
+    },
+  },
+  {
+    id: 'button_url',
+    category: 'قوائم وأزرار',
+    name: 'أزرار روابط',
+    icon: '🔗',
+    description: 'رسالة مع روابط خارجية واضحة وآمنة.',
+    patch: {
+      trigger: 'روابطنا', triggerType: 'contains', folder: 'قوائم', replyType: 'button_url',
+      ...interactive('button_url', { text: 'تفضل بزيارة روابطنا:', entries: [
+        { label: 'الموقع الإلكتروني', type: 'url', value: 'https://example.com' },
+        { label: 'واتساب', type: 'url', value: 'https://wa.me/249000000000' },
+      ] }),
+    },
+  },
+  {
+    id: 'button_list',
+    category: 'قوائم وأزرار',
+    name: 'قائمة خدمات',
+    icon: '📋',
+    description: 'قائمة خيارات كبيرة مناسبة للخدمات والأسعار.',
+    patch: {
+      trigger: 'الخدمات', triggerType: 'contains', folder: 'قوائم', replyType: 'button_list',
+      ...interactive('button_list', { text: 'اختر الخدمة المطلوبة:', entries: [
+        { label: 'الدعم الفني', value: 'سيتواصل معك فريق الدعم.' },
+        { label: 'الأسعار', value: 'اكتب «الاسعار» لرؤية القائمة.' },
+        { label: 'التواصل', value: 'اكتب «تواصل» لإظهار بيانات التواصل.' },
+      ] }),
+    },
+  },
+  {
+    id: 'xo',
+    category: 'ألعاب',
+    name: 'لعبة XO',
+    icon: '🎮',
+    description: 'يبدأ لعبة XO برسالة مفتاح بسيطة.',
+    patch: { trigger: 'xo', triggerType: 'exact', folder: 'ألعاب', replyType: 'xo', replyContent: '__xo_game__' },
+  },
+  {
+    id: 'xo_ultra',
+    category: 'ألعاب',
+    name: 'XO ضد البوت',
+    icon: '🤖',
+    description: 'نسخة نافذة من XO ضد البوت مع رابط بديل.',
+    patch: { trigger: 'لعبة', triggerType: 'exact', folder: 'ألعاب', replyType: 'xo_ultra', replyContent: '__xo_ultra__', xoFallbackEnabled: true, xoFallbackText: 'افتح اللعبة من هنا: _get' },
+  },
+  {
+    id: 'xo_multi',
+    category: 'ألعاب',
+    name: 'XO بين شخصين',
+    icon: '🆚',
+    description: 'يدخل أول لاعبين يضغطان الزر في المجموعة.',
+    patch: { trigger: 'تحدي', triggerType: 'exact', folder: 'ألعاب', replyType: 'xo_multi', replyContent: '__xo_multi__', xoFallbackEnabled: true, xoFallbackText: 'افتح اللعبة من هنا: _get' },
+  },
+  {
+    id: 'ludo',
+    category: 'ألعاب',
+    name: 'لودو جماعية',
+    icon: '🎲',
+    description: 'لودو من لاعبين إلى أربعة لاعبين.',
+    patch: { trigger: 'لودو', triggerType: 'exact', folder: 'ألعاب', replyType: 'ludo', replyContent: '__ludo__', xoFallbackEnabled: true, xoFallbackText: 'افتح اللعبة من هنا: _get' },
+  },
+  {
+    id: 'image',
+    category: 'وسائط',
+    name: 'رد بصورة',
+    icon: '🖼️',
+    description: 'قالب صورة فارغ؛ اختر الملف من جهازك قبل الحفظ.',
+    patch: { trigger: 'صورة', triggerType: 'exact', folder: 'وسائط', replyType: 'image', replyContent: '' },
+  },
+  {
+    id: 'video',
+    category: 'وسائط',
+    name: 'رد بفيديو',
+    icon: '🎬',
+    description: 'قالب فيديو فارغ؛ اختر الملف من جهازك قبل الحفظ.',
+    patch: { trigger: 'فيديو', triggerType: 'exact', folder: 'وسائط', replyType: 'video', replyContent: '' },
+  },
+  {
+    id: 'audio',
+    category: 'وسائط',
+    name: 'رد بصوت',
+    icon: '🎧',
+    description: 'قالب صوت فارغ؛ اختر الملف من جهازك قبل الحفظ.',
+    patch: { trigger: 'صوت', triggerType: 'exact', folder: 'وسائط', replyType: 'audio', replyContent: '' },
+  },
+  {
+    id: 'document',
+    category: 'وسائط',
+    name: 'رد بملف',
+    icon: '📎',
+    description: 'قالب ملف فارغ؛ اختر المستند من جهازك قبل الحفظ.',
+    patch: { trigger: 'ملف', triggerType: 'exact', folder: 'وسائط', replyType: 'document', replyContent: '' },
+  },
+  {
+    id: 'sticker',
+    category: 'وسائط',
+    name: 'رد بملصق',
+    icon: '✨',
+    description: 'قالب ملصق WebP؛ اختر الملصق من جهازك قبل الحفظ.',
+    patch: { trigger: 'ملصق', triggerType: 'exact', folder: 'وسائط', replyType: 'sticker', replyContent: '' },
+  },
 ];
 
-export function listTemplates() {
-  return TEMPLATES.map(({ id, name, icon, description, patch }) => ({
+// نحافظ على ترتيب/واجهة القوالب القديمة للمستهلكين البرمجيين، بينما تطلب
+// لوحة الويب explicitly كل القوالب عبر { all: true }.
+const LEGACY_TEMPLATE_IDS = new Set(['menu', 'contact', 'hours', 'faq', 'order', 'products', 'welcome', 'prices']);
+export function listTemplates({ all = false } = {}) {
+  const source = all ? TEMPLATES : TEMPLATES.filter((template) => LEGACY_TEMPLATE_IDS.has(template.id));
+  return source.map((template) => {
+    const { id, name, icon, description, category = 'أخرى', patch } = template;
+    return {
     id,
     name,
     icon,
     description,
+    category,
     replyType: patch.replyType || 'text',
     trigger: patch.trigger || '',
     folder: patch.folder || '',
-  }));
+    };
+  });
 }
 
 export function getTemplate(id) {
@@ -206,6 +365,9 @@ export function applyTemplate(id) {
 /** يتحقق أن القالب صالح فعلاً (يُستخدم في الاختبارات وعند إضافة قوالب جديدة). */
 export function validateTemplate(id) {
   const patch = applyTemplate(id);
+  if (['image', 'video', 'audio', 'document', 'sticker'].includes(patch.replyType)) {
+    return { id, replyType: patch.replyType, requiresUpload: true };
+  }
   if (patch.replyType === 'carousel') {
     const config = validateCarousel(patch.replyContent);
     return { id, replyType: 'carousel', cards: config.cards.length };

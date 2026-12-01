@@ -1,7 +1,7 @@
 // tests/unit/chat-live.test.mjs — [v8.50.0] بثّ لحظي + مؤشرات قراءة
 import test from "node:test";
 import assert from "node:assert/strict";
-import { recordMessage, listMessages, setAck, chatEvents, _resetChatLog } from "../../dist/lib/chat-log.mjs";
+import { recordMessage, listMessages, setAck, sockFor, chatEvents, _resetChatLog } from "../../dist/lib/chat-log.mjs";
 
 const UID = "7428421245";
 const JID = "120363430195644002@g.us";
@@ -92,4 +92,15 @@ test("البثّ اللحظي يحمل المُعرّف الموحّد", () => {
   }
   assert.equal(got.length, 1);
   assert.equal(got[0].uid, UID, "يجب أن يحمل المُعرّف الموحّد ليطابق فلتر SSE");
+});
+
+test("sockFor يعزل سوكت المجموعة حسب الرقم عند تعدد الأرقام", () => {
+  _resetChatLog();
+  const a = { user: { id: "249900000001@s.whatsapp.net" } };
+  const b = { user: { id: "249900000002:7@s.whatsapp.net" } };
+  recordMessage(UID, JID, msg("N1", "من الرقم الأول", false), { sock: a });
+  recordMessage(UID, JID, msg("N2", "من الرقم الثاني", false), { sock: b });
+  assert.equal(sockFor(UID, JID, "+249900000001"), a);
+  assert.equal(sockFor(UID, JID, "249900000002"), b);
+  assert.equal(sockFor(UID, JID), b, "الاستدعاء القديم يبقى متوافقاً ويستخدم آخر سوكت");
 });

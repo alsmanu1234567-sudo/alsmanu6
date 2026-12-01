@@ -1,6 +1,23 @@
 (() => {
   const types={text:'نص',ai:'ذكاء اصطناعي',reaction:'تفاعل بإيموجي',rotating:'رسائل متناوبة',morphing:'رسالة تتعدّل',xo:'لعبة X و O بأزرار',xo_ultra:'XO نافذة ضد البوت',xo_multi:'XO نافذة بين شخصين',ludo:'لودو رويال جماعية',button_quick:'رد بأزرار سريعة',button_list:'قائمة خيارات',button_url:'أزرار روابط',carousel:'بطاقات تمرير',image:'صورة',video:'فيديو',audio:'صوت',document:'ملف',sticker:'ملصق WebP'};
   const media=['image','video','audio','document','sticker'];
+  const templateCategories=['الكل','ترحيب','قوائم وأزرار','دعم وخدمة','مبيعات','ذكاء وأتمتة','تفاعل','نصوص متقدمة','ألعاب','وسائط','أخرى'];
+  const templateCategory=(t)=>t?.category||({text:'نصوص',ai:'ذكاء وأتمتة',reaction:'تفاعل',rotating:'نصوص متقدمة',morphing:'نصوص متقدمة',xo:'ألعاب',xo_ultra:'ألعاب',xo_multi:'ألعاب',ludo:'ألعاب',button_quick:'قوائم وأزرار',button_list:'قوائم وأزرار',button_url:'قوائم وأزرار',carousel:'مبيعات',image:'وسائط',video:'وسائط',audio:'وسائط',document:'وسائط',sticker:'وسائط'}[t?.replyType]||'أخرى');
+  function replyPreview(r){
+    const type=r?.replyType||'text', raw=String(r?.replyContent||'');
+    if(type==='ai')return raw==='__ai_default__'||!raw?'يرد بالذكاء الافتراضي':raw;
+    if(type==='reaction')return raw?`تفاعل: ${raw}`:'تفاعل بإيموجي';
+    if(type==='rotating')return (r.rotatingMessages||[]).filter(Boolean).join('  ·  ')||raw;
+    if(type==='morphing')return raw||'رسالة تتعدّل على مراحل';
+    if(type.startsWith('button_')){try{const c=JSON.parse(raw||'{}');const labels=(c.entries||[]).map(x=>x.label).filter(Boolean).join(' · ');return [c.text,labels?`الأزرار: ${labels}`:''].filter(Boolean).join(' — ')||'رسالة تفاعلية';}catch{return 'رسالة تفاعلية';}}
+    if(type==='carousel'){try{const c=JSON.parse(raw||'{}');return `${c.caption||'بطاقات تمرير'} · ${(c.cards||[]).length} بطاقات`;}catch{return 'بطاقات تمرير';}}
+    if(media.includes(type))return raw.startsWith('local:')?'ملف محفوظ وجاهز للإرسال':'يحتاج اختيار ملف من جهازك';
+    return raw.replace(/\s+/g,' ').trim()||'بدون نص ظاهر';
+  }
+  function replyImageHtml(r,cls='ar-card-image'){
+    if(!String(r?.imageRef||'').startsWith('local:'))return '';
+    return `<img class="${cls}" loading="lazy" alt="صورة الرد" src="/api/replies/image?ref=${encodeURIComponent(r.imageRef)}&token=${encodeURIComponent(typeof TOKEN==='string'?TOKEN:'')}">`;
+  }
   let entries=[],numbers=[],host=null,loading=false,loaded=false,editing=null;
   let picks=new Set(),filterType='',filterState='',filterFolder='';
   const $=(id)=>document.getElementById(id), e=x=>esc(String(x??''));
@@ -41,7 +58,7 @@
       <div class="ar-bulkbar ${pickedIds.size?'show':''}" id="arBulkBar"><strong>${pickedIds.size} محدد</strong><div>
         <button data-bulk="enable">تفعيل</button><button data-bulk="disable">إيقاف</button><button data-bulk="duplicate">تكرار</button><button data-bulk="folder">📁 مجلد</button><button data-bulk="addButton">＋ زر</button><button class="danger" data-bulk="delete">حذف</button><button data-bulk="clear">إلغاء التحديد</button></div></div>
       <div class="ar-list-header"><strong>ردودك</strong><span>${visible.length} نتيجة${folders.length?` · ${folders.length} مجلد`:''}</span></div>
-      ${visible.length?visible.map(r=>`<article class="ar-card"><div class="ar-card-head"><label class="ar-pick-wrap"><input type="checkbox" class="ar-pick" data-pick="${e(r.id)}" ${picks.has(String(r.id))?'checked':''}></label><div class="ar-icon">${r.replyType==='ai'?'✦':r.replyType?.startsWith('xo')?'🎮':r.replyType?.startsWith('button_')?'🔘':r.replyType==='carousel'?'🃏':'💬'}</div><div class="ar-card-name"><strong>${e(r.trigger)}</strong><small>${e(types[r.replyType]||r.replyType||'نص')} · ${e(({all:'الجميع',self:'رسائلي',specific:'شخص محدد',multiple:'عدة أشخاص'})[r.target]||'الجميع')} · ${e(({both:'الكل',private:'خاص',groups:'مجموعات',group:'مجموعات'})[r.scope]||'الكل')}${r.folder?` · 📁 ${e(r.folder)}`:''}</small></div><span class="ar-status ${r.isActive?'on':''}">${r.isActive?'مفعّل':'متوقف'}</span></div><div class="ar-card-foot"><span>📊 ${Number(r.usage||0)} استخدام</span><div><button data-action="edit" data-id="${e(r.id)}">تعديل</button><button data-action="toggle" data-id="${e(r.id)}">${r.isActive?'إيقاف':'تفعيل'}</button><button data-action="duplicate" data-id="${e(r.id)}">نسخ</button><button class="danger" data-action="delete" data-id="${e(r.id)}">حذف</button></div></div></article>`).join(''):'<div class="ar-empty">✦<strong>لا توجد ردود مطابقة</strong><span>أضف ردك الأول أو جرّب كلمة بحث أو فلتر آخر.</span></div>'}`;
+      ${visible.length?visible.map(r=>`<article class="ar-card"><div class="ar-card-head"><label class="ar-pick-wrap"><input type="checkbox" class="ar-pick" data-pick="${e(r.id)}" ${picks.has(String(r.id))?'checked':''}></label><div class="ar-icon">${r.replyType==='ai'?'✦':r.replyType?.startsWith('xo')||r.replyType==='ludo'?'🎮':r.replyType?.startsWith('button_')?'🔘':r.replyType==='carousel'?'🃏':media.includes(r.replyType)?'🖼️':'💬'}</div><div class="ar-card-name"><strong>${e(r.trigger)}</strong><small>${e(types[r.replyType]||r.replyType||'نص')} · ${e(({all:'الجميع — يشمل رسائلي أنا',self:'رسائلي أنا',specific:'شخص محدد',multiple:'عدة أشخاص'})[r.target]||'الجميع — يشمل رسائلي أنا')} · ${e(({both:'الكل',private:'خاص',groups:'مجموعات',group:'مجموعات'})[r.scope]||'الكل')}${r.folder?` · 📁 ${e(r.folder)}`:''}</small></div><span class="ar-status ${r.isActive?'on':''}">${r.isActive?'مفعّل':'متوقف'}</span></div><div class="ar-card-content">${replyImageHtml(r)}<p>${e(replyPreview(r))}</p></div><div class="ar-card-foot"><span>📊 ${Number(r.usage||0)} استخدام</span><div><button data-action="edit" data-id="${e(r.id)}">تعديل</button><button data-action="toggle" data-id="${e(r.id)}">${r.isActive?'إيقاف':'تفعيل'}</button><button data-action="duplicate" data-id="${e(r.id)}">نسخ</button><button class="danger" data-action="delete" data-id="${e(r.id)}">حذف</button></div></div></article>`).join(''):'<div class="ar-empty">✦<strong>لا توجد ردود مطابقة</strong><span>أضف ردك الأول أو جرّب كلمة بحث أو فلتر آخر.</span></div>'}`;
     click('arNew',()=>openEditor());click('arRefresh',async()=>{try{await refresh();render(host,Q);toast('✅ تم تحديث الردود')}catch{}});
     click('arSettings',openSettings); click('arGeneral',openGeneral); click('arTyping',openTyping); click('arGuide',openGuide);
     click('arOn',()=>bulk(true));click('arOff',()=>bulk(false));click('arExport',exportJson);click('arImport',()=>$('arImportFile').click());
@@ -243,7 +260,7 @@
   let cardFileMap=new WeakMap();   // صورة كل بطاقة اختارها المستخدم
 
   const BTN_TYPE_LABELS={quick:'رد',copy:'نسخ نص',call:'اتصال',url:'رابط'};
-  let templateCache=null;
+  let templateCache=null,arTemplates=[];
   let editingSteps={};
   function stepList(){
     const dom=[...document.querySelectorAll('#arSteps .ar-step')];
@@ -419,6 +436,8 @@
     const box=$('arPreview');if(!box)return;
     const type=$('arType')?.value||'text';
     const img=document.querySelector('#arImagePreview img')?.getAttribute('src')||'';
+    const mediaFile=$('arFile')?.files?.[0];
+    const mediaPreview=(type==='image'&&mediaFile&&/^image\//.test(mediaFile.type))?URL.createObjectURL(mediaFile):'';
     let html='';
     if(type.startsWith('button_')){
       const entries=readBtnRows();
@@ -428,24 +447,35 @@
       html=`<div class="pv-bubble"><div class="pv-text">${e($('arCarouselCaption')?.value||'')||'<span class="pv-muted">نص الرسالة…</span>'}</div><div class="pv-cards">${cards.map((c,i)=>{const im=document.querySelector(`.ar-carousel-card[data-card="${i}"] .cc-image-preview img`)?.getAttribute('src')||'';return `<div class="pv-card">${im?`<img class="pv-img" src="${im}">`:''}<b>${e(c.title||'بطاقة')}</b><span>${e(c.body||'')}</span><div class="pv-btns">${(c.buttons||[]).map(b=>`<div class="pv-btn">${e(b.label||'زر')}</div>`).join('')||'<div class="pv-muted">لا أزرار</div>'}</div></div>`}).join('')}</div><div class="pv-foot">${e($('arCarouselFooter')?.value||'')}</div></div>`;
     }else{
       const text=$('arContent')?.value||'';
-      html=`<div class="pv-bubble">${img?`<img class="pv-img" src="${img}">`:''}<div class="pv-text">${e(text)||'<span class="pv-muted">اكتب نص الرد…</span>'}</div></div>`;
+      const shownImage=img||mediaPreview;
+      html=`<div class="pv-bubble">${shownImage?`<img class="pv-img" src="${shownImage}">`:''}<div class="pv-text">${e(text)|| (media.includes(type)?`<span class="pv-muted">${e(types[type]||'ملف')} — سيُرسل كوسائط فعلية</span>`:'<span class="pv-muted">اكتب نص الرد…</span>')}</div></div>`;
     }
     box.innerHTML=`<div class="pv-wrap"><div class="pv-label">👁️ معاينة تقريبية كما تظهر في واتساب</div>${html}</div>`;
   }
-  // ═══ [TEMPLATES] قوالب جاهزة بضغطة ═══
-  async function wireTemplates(){
-    const box=$('arTemplates');if(!box)return;
-    try{ if(!templateCache)templateCache=(await api('/api/replies/templates')).templates||[]; }
-    catch(err){box.innerHTML=`<div class="ar-note">تعذّر تحميل القوالب: ${e(err.message)}</div>`;return}
-    box.innerHTML=`<div class="pv-label">⚡ ابدأ من قالب جاهز (تقدر تعدّله بعدها)</div><div class="ar-tpl-grid">${templateCache.map(t=>`<button type="button" class="ar-tpl" data-tpl="${e(t.id)}"><b>${e(t.icon||'✦')} ${e(t.name)}</b><small>${e(t.description||'')}</small></button>`).join('')}</div>`;
-    box.querySelectorAll('[data-tpl]').forEach(b=>b.onclick=async()=>{
-      try{
-        const patch=await api('/api/replies/template',{id:b.dataset.tpl});
-        openEditor({...patch,isActive:true,target:'all',scope:'both'});
-        toast('✅ تم تحميل القالب — عدّل ثم احفظ');
-      }catch(err){toast('❌ '+err.message)}
-    });
+  // ═══ [TEMPLATES] القوالب خلف زر: بحث وتصنيف ومعاينة واضحة ═══
+  async function openTemplatePicker(){
+    try{
+      if(!templateCache){templateCache=(await api('/api/replies/templates')).templates||[];arTemplates=templateCache;}
+    }catch(err){return toast('❌ تعذّر تحميل القوالب: '+err.message)}
+    const old=document.getElementById('arTemplateModal');if(old)old.remove();
+    const modal=document.createElement('div');modal.id='arTemplateModal';modal.className='ar-template-modal';
+    modal.innerHTML=`<div class="ar-template-dialog" role="dialog" aria-modal="true" aria-label="القوالب الجاهزة"><div class="ar-template-dialog-head"><div><span class="ar-kicker">اختصار ذكي</span><h2>⚡ القوالب الجاهزة</h2><p>اختر قالباً، وسيُفتح في المحرر لتعدّله قبل الحفظ.</p></div><button type="button" class="ar-close" data-tpl-close>×</button></div><div class="ar-template-tools"><input id="arTplSearch" placeholder="🔎 ابحث باسم القالب أو نوع الرد…"><div class="ar-template-cats">${templateCategories.map((c,i)=>`<button type="button" class="ar-template-cat ${i===0?'active':''}" data-tpl-cat="${e(c)}">${e(c)}</button>`).join('')}</div></div><div id="arTplList" class="ar-template-list"></div></div>`;
+    document.body.appendChild(modal);
+    let category='الكل',query='';
+    const closeModal=()=>modal.remove();
+    modal.querySelector('[data-tpl-close]').onclick=closeModal;
+    modal.addEventListener('click',ev=>{if(ev.target===modal)closeModal()});
+    const paint=()=>{
+      const list=arTemplates.filter(t=>{const cat=templateCategory(t);const hay=`${t.name||''} ${t.description||''} ${types[t.replyType]||t.replyType||''} ${cat}`.toLowerCase();return (!query||hay.includes(query))&&(category==='الكل'||cat===category)});
+      const box=modal.querySelector('#arTplList');
+      box.innerHTML=list.length?list.map(t=>`<article class="ar-template-item"><div class="ar-template-item-icon">${e(t.icon||'✦')}</div><div class="ar-template-item-body"><div class="ar-template-item-title"><b>${e(t.name)}</b><span>${e(templateCategory(t))}</span></div><p>${e(t.description||'')}</p><small>نوع الرد: ${e(types[t.replyType]||t.replyType||'نص')} · المفتاح المقترح: ${e(t.trigger||'—')}</small></div><button type="button" class="btn btn-p" data-tpl="${e(t.id)}">استخدام</button></article>`).join(''):'<div class="ar-template-empty">لا توجد قوالب مطابقة لهذا البحث أو التصنيف.</div>';
+      box.querySelectorAll('[data-tpl]').forEach(b=>b.onclick=async()=>{try{const patch=await api('/api/replies/template',{id:b.dataset.tpl});closeModal();openEditor({...patch,isActive:true,target:'all',scope:'both'});toast('✅ تم تحميل القالب — عدّل ثم احفظ')}catch(err){toast('❌ '+err.message)}});
+    };
+    modal.querySelector('#arTplSearch').oninput=ev=>{query=ev.target.value.trim().toLowerCase();paint()};
+    modal.querySelectorAll('[data-tpl-cat]').forEach(b=>b.onclick=()=>{category=b.dataset.tplCat;modal.querySelectorAll('[data-tpl-cat]').forEach(x=>x.classList.toggle('active',x===b));paint()});
+    paint();setTimeout(()=>modal.querySelector('#arTplSearch')?.focus(),0);
   }
+  function wireTemplates(){click('arTemplateOpen',openTemplatePicker)}
   function makeBody(type,r){
     if(!String(type||'').startsWith('button_'))editingSteps={};
     if(['xo_ultra','xo_multi','ludo'].includes(type))return `<div class="ar-note">${type==='ludo'?'لودو لاثنين إلى أربعة لاعبين. تُرسل اللعبة للمجموعة وتحتاج HTTPS.':type==='xo_multi'?'تُرسل اللعبة في المجموعة؛ أول شخصين يضغطان لعب يتنافسان. تحتاج رابط HTTPS عاماً.':'لعبة XO ضد الجهاز.'}</div><label class="ar-check"><input type="checkbox" id="arXoFallback" ${r.xoFallbackEnabled!==false?'checked':''}> إرسال رسالة الرابط البديل</label>${area('arXoFallbackText','نص رسالة الرابط (اختياري)',r.xoFallbackText||'','اكتب _get في موضع الرابط؛ اترك النص فارغاً للرسالة الافتراضية.')}`;
@@ -463,14 +493,14 @@
     editing.id=rule?.id||undefined;
     if(!types[editing.replyType])return toast('⚠️ هذا النوع القديم غير مدعوم للتحرير؛ احتفظ به أو صدّره.');
     openSheet(`<div class="ar-sheet-top"><div><span class="ar-kicker">الردود التلقائية</span><h2>${editing.id?'تعديل الرد':'✨ رد جديد'}</h2></div><button class="ar-close" id="arClose">×</button></div>
-      ${editing.id?'':'<div id="arTemplates" class="ar-templates"></div>'}
+      ${editing.id?'':'<button type="button" class="ar-template-launcher" id="arTemplateOpen"><span>⚡</span><b>فتح القوالب الجاهزة</b><small>قوائم، أزرار، ذكاء، ألعاب، وسائط وأكثر</small><strong>›</strong></button>'}
       <form id="arForm"><section class="ar-form-section"><h3>١ · متى يعمل؟</h3>${input('arTrigger','الكلمة أو العبارة',editing.trigger)}${input('arFolder','المجلد (اختياري)',editing.folder||'')}${select('arMatch','طريقة التطابق',[['exact','تطابق تام'],['contains','يحتوي'],['starts','يبدأ بـ'],['ends','ينتهي بـ'],['regex','تعبير منتظم']],editing.triggerType||'exact')}<label class="ar-check"><input type="checkbox" id="arCase" ${editing.caseSensitive?'checked':''}> حساس لحالة الأحرف</label></section>
       <section class="ar-form-section"><h3>٢ · ماذا يرسل؟</h3>${select('arType','نوع الرد',Object.entries(types),editing.replyType)}<div id="arTypeFields">${makeBody(editing.replyType,editing)}</div><div class="ar-preview" id="arPreview"></div></section>
-      <section class="ar-form-section"><h3>٣ · لمن وأين؟</h3>${select('arTarget','الهدف',[['all','الجميع'],['self','رسائلي أنا'],['specific','شخص محدد'],['multiple','عدة أشخاص']],editing.target||'all')}<div id="arNumbersWrap">${area('arNumbers','الأرقام الدولية',(editing.targetNumbers||[]).join('\n'),'رقم لكل سطر مع مفتاح الدولة، بدون علامة +.')}</div>${select('arScope','النطاق',[['both','الخاص والمجموعات'],['private','الخاص فقط'],['groups','المجموعات فقط']],editing.scope==='group'?'groups':editing.scope||'both')}</section>
+      <section class="ar-form-section"><h3>٣ · لمن وأين؟</h3>${select('arTarget','الهدف',[['all','الجميع — يشمل صاحب الرقم ورسائله'],['self','رسائلي أنا فقط'],['specific','شخص محدد'],['multiple','عدة أشخاص']],editing.target||'all')}<p id="arTargetNote" class="ar-target-note">الجميع يشمل الرسائل الواردة ورسائل صاحب الرقم نفسه.</p><div id="arNumbersWrap">${area('arNumbers','الأرقام الدولية',(editing.targetNumbers||[]).join('\n'),'رقم لكل سطر مع مفتاح الدولة، بدون علامة +.')}</div>${select('arScope','النطاق',[['both','الخاص والمجموعات'],['private','الخاص فقط'],['groups','المجموعات فقط']],editing.scope==='group'?'groups':editing.scope||'both')}</section>
       <details class="ar-advanced"><summary>⚙️ الحدود والجدولة واللغة</summary><div class="ar-grid">${input('arDaily','الحد اليومي (0 بلا حد)',editing.dailyLimit||0,'number','min="0" max="100000"')}${input('arPerUser','حد كل شخص / 8 ساعات',editing.perUserLimit||0,'number','min="0" max="100000"')}${input('arFrom','من',editing.scheduleFrom||'','time')}${input('arTo','إلى',editing.scheduleTo||'','time')}</div>${select('arLang','فلتر اللغة',[['','كل اللغات'],['arabic','عربي'],['english','إنجليزي']],editing.langFilter||'')}</details>
       <label class="ar-check"><input type="checkbox" id="arActive" ${editing.isActive!==false?'checked':''}> الرد مفعّل</label><p class="ar-note">🧪 «إرسال تجربة» يرسل هذا الرد الآن إلى رقمك على واتساب لتتأكد أنه يعمل (يُحفظ الرد أولاً).</p><div class="ar-form-actions"><button class="btn btn-s" type="button" id="arTest">🧪 إرسال تجربة</button><button class="btn btn-s" type="button" id="arCancel">إلغاء</button><button class="btn btn-p" id="arSave" type="submit">💾 حفظ الرد</button></div></form>`);
     click('arClose',close);click('arCancel',close);
-    const syncNumbers=()=>{$('arNumbersWrap').style.display=['specific','multiple'].includes($('arTarget').value)?'':'none'}; $('arTarget').addEventListener('change',syncNumbers);syncNumbers();
+    const syncNumbers=()=>{const target=$('arTarget').value;$('arNumbersWrap').style.display=['specific','multiple'].includes(target)?'':'none';const note=$('arTargetNote');if(note)note.textContent=target==='all'?'الجميع يشمل الرسائل الواردة ورسائل صاحب الرقم نفسه.':target==='self'?'هذا الخيار يطابق رسائل الرقم المرتبط فقط.':'اختر الأرقام المستهدفة في الحقل أدناه.'}; $('arTarget').addEventListener('change',syncNumbers);syncNumbers();
     $('arType').addEventListener('change',()=>{
       $('arTypeFields').innerHTML=makeBody($('arType').value,{});
       wireCards();wireSteps();wireBtnRows();wireImagePicker(editing.imageRef||'');

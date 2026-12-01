@@ -39,8 +39,12 @@ const DATA_DIR = (() => {
 })();
 const FILE = join(DATA_DIR, "meta-assistant.json");
 
-/** أرقام محادثة Meta AI المعروفة (عادية + نسخة @bot). */
-export const KNOWN_META_JIDS = ["13135550002@s.whatsapp.net", "13135550002@bot"];
+/**
+ * Native Meta assistant JIDs are discovered from real WhatsApp events.
+ * Do not seed a phone-number target: a phone JID can belong to an ordinary
+ * person and must never be contacted as an assistant by default.
+ */
+export const KNOWN_META_JIDS = [];
 
 /** أسماء تدل على محادثة المساعد (عربي/إنجليزي). */
 const ASSISTANT_NAME_RE = /(meta\s*ai|business\s*assistant|business\s*ai|meta\s*assistant|مساعد\s*ال(?:أ|ا)عمال|مساعد\s*ميتا|ذكاء\s*ميتا|ميتا\s*اي)/i;
@@ -100,6 +104,11 @@ export function looksLikeAssistant(name) {
   return ASSISTANT_NAME_RE.test(String(name || ""));
 }
 
+/** Native Meta assistant conversations use WhatsApp's explicit @bot domain. */
+export function isNativeBotJid(jid) {
+  return /^[A-Za-z0-9._:-]{1,80}@bot$/i.test(String(jid || "").trim());
+}
+
 /** هل هذا JID لمحادثة فردية (لا مجموعة/قناة)؟ */
 export function isPrivateJid(jid) {
   const s = String(jid || "");
@@ -115,14 +124,19 @@ export function normalizeJid(input) {
   if (/^https?:\/\//i.test(s)) return null;
   if (s.includes("@")) {
     const [userPart, domain] = s.split("@");
-    const digits = String(userPart || "").split(":")[0].replace(/\D/g, "");
-    if (!digits) return null;
+    const rawPart = String(userPart || "").split(":")[0].trim();
     const dom = String(domain || "").toLowerCase().replace(/[^a-z.]/g, "");
+    if (dom === "bot") {
+      if (!/^[A-Za-z0-9._:-]{1,80}$/.test(rawPart)) return null;
+      return `${rawPart}@bot`;
+    }
+    const digits = rawPart.replace(/\D/g, "");
+    if (!digits) return null;
     return `${digits}@${dom || "s.whatsapp.net"}`;
   }
-  const digits = s.replace(/\D/g, "");
-  if (digits.length < 7 || digits.length > 18) return null;
-  return `${digits}@s.whatsapp.net`;
+  // A bare number is ambiguous and is never promoted to a chat JID.
+  // Callers must provide the explicit domain they observed in WhatsApp.
+  return null;
 }
 
 function sameDigits(a, b) {
@@ -135,7 +149,7 @@ function sameDigits(a, b) {
 export function noteCandidate(userId, jid, name = "", { force = false } = {}) {
   try {
     const norm = normalizeJid(jid);
-    if (!norm || !isPrivateJid(norm)) return false;
+    if (!norm || !isNativeBotJid(norm)) return false;
     if (!force && name && !looksLikeAssistant(name)) return false;
     const b = bucket(userId);
     if (b.manual && sameDigits(b.manual, norm)) return true;
@@ -148,11 +162,18 @@ export function noteCandidate(userId, jid, name = "", { force = false } = {}) {
   } catch { return false; }
 }
 
+/** Record an explicitly observed native assistant JID from a real event. */
+export function noteBotJid(userId, jid, name = "", _source = "") {
+  const norm = normalizeJid(jid);
+  if (!norm || !isNativeBotJid(norm)) return false;
+  return noteCandidate(userId, norm, name, { force: true });
+}
+
 /** يثبّت محادثة المساعد التي ردّت فعلاً. */
 export function confirmAssistant(userId, jid, name = "") {
   try {
     const norm = normalizeJid(jid);
-    if (!norm) return null;
+    if (!norm || !isNativeBotJid(norm)) return null;
     const b = bucket(userId);
     b.confirmed = { jid: norm, name: String(name || "").slice(0, 80), at: Date.now() };
     persist();
@@ -163,7 +184,7 @@ export function confirmAssistant(userId, jid, name = "") {
 /** تعيين يدوي من المستخدم (أعلى أولوية). */
 export function setManualAssistant(userId, input) {
   const norm = normalizeJid(input);
-  if (!norm) return { ok: false, reason: "invalid" };
+  if (!norm || !isNativeBotJid(norm)) return { ok: false, reason: "native-bot-required" };
   const b = bucket(userId);
   b.manual = norm;
   persist();
@@ -186,7 +207,7 @@ export function assistantCandidates(userId) {
   const out = [];
   const push = (jid, source) => {
     const norm = normalizeJid(jid);
-    if (!norm) return;
+    if (!norm || !isNativeBotJid(norm)) return;
     if (out.some((x) => sameDigits(x.jid, norm))) return;
     out.push({ jid: norm, source });
   };
@@ -206,11 +227,12 @@ export function assistantCandidates(userId) {
 export function confirmedAssistant(userId) {
   try {
     const b = bucket(userId);
-    if (b.confirmed?.jid) return b.confirmed.jid;
-    if (b.manual) return b.manual;
+    if (b.confirmed?.jid && isNativeBotJid(b.confirmed.jid)) return b.confirmed.jid;
+    if (b.manual && isNativeBotJid(b.manual)) return b.manual;
   } catch { }
   const envJid = process.env.META_AI_JID;
-  return envJid ? normalizeJid(envJid) : null;
+  const norm = envJid ? normalizeJid(envJid) : null;
+  return norm && isNativeBotJid(norm) ? norm : null;
 }
 
 /** حالة مختصرة للعرض في اللوحة/التشخيص. */

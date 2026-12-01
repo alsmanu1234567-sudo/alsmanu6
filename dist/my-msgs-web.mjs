@@ -3,8 +3,21 @@ import {COMMAND_CONTROL_FEATURES,getMyMsgsSettingsForNumber,saveMyMsgsSettingsFo
 import {sortGroups} from './lib/group-sort.mjs';
 import {listPins} from './lib/group-pins.mjs';
 import {invalidateReactCopySettings,getRecentReactions,viewOnceCacheStats,persistentStoreStats,lastViewOnceMethod} from './react-copy.mjs';
-export function createMyMsgsWebService({getUser,inMemoryDB}){
+export function createMyMsgsWebService({getUser,inMemoryDB,metaAiImage=null}){
  const user=u=>getUser(String(u));
+ async function aiImage(uid,phone,input={}){
+  const number=String(phone||'').trim();
+  settings(uid,number);
+  const prompt=String(input.prompt||'').trim();
+  if(!prompt||prompt.length>2000)throw Error('أدخل وصفاً صالحاً للصورة');
+  const to=String(input.to||`${number}@s.whatsapp.net`).trim();
+  if(!/^[A-Za-z0-9._:-]{1,128}@(g\.us|s\.whatsapp\.net|c\.us|lid)$/i.test(to))throw Error('وجهة الإرسال غير صالحة');
+  if(typeof metaAiImage!=='function')throw Error('خدمة Native Bot للصور غير جاهزة');
+  const result=await metaAiImage({uid:String(uid),phone:number,prompt,to});
+  const buffer=result?.buffer;
+  if(!buffer||(!Buffer.isBuffer(buffer)&&!(buffer instanceof Uint8Array))||buffer.length<1)throw Error('لم تصل bytes صورة فعلية من Native Bot');
+  return {ok:true,via:'Meta AI',bytes:buffer.length,to};
+ }
  function settings(uid,phone){const u=user(uid);if(!Array.isArray(u.whatsappNumbers)||!u.whatsappNumbers.some(n=>n.number===phone))throw Error('الرقم غير مرتبط بحسابك');return getMyMsgsSettingsForNumber(u,phone)}
  function save(uid,phone,patch){const result=saveMyMsgsSettingsForNumber(String(uid),phone,patch);if(!result)throw Error('تعذر حفظ إعدادات الرقم');return result}
  function overview(uid,phone){const u=user(uid);const numbers=(u.whatsappNumbers||[]).map(n=>({number:n.number}));if(!phone)return {numbers};const s=settings(uid,phone);return {numbers,phone,features:COMMAND_CONTROL_FEATURES.map(f=>({id:f.id,name:f.name,help:f.help,enabled:s[f.enabledKey]??f.defaultEnabled,command:s[f.commandKey]||f.defaultCommand})),customCodes:Array.isArray(s.customCodes)?s.customCodes:[],linkVideoGroupJid:s.linkVideoGroupJid||'',reactCopy:{enabled:!!s.reactCopyEnabled,emoji:s.reactCopyEmoji??'📌',deleteOriginal:!!s.reactCopyDeleteOriginal,from:s.reactCopyFrom||'',to:s.reactCopyTo||'',viewOnce:s.reactCopyViewOnce===true,allSenders:!!s.reactCopyAllSenders}}}
@@ -29,5 +42,5 @@ export function createMyMsgsWebService({getUser,inMemoryDB}){
   const sorted=sortGroups(Array.isArray(list)?list:[],pins);
   return {groups:sorted.map(g=>({id:String(g.id||g.jid||''),subject:String(g.subject||g.name||g.title||g.id||''),size:Number(g.size||(Array.isArray(g.participants)?g.participants.length:0)||0),pinned:pins.has(String(g.id||g.jid||''))})).filter(g=>g.id),total:sorted.length,online:Boolean(sock),fetched};
  }
- return {overview,feature,custom,remove,group,pairing,reactCopy,reactCopyDiag,groups};
+ return {overview,feature,custom,remove,group,pairing,reactCopy,reactCopyDiag,groups,aiImage};
 }

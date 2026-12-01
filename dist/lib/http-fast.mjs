@@ -31,8 +31,6 @@ const COMPRESS_ALLOW = [
 const SKIP_PREFIX = [
   "/srv",
   "/api/server-file",
-  "/api/dev/media",
-  "/api/wa/chat/media",
   "/steam-games",
   "/ludo",
   "/xo-",

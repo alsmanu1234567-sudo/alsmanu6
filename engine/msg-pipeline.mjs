@@ -1,9 +1,5 @@
 import { getMessageCutoff, isMessageAfterCutoff, guardMessageSocket, noteIncoming, getProcessingDiagnostics, isMessageProcessingPaused } from "./message-cutoff.mjs";
 
-// خطّاف تتبّع اختياري للوحة التشخيص (لا يستهلك شيئاً إن لم يُضبط).
-let _trace = null;
-export function setTraceHook(fn) { _trace = typeof fn === "function" ? fn : null; }
-const _preview = (t) => String(t || "").replace(/\s+/g, " ").slice(0, 90);
 /**
  * engine/msg-pipeline.mjs — v2
  * ─────────────────────────────────────────────────────────────────
@@ -56,13 +52,43 @@ function _socketId(sock) {
 const _stats = { received: 0, commands: 0, notify: 0, newsletter: 0, dropped: 0 };
 
 // ── إحصائيات per-user ────────────────────────────────────────────
-/** @type {Map<string, {commands:number, notify:number, newsletter:number, dropped:number}>} */
+/** @type {Map<string, {commands:number, notify:number, newsletter:number, dropped:number, lastAt:number}>} */
 const _userStats = new Map();
+const USER_STATS_MAX = 2048;
+const USER_STATS_TTL_MS = 6 * 60 * 60 * 1000;
+
+function _pruneUserStats(now = Date.now()) {
+  let removed = 0;
+  for (const [key, value] of _userStats) {
+    if (now - Number(value?.lastAt || 0) > USER_STATS_TTL_MS) {
+      _userStats.delete(key);
+      removed++;
+    }
+  }
+  while (_userStats.size > USER_STATS_MAX) {
+    let oldestKey;
+    let oldestAt = Infinity;
+    for (const [key, value] of _userStats) {
+      const at = Number(value?.lastAt || 0);
+      if (at < oldestAt) { oldestAt = at; oldestKey = key; }
+    }
+    if (oldestKey === undefined) break;
+    _userStats.delete(oldestKey);
+    removed++;
+  }
+  return removed;
+}
 
 function _uStat(userId) {
-  if (!_userStats.has(userId))
-    _userStats.set(userId, { commands: 0, notify: 0, newsletter: 0, dropped: 0 });
-  return _userStats.get(userId);
+  const key = String(userId);
+  let value = _userStats.get(key);
+  if (!value) {
+    value = { commands: 0, notify: 0, newsletter: 0, dropped: 0, lastAt: 0 };
+    _userStats.set(key, value);
+  }
+  value.lastAt = Date.now();
+  if (_userStats.size > USER_STATS_MAX) _pruneUserStats(value.lastAt);
+  return value;
 }
 
 // ── عيّنة سجلات الحذف (لا نُسجّل كل رسالة محذوفة) ───────────────
@@ -191,11 +217,6 @@ export function setupMsgPipeline(sock, userId, applyForward, mainHandler, hooks 
   const onMessagesUpsert = ({ messages = [], type } = {}) => {
     if (stopped) return;
     _stats.received++;
-    // [WA-RAW-TAP v8.46.0] نقطة التقاط مضمونة: هذه الدالة حيّة دائماً (تمرّ منها كل الأوامر).
-    // أي مستهلك يسجّل نفسه في globalThis.__WA_RAW_TAP__ يرى **كل** رسالة بكل أنواع الإشعارات
-    // (notify / append / history-sync) قبل أي فلتر أو قطع أو طابور.
-    try { globalThis.__WA_RAW_TAP__?.(sock, userId, messages, type); } catch (err) { try { process.stderr.write(`[WA-RAW-TAP] ${String(err?.message || err).slice(0, 160)}\n`); } catch { } }
-
     if (type === "notify") { heartbeat(); resetRetries(); }
 
     // newsletter = append مع jid ينتهي بـ @newsletter
@@ -271,7 +292,6 @@ export function teardown(userId) {
 let _handlerErrors = 0, _lastHandlerLog = 0;
 function _logHandlerError(userId, stage, err) {
   _handlerErrors++;
-  if (_trace) _trace({ userId, action: "error", stage, message: String(err?.message || err).slice(0, 200) });
   const now = Date.now();
   if (now - _lastHandlerLog < 15000) return;
   _lastHandlerLog = now;
@@ -286,10 +306,8 @@ function _routeMessage(sock, userId, msg, type, isNewsletter, applyForward, main
   const jid = msg.key?.remoteJid || "";
   noteIncoming(userId);
   if (!jid || !isMessageAfterCutoff(userId, msg)) {
-    if (_trace) _trace({ userId, jid, fromMe: !!msg.key?.fromMe, type, action: isMessageProcessingPaused(userId) ? "dropped-paused" : "dropped-cutoff" });
     return;
   }
-  if (_trace) _trace({ userId, jid, fromMe: !!msg.key?.fromMe, type, action: "accepted" });
 
   const us = _uStat(userId);
 
@@ -369,7 +387,12 @@ export function getPipelineStats() {
  * @param {string} userId
  */
 export function getUserStats(userId) {
-  return _userStats.get(userId) ?? { commands: 0, notify: 0, newsletter: 0, dropped: 0 };
+  return _userStats.get(String(userId)) ?? { commands: 0, notify: 0, newsletter: 0, dropped: 0 };
+}
+
+/** تنظيف حالة التشخيص الخاملة دون لمس الطوابير أو المهام الجارية. */
+export function prunePipelineState(now = Date.now()) {
+  return _pruneUserStats(now);
 }
 
 /** للاختبار: إعادة تعيين */

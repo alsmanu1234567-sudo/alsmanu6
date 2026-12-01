@@ -20,6 +20,7 @@ export class WorkerManager {
   workers            = new Map();
   restartTimers      = new Map();
   healthCheckStarted = false;
+  healthCheckTimer = null;
   reconnectCallbacks = new Map();
   globalReconnect    = null;
 
@@ -148,12 +149,16 @@ export class WorkerManager {
   startGlobalHealthCheck() {
     if (this.healthCheckStarted) return;
     this.healthCheckStarted = true;
-    setInterval(() => {
+    this.healthCheckTimer = setInterval(() => {
       const heapMb = process.memoryUsage().heapUsed / 1024 / 1024;
       for (const [, worker] of this.workers) {
         worker.memory = heapMb;
       }
     }, 30_000);
+    // A health monitor must not keep a short-lived import/CLI process alive.
+    // The application itself remains alive because its server/session handles
+    // are referenced normally.
+    this.healthCheckTimer.unref?.();
   }
 
   pingWorker(userId) {

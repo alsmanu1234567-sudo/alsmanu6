@@ -34,3 +34,6 @@ bot-data/audio-sticker/
 data/dev-key.txt
 data/dev-automation.json
 data/webapp-tokens.json
+
+# Runtime Telegram credential (never commit)
+data/telegram_token.json
