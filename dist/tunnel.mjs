@@ -13,8 +13,12 @@ const BIN_DIR = join(HERE, "..", "data", "bin");
 const BIN_PATH = join(BIN_DIR, "cloudflared");
 const PROVIDER = "cloudflare-quick-tunnel";
 const URL_RE = /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/i;
-const RETRY_MS = 10 * 60 * 1000;
+// Slow/shared hosts can take a while to establish the first edge connection.
+// Retry sooner than the old ten-minute silence, while keeping health checks rare.
+const RETRY_MS = 60 * 1000;
 const HEALTH_MS = 3 * 60 * 1000;
+const VERIFY_MS = 75 * 1000;
+const START_TIMEOUT_MS = 120 * 1000;
 const MAX_RECREATES_PER_HOUR = 3;
 
 let currentUrl = null;
@@ -251,7 +255,7 @@ function spawnCloudflared(port, log) {
     const verifyCandidate = async (url) => {
       if (verifying || done) return;
       verifying = true;
-      const ok = await verifyUntilReady(url, Date.now() + 25_000);
+      const ok = await verifyUntilReady(url, Date.now() + VERIFY_MS);
       if (ok) finish(url);
       else {
         verifying = false;
@@ -281,7 +285,7 @@ function spawnCloudflared(port, log) {
       }
       finish(null);
     });
-    timer = setTimeout(() => finish(null), 90_000);
+    timer = setTimeout(() => finish(null), START_TIMEOUT_MS);
     timer.unref?.();
   });
 }
