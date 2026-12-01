@@ -53,8 +53,14 @@ function logOf(logger) {
   return (message) => {
     try {
       if (typeof logger === "function") logger(message);
-      else if (logger?.info) logger.info(message);
-      else console.log(message);
+      else if (logger?.info) {
+        const text = String(message || "");
+        // The bot defaults to pino's warn level to keep hosting logs small.
+        // Surface tunnel failures at warn so a missing public link is diagnosable
+        // without requiring the owner to change Orihost's LOG_LEVEL setting.
+        if (/تعذر|فشل|لا يوجد|توقف|غير قابل|خطأ|error|failed|exited/i.test(text)) logger.warn?.(text);
+        else logger.info(text);
+      } else console.log(message);
     } catch {}
   };
 }

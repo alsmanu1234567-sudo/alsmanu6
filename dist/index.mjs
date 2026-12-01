@@ -333680,6 +333680,7 @@ async function main() {
 
   // [PUBLIC-LINK] مزوّد واحد مجاني وآلي: Cloudflare Quick Tunnel.
   // يبدأ بعد استماع التطبيق، ولا يُعلن أي رابط حتى ينجح طلب HTTPS حقيقي إلى /healthz.
+  try { process.stderr.write(`[PUBLIC-LINK] تهيئة النفق الموحد على المنفذ ${port}\\n`); } catch { }
   import("./tunnel.mjs")
     .then((t) => {
       try {
@@ -333713,7 +333714,10 @@ async function main() {
       } catch { }
       return t.startTunnel(port, logger);
     })
-    .catch((e) => logger.warn({ err: e?.message }, "[PUBLIC-LINK] تعذر بدء المزوّد"));
+    .catch((e) => {
+      try { process.stderr.write(`[PUBLIC-LINK] تعذر تحميل/بدء مزوّد النفق: ${e?.message || e}\\n`); } catch { }
+      logger.warn({ err: e?.message }, "[PUBLIC-LINK] تعذر بدء المزوّد");
+    });
   await startBot();
 }
 main().catch((err) => {
