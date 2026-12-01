@@ -23,6 +23,8 @@ const MIME_BY_EXT = {
   '.png': 'image/png',
   '.webp': 'image/webp',
   '.gif': 'image/gif',
+  '.avif': 'image/avif',
+  '.bmp': 'image/bmp',
 };
 
 export function safeUserKey(uid) {

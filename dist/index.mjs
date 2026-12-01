@@ -27,7 +27,7 @@ import { sendInteractiveAutoReply, resolveInteractiveAnswer, resolveInteractiveA
 import { setMessageCutoff, advanceMessageCutoff, setMessageProcessingPaused } from "../engine/message-cutoff.mjs";
 import { isGeneratedAutoReply, protectAutoReplySocket, matchesReplyTarget } from '../services/auto-reply-routing.mjs';
 import { buildKnownWaPeople, normalizeWaJid, isPrivateWaJid, getStoredKnownWaPeople, saveStoredKnownWaPeople, rememberKnownWaPerson, forgetKnownWaPerson } from '../services/known-wa-people.mjs';
-import { getAutoJoinSettings, saveAutoJoinSettings, autoJoinFromMessage, buildGroupCard } from '../services/wa-auto-join.mjs';
+import { getAutoJoinSettings, saveAutoJoinSettings, autoJoinFromMessage, buildGroupCard, getAutoJoinHistory, clearAutoJoinHistory } from '../services/wa-auto-join.mjs';
 import { canForwardWaToTelegram, waToTelegramDisabledResult } from '../services/wa-to-telegram-policy.mjs';
 import * as _forwardMod from './forward.mjs';
 import { attachGroupGuard, detachGroupGuard, exportGuardSettings, importGuardSettings, listGuardUserIds } from '../services/group-guard.mjs';
@@ -125205,17 +125205,32 @@ function addRecentChatContact(userId, jid, name) {
 // WhatsApp's contacts map is the only automatic source for the Persons list.
 // Incoming messages and group participants are deliberately not fed here.
 function syncKnownContactsFromSocket(userId, sock, source = "socket.contacts") {
-  const raw = sock?.contacts && typeof sock.contacts === "object" ? sock.contacts : {};
+  const pools = [];
+  const addPool = (value) => {
+    if (!value) return;
+    if (value instanceof Map) pools.push([...value.entries()]);
+    else if (Array.isArray(value)) pools.push(value.map((item) => [item?.id || item?.jid, item]));
+    else if (typeof value === "object") pools.push(Object.entries(value));
+  };
+  // Depending on the Baileys/store version contacts may live on the socket,
+  // its store, or the in-memory contact cache populated by contacts.upsert.
+  addPool(sock?.contacts);
+  addPool(sock?.store?.contacts);
+  addPool(sock?.contactStore?.contacts);
+  addPool(inMemoryDB.waContacts.get(String(userId)));
   const synced = [];
-  for (const [rawJid, info] of Object.entries(raw)) {
-    const jid = normalizeWaJid(info?.id || rawJid);
-    if (!isPrivateWaJid(jid)) continue;
+  const seen = new Set();
+  for (const pool of pools) for (const [rawJid, info] of pool) {
+    const row = typeof info === "string" ? { jid: info } : (info || {});
+    const jid = normalizeWaJid(row?.id || row?.jid || rawJid);
+    if (!isPrivateWaJid(jid) || seen.has(jid)) continue;
     // Baileys may explicitly mark a row as not being in the address book.
     // Do not promote such rows merely because they appeared in the cache.
-    if (info?.isContact === false || info?.isUser === false) continue;
-    const name = String(info?.name || info?.notify || info?.verifiedName || jid.split("@")[0]).trim();
+    if (row?.isContact === false || row?.isUser === false) continue;
+    seen.add(jid);
+    const name = String(row?.name || row?.notify || row?.verifiedName || jid.split("@")[0]).trim();
     try { upsertSyncedContact(userId, jid, name); } catch { }
-    try { rememberKnownPersonLocal(userId, { ...info, jid, name }, source); } catch { }
+    try { rememberKnownPersonLocal(userId, { ...row, jid, name }, source); } catch { }
     synced.push({ jid, name });
   }
   return synced;
@@ -296482,7 +296497,9 @@ function registerMessageHandler(sock, userId) {
       try {
         const _ajText = extractText(msg);
         const _ajSettings = getAutoJoinSettings(uid);
-        if (_ajText && _ajSettings.enabled && _ajSettings.dailyLimit > _ajSettings.usedToday) {
+        // Always pass text through the policy when it contains no-op/disabled
+        // links too, so the web history can honestly show skipped decisions.
+        if (_ajText) {
           autoJoinFromMessage({
             uid,
             sock,
@@ -300773,6 +300790,42 @@ function getGroupsSock(userId) {
     if (typeof value?.sock?.groupFetchAllParticipating === "function") return value.sock;
   }
   return null;
+}
+
+function resolveWebSocketForUser(userId, phoneNumber = '') {
+  const uid = String(userId);
+  const wanted = String(phoneNumber || '').replace(/\D/g, '');
+  const unwrap = (value) => {
+    const sock = value?.sock || value;
+    return sock && typeof sock.sendMessage === 'function' ? sock : null;
+  };
+  if (wanted) {
+    try {
+      const direct = getSockForPhone(uid, wanted) || inMemoryDB.sessions.get(`${uid}_${wanted}`) || inMemoryDB.sessions.get(`${uid}_+${wanted}`);
+      const sock = unwrap(direct);
+      if (sock) return sock;
+    } catch { }
+    for (const [key, value] of inMemoryDB.sessions.entries()) {
+      if (!String(key).startsWith(`${uid}_`)) continue;
+      const sock = unwrap(value);
+      const live = String(sock?.user?.id || '').split(':')[0].split('@')[0].replace(/\D/g, '');
+      if (live === wanted || String(key).replace(/\D/g, '') === `${uid.replace(/\D/g, '')}${wanted}`) return sock;
+    }
+    return null;
+  }
+  try {
+    const active = getActiveNumberPhone(uid);
+    const activeSock = active ? unwrap(getSockForPhone(uid, active)) : null;
+    if (activeSock) return activeSock;
+  } catch { }
+  const direct = unwrap(inMemoryDB.sessions.get(uid) || inMemoryDB.sessions.get(`sess_${uid}`));
+  if (direct) return direct;
+  for (const [key, value] of inMemoryDB.sessions.entries()) {
+    if (!String(key).startsWith(`${uid}_`)) continue;
+    const sock = unwrap(value);
+    if (sock) return sock;
+  }
+  return unwrap(getGroupsSock(uid));
 }
 async function fetchGroups(userId) {
   userId = String(userId);
@@ -333487,20 +333540,41 @@ try {
     }}), siteGenService:createSiteGenWebService({developerId:DEVELOPER_ID}), personsService: {
       list: (uid) => getKnownPeople(uid).map((person) => ({ ...person, settings: getPersonSettings(uid, person.jid) })),
       contacts: (uid) => getSyncedContacts(uid),
-      sync: (uid) => {
+      numbers: (uid) => getUserNumbers(String(uid)),
+      sync: (uid, phoneNumber = '') => {
         const key = String(uid);
-        const direct = inMemoryDB.sessions.get(key)?.sock || inMemoryDB.sessions.get(key);
-        let sock = direct && typeof direct.sendMessage === "function" ? direct : null;
-        if (!sock) {
-          for (const [sessionKey, value] of inMemoryDB.sessions.entries()) {
-            if (!String(sessionKey).startsWith(`${key}_`)) continue;
-            const candidate = value?.sock || value;
-            if (candidate && typeof candidate.sendMessage === "function") { sock = candidate; break; }
-          }
-        }
+        const sock = resolveWebSocketForUser(key, phoneNumber);
         if (!sock) throw new Error("واتساب غير متصل؛ اربط رقماً أولاً");
-        const count = syncKnownContactsFromSocket(key, sock, "web-sync").length;
-        return { ok: true, count, people: getKnownPeople(key).map((person) => ({ ...person, settings: getPersonSettings(key, person.jid) })) };
+        const synced = syncKnownContactsFromSocket(key, sock, "web-sync");
+        const contacts = getSyncedContacts(key);
+        const phone = String(sock.user?.id || '').split(':')[0].split('@')[0].replace(/\D/g, '');
+        return {
+          ok: true,
+          phoneNumber: phone ? `+${phone}` : null,
+          count: synced.length,
+          available: contacts.length,
+          source: sock.contacts || sock.store?.contacts ? "whatsapp-contacts" : "cached-contacts",
+          people: getKnownPeople(key).map((person) => ({ ...person, settings: getPersonSettings(key, person.jid) })),
+        };
+      },
+      autoJoinHistory: (uid, options = {}) => getAutoJoinHistory(String(uid), options),
+      clearAutoJoinHistory: (uid) => clearAutoJoinHistory(String(uid)),
+      autoJoinProcess: async (uid, text, phoneNumber = '') => {
+        const key = String(uid);
+        const settings = getAutoJoinSettings(key);
+        // Disabled/limited policy decisions are still recorded as skipped and do
+        // not require an active socket. Joining itself always resolves the
+        // explicitly requested number (or the active number) below.
+        const needsSocket = settings.enabled && settings.dailyLimit > settings.usedToday;
+        const sock = needsSocket ? resolveWebSocketForUser(key, phoneNumber) : null;
+        if (needsSocket && !sock) throw new Error("واتساب غير متصل؛ اربط رقماً أولاً");
+        return autoJoinFromMessage({
+          uid: key,
+          sock,
+          text: String(text || ''),
+          settings,
+          save: (next) => saveAutoJoinSettings(key, next),
+        });
       },
       add: (uid, item) => rememberKnownPersonLocal(uid, item, "web"),
       remove: (uid, jid) => ({ people: forgetKnownPersonLocal(uid, jid) }),

@@ -102,11 +102,11 @@ function strictGuard(handler) {
 }
 
 const PERSONS_HTML = String.raw`<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>الأشخاص والانضمام التلقائي</title><style>
-:root{color-scheme:dark;--bg:#0b1020;--card:#151c30;--line:#2b3858;--txt:#edf3ff;--mut:#9eacce;--ok:#34d399;--warn:#fbbf24;--bad:#fb7185}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.6 system-ui,Tahoma,Arial;padding:18px;max-width:1100px;margin-inline:auto}h1{font-size:24px;margin:0 0 4px}.mut{color:var(--mut);font-size:13px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;margin-top:16px}.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:15px}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.row>*{flex:1;min-width:120px}label{display:flex;gap:8px;align-items:center;margin:8px 0}input,select{width:100%;background:#0f172a;color:var(--txt);border:1px solid var(--line);border-radius:9px;padding:9px;font:inherit}input[type=checkbox]{width:auto;accent-color:var(--ok)}button{border:0;border-radius:9px;padding:9px 12px;background:var(--ok);color:#06251a;font-weight:700;cursor:pointer}button.danger{background:var(--bad);color:#360611}button.secondary{background:#293858;color:var(--txt)}button:disabled{opacity:.55;cursor:wait}.person{border-top:1px solid var(--line);padding:11px 0}.person:first-child{border-top:0}.person-head{display:flex;justify-content:space-between;gap:10px;align-items:center}.person small{display:block;color:var(--mut);direction:ltr;text-align:right}.person-tools{display:flex;gap:10px;flex-wrap:wrap;margin-top:7px;font-size:13px}.person-tools label{margin:0}.status{min-height:25px;color:var(--ok);margin-top:8px}.error{color:var(--bad)}a{color:var(--ok)}.pill{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:2px 8px;color:var(--mut);font-size:12px}.list{max-height:520px;overflow:auto}.empty{padding:20px 0;color:var(--mut)}details{margin-top:8px}summary{cursor:pointer;color:var(--ok)}.wide{grid-column:1/-1}</style></head><body><h1>👥 الأشخاص المعروفون</h1><div class="mut">المصدر التلقائي هو جهات اتصال WhatsApp الفعلية فقط. لا يتحول مرسل الرسالة أو عضو المجموعة إلى شخص معروف لمجرد ظهوره، والقائمة المحفوظة هي مصدر الحقيقة لتحديد المجهولين.</div><p><a href="/webapp" onclick="location.href='/webapp'+location.search;return false">← العودة إلى الويب آب</a></p><div class="grid"><section class="card"><div class="row"><h2 style="margin:0;flex:2">القائمة <span id="count" class="pill">0</span></h2><button id="sync" class="secondary">🔄 مزامنة WhatsApp</button></div><div class="mut">المزامنة تقرأ جهات الاتصال المعروفة من الرقم المتصل، ولا تقرأ جلسة WhatsApp أو تحفظها.</div><div class="row" style="margin-top:10px"><input id="jid" inputmode="tel" placeholder="رقم مع رمز الدولة، مثال 249912345678"><input id="name" placeholder="الاسم الاختياري"><button id="add">إضافة يدوية</button></div><div id="people" class="list"><div class="empty">جارٍ التحميل…</div></div><div id="peopleStatus" class="status"></div></section><section class="card"><h2>سياسة الشخص المجهول</h2><div class="mut">تؤثر على الهدف «شخص غير معروف» وعلى إجراءات التحويل من شخص غير مسجل.</div><label><input id="blockReply" type="checkbox"> منع الردود الآلية عن الأشخاص غير المعروفين</label><label><input id="blockTg" type="checkbox" checked> منع تحويل رسائل الشخص المجهول إلى Telegram</label><button id="savePolicy">حفظ السياسة</button><div id="policyStatus" class="status"></div><details><summary>طريقة الاستخدام</summary><p class="mut">من محرر الردود اختر «شخص غير معروف». يعمل في الخاص فقط، والكلمة الفارغة تطابق أي رسالة، والتطابق غير حساس لحالة الأحرف. تتم مقارنة المرسل بهذه القائمة قبل تسجيل الرسالة.</p></details></section><section class="card"><h2>الانضمام التلقائي للمجموعات</h2><div class="mut">يعمل فقط عند التفعيل، ويفحص عدد الأعضاء قبل الانضمام. عند تفعيل طلب الانضمام أو وجود موافقة مشرف، تظهر الحالة «معلّق» بدلاً من ادعاء الانضمام.</div><label><input id="ajEnabled" type="checkbox"> تفعيل</label><label>الحد اليومي<input id="ajLimit" type="number" min="0" max="100" value="0"></label><label>تخطي المجموعات الأكبر من<input id="ajThreshold" type="number" min="0" max="100000" value="0"></label><label><input id="ajRequest" type="checkbox"> إرسال طلب انضمام عند الحاجة</label><label><input id="ajNotify" type="checkbox"> إرسال بطاقة المجموعة إلى Telegram</label><button id="saveAj">حفظ إعدادات الانضمام</button><div id="ajStatus" class="status"></div></section><section class="card wide"><h2>جهات الاتصال التي رآها WhatsApp</h2><div class="mut">هذه معاينة للمصدر الفعلي قبل اعتماد الأشخاص. الإضافة اليدوية أو المزامنة هي التي تغيّر مصدر الحقيقة.</div><div id="contacts" class="row"></div></section></div><script>
+:root{color-scheme:dark;--bg:#0b1020;--card:#151c30;--line:#2b3858;--txt:#edf3ff;--mut:#9eacce;--ok:#34d399;--warn:#fbbf24;--bad:#fb7185}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.6 system-ui,Tahoma,Arial;padding:18px;max-width:1100px;margin-inline:auto}h1{font-size:24px;margin:0 0 4px}.mut{color:var(--mut);font-size:13px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;margin-top:16px}.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:15px}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.row>*{flex:1;min-width:120px}label{display:flex;gap:8px;align-items:center;margin:8px 0}input,select{width:100%;background:#0f172a;color:var(--txt);border:1px solid var(--line);border-radius:9px;padding:9px;font:inherit}input[type=checkbox]{width:auto;accent-color:var(--ok)}button{border:0;border-radius:9px;padding:9px 12px;background:var(--ok);color:#06251a;font-weight:700;cursor:pointer}button.danger{background:var(--bad);color:#360611}button.secondary{background:#293858;color:var(--txt)}button:disabled{opacity:.55;cursor:wait}.person{border-top:1px solid var(--line);padding:11px 0}.person:first-child{border-top:0}.person-head{display:flex;justify-content:space-between;gap:10px;align-items:center}.person small{display:block;color:var(--mut);direction:ltr;text-align:right}.person-tools{display:flex;gap:10px;flex-wrap:wrap;margin-top:7px;font-size:13px}.person-tools label{margin:0}.status{min-height:25px;color:var(--ok);margin-top:8px}.error{color:var(--bad)}a{color:var(--ok)}.pill{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:2px 8px;color:var(--mut);font-size:12px}.list{max-height:520px;overflow:auto}.empty{padding:20px 0;color:var(--mut)}details{margin-top:8px}summary{cursor:pointer;color:var(--ok)}.wide{grid-column:1/-1}</style></head><body><h1>👥 الأشخاص المعروفون</h1><div class="mut">المصدر التلقائي هو جهات اتصال WhatsApp الفعلية فقط. لا يتحول مرسل الرسالة أو عضو المجموعة إلى شخص معروف لمجرد ظهوره، والقائمة المحفوظة هي مصدر الحقيقة لتحديد المجهولين.</div><p><a href="/webapp" onclick="location.href='/webapp'+location.search;return false">← العودة إلى الويب آب</a></p><div class="grid"><section class="card"><div class="row"><h2 style="margin:0;flex:2">القائمة <span id="count" class="pill">0</span></h2><button id="sync" class="secondary">🔄 مزامنة WhatsApp</button></div><div class="row" style="margin-top:8px"><select id="syncPhone"><option value="">الرقم النشط تلقائياً</option></select></div><div class="mut">المزامنة تقرأ جهات الاتصال المعروفة من الرقم المحدد أو الرقم النشط، ولا تقرأ جلسة WhatsApp أو تحفظها.</div><div class="row" style="margin-top:10px"><input id="jid" inputmode="tel" placeholder="رقم مع رمز الدولة، مثال 249912345678"><input id="name" placeholder="الاسم الاختياري"><button id="add">إضافة يدوية</button></div><div id="people" class="list"><div class="empty">جارٍ التحميل…</div></div><div id="peopleStatus" class="status"></div></section><section class="card"><h2>سياسة الشخص المجهول</h2><div class="mut">تؤثر على الهدف «شخص غير معروف» وعلى إجراءات التحويل من شخص غير مسجل.</div><label><input id="blockReply" type="checkbox"> منع الردود الآلية عن الأشخاص غير المعروفين</label><label><input id="blockTg" type="checkbox" checked> منع تحويل رسائل الشخص المجهول إلى Telegram</label><button id="savePolicy">حفظ السياسة</button><div id="policyStatus" class="status"></div><details><summary>طريقة الاستخدام</summary><p class="mut">من محرر الردود اختر «شخص غير معروف». يعمل في الخاص فقط، والكلمة الفارغة تطابق أي رسالة، والتطابق غير حساس لحالة الأحرف. تتم مقارنة المرسل بهذه القائمة قبل تسجيل الرسالة.</p></details></section><section class="card"><h2>الانضمام التلقائي للمجموعات</h2><div class="mut">يعمل فقط عند التفعيل، ويفحص عدد الأعضاء قبل الانضمام. عند تفعيل طلب الانضمام أو وجود موافقة مشرف، تظهر الحالة «معلّق» بدلاً من ادعاء الانضمام.</div><label><input id="ajEnabled" type="checkbox"> تفعيل</label><label>الحد اليومي<input id="ajLimit" type="number" min="0" max="100" value="0"></label><label>تخطي المجموعات الأكبر من<input id="ajThreshold" type="number" min="0" max="100000" value="0"></label><label><input id="ajRequest" type="checkbox"> إرسال طلب انضمام عند الحاجة</label><label><input id="ajNotify" type="checkbox"> إرسال بطاقة المجموعة إلى Telegram</label><button id="saveAj">حفظ إعدادات الانضمام</button><div id="ajStatus" class="status"></div></section><section class="card wide"><h2>جهات الاتصال التي رآها WhatsApp</h2><div class="mut">هذه معاينة للمصدر الفعلي قبل اعتماد الأشخاص. الإضافة اليدوية أو المزامنة هي التي تغيّر مصدر الحقيقة.</div><div id="contacts" class="row"></div></section></div><script>
 const $=id=>document.getElementById(id);const api=async(url,body)=>{const r=await fetch(url+(location.search||''),{method:body?'POST':'GET',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||'فشل الطلب');return d};function show(id,text,ok=true){$(id).textContent=text;$(id).className=ok?'status':'status error'}
 function personRow(p){const row=document.createElement('div');row.className='person';const head=document.createElement('div');head.className='person-head';const info=document.createElement('div');info.textContent=p.name||p.jid;const sub=document.createElement('small');sub.textContent=p.jid;info.appendChild(sub);const del=document.createElement('button');del.className='danger';del.textContent='حذف';del.onclick=async()=>{try{await api('/api/persons/known',{action:'remove',jid:p.jid});await load()}catch(e){show('peopleStatus',e.message,false)}};head.append(info,del);row.appendChild(head);const tools=document.createElement('div');tools.className='person-tools';[['autoReply','رد خاص للشخص'],['blocked','حظر إعدادات الشخص'],['notify','إشعار']].forEach(pair=>{const label=document.createElement('label');const box=document.createElement('input');box.type='checkbox';box.checked=p.settings?.[pair[0]]===true;box.onchange=async()=>{try{await api('/api/persons/settings',{jid:p.jid,[pair[0]]:box.checked});show('peopleStatus','✅ تم حفظ إعدادات '+(p.name||p.jid))}catch(e){box.checked=!box.checked;show('peopleStatus',e.message,false)}};label.append(box,document.createTextNode(pair[1]));tools.appendChild(label)});row.appendChild(tools);return row}
-async function load(){try{const d=await api('/api/persons/overview');const box=$('people');box.innerHTML='';const people=d.people||[];$('count').textContent=String(people.length);people.forEach(p=>box.appendChild(personRow(p)));if(!people.length)box.innerHTML='<div class="empty">لا توجد أسماء معروفة بعد. اضغط مزامنة أو أضف رقماً يدوياً.</div>';const c=$('contacts');c.innerHTML='';(d.contacts||[]).slice(0,120).forEach(p=>{const span=document.createElement('span');span.className='pill';span.textContent=(p.name||p.jid)+' · '+p.jid;c.appendChild(span)});if(!(d.contacts||[]).length)c.textContent='لا توجد جهات اتصال محلية بعد.';$('blockReply').checked=d.policy?.blockUnknownAutoReplies===true;$('blockTg').checked=d.policy?.blockUnknownWaToTelegram!==false;const a=d.autoJoin||{};$('ajEnabled').checked=a.enabled===true;$('ajLimit').value=a.dailyLimit||0;$('ajThreshold').value=a.memberThreshold||0;$('ajRequest').checked=a.requireJoinRequest===true;$('ajNotify').checked=a.notifyTelegram===true}catch(e){show('peopleStatus',e.message,false)}}
-$('sync').onclick=async()=>{const b=$('sync');b.disabled=true;try{const d=await api('/api/persons/sync',{});show('peopleStatus','✅ تمت مزامنة '+(d.count||0)+' جهة اتصال');await load()}catch(e){show('peopleStatus',e.message,false)}finally{b.disabled=false}};
+async function load(){try{const d=await api('/api/persons/overview');const box=$('people');box.innerHTML='';const people=d.people||[];$('count').textContent=String(people.length);people.forEach(p=>box.appendChild(personRow(p)));if(!people.length)box.innerHTML='<div class="empty">لا توجد أسماء معروفة بعد. اضغط مزامنة أو أضف رقماً يدوياً.</div>';const sp=$('syncPhone');const previous=sp.value;sp.innerHTML='<option value="">الرقم النشط تلقائياً</option>';(d.numbers||[]).forEach(n=>{const value=String(n.number||n.phone||'');if(!value)return;const option=document.createElement('option');option.value=value;option.textContent=value+(n.status==='active'?' · نشط':'');sp.appendChild(option)});sp.value=previous||((d.numbers||[]).find(n=>n.status==='active')||{}).number||'';const c=$('contacts');c.innerHTML='';(d.contacts||[]).slice(0,120).forEach(p=>{const span=document.createElement('span');span.className='pill';span.textContent=(p.name||p.jid)+' · '+p.jid;c.appendChild(span)});if(!(d.contacts||[]).length)c.textContent='لا توجد جهات اتصال محلية بعد.';$('blockReply').checked=d.policy?.blockUnknownAutoReplies===true;$('blockTg').checked=d.policy?.blockUnknownWaToTelegram!==false;const a=d.autoJoin||{};$('ajEnabled').checked=a.enabled===true;$('ajLimit').value=a.dailyLimit||0;$('ajThreshold').value=a.memberThreshold||0;$('ajRequest').checked=a.requireJoinRequest===true;$('ajNotify').checked=a.notifyTelegram===true}catch(e){show('peopleStatus',e.message,false)}}
+$('sync').onclick=async()=>{const b=$('sync');b.disabled=true;try{const d=await api('/api/persons/sync',{phoneNumber:$('syncPhone').value});show('peopleStatus','✅ تمت مزامنة '+(d.count||0)+' جهة اتصال · الإجمالي '+(d.available||0)+(d.phoneNumber?' · الرقم '+d.phoneNumber:''));await load()}catch(e){show('peopleStatus',e.message,false)}finally{b.disabled=false}};
 $('add').onclick=async()=>{try{const jid=$('jid').value.trim();if(!jid)throw Error('أدخل الرقم');await api('/api/persons/known',{action:'add',jid,name:$('name').value.trim()||jid});$('jid').value='';$('name').value='';await load()}catch(e){show('peopleStatus',e.message,false)}};
 $('savePolicy').onclick=async()=>{try{await api('/api/persons/policy',{blockUnknownAutoReplies:$('blockReply').checked,blockUnknownWaToTelegram:$('blockTg').checked});show('policyStatus','✅ تم حفظ السياسة')}catch(e){show('policyStatus',e.message,false)}};
 $('saveAj').onclick=async()=>{try{await api('/api/wa/auto-join',{enabled:$('ajEnabled').checked,dailyLimit:Number($('ajLimit').value),memberThreshold:Number($('ajThreshold').value),requireJoinRequest:$('ajRequest').checked,notifyTelegram:$('ajNotify').checked});show('ajStatus','✅ تم حفظ إعدادات الانضمام')}catch(e){show('ajStatus',e.message,false)}};load();
@@ -157,12 +157,13 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   app.get("/api/persons/overview", guard(async (uid) => ({
     people: personsWeb().list(uid),
     contacts: personsWeb().contacts?.(uid) || [],
+    numbers: personsWeb().numbers?.(uid) || [],
     policy: personsWeb().policy(uid),
     autoJoin: personsWeb().autoJoin(uid),
   })));
-  app.post("/api/persons/sync", parseJson, guard(async (uid) => {
+  app.post("/api/persons/sync", parseJson, guard(async (uid, req) => {
     if (typeof personsWeb().sync !== "function") throw new Error("مزامنة جهات الاتصال غير متاحة");
-    return personsWeb().sync(uid);
+    return personsWeb().sync(uid, req.body?.phoneNumber || '');
   }));
   app.post("/api/persons/known", parseJson, guard(async (uid, req) => {
     const action = String(req.body?.action || "add");
@@ -177,6 +178,22 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   app.post("/api/persons/policy", parseJson, guard(async (uid, req) => personsWeb().savePolicy(uid, req.body || {})));
   app.get("/api/wa/auto-join", guard(async (uid) => personsWeb().autoJoin(uid)));
   app.post("/api/wa/auto-join", parseJson, guard(async (uid, req) => personsWeb().saveAutoJoin(uid, req.body || {})));
+  app.get("/api/wa/auto-join/history", guard(async (uid, req) => ({
+    history: personsWeb().autoJoinHistory?.(uid, {
+      limit: req.query?.limit,
+      status: req.query?.status || '',
+    }) || [],
+  })));
+  app.post("/api/wa/auto-join/history/clear", parseJson, guard(async (uid) => {
+    if (typeof personsWeb().clearAutoJoinHistory !== "function") throw new Error("سجل الانضمام غير متاح");
+    return personsWeb().clearAutoJoinHistory(uid);
+  }));
+  app.post("/api/wa/auto-join/process", parseJson, guard(async (uid, req) => {
+    if (typeof personsWeb().autoJoinProcess !== "function") throw new Error("معالجة روابط الانضمام غير متاحة");
+    const text = String(req.body?.text || '').trim();
+    if (!text) throw new Error("الصق رابط دعوة WhatsApp أولاً");
+    return personsWeb().autoJoinProcess(uid, text, req.body?.phoneNumber || '');
+  }));
 
   app.get("/steam-games/:name", async (req,res) => {res.setHeader("Cache-Control","no-store");res.setHeader("Referrer-Policy","no-referrer");try{const {loadSteamGame}=await import("../services/steam-games.mjs");res.type("html").send(await loadSteamGame(req.params.name));}catch{res.status(404).send("اللعبة غير موجودة");}});
   app.get("/ludo", async (_req, res) => { res.setHeader("Content-Type", "text/html; charset=utf-8"); res.setHeader("Cache-Control", "no-store"); res.setHeader("Referrer-Policy", "no-referrer"); try {res.end(await loadLudoHtml());} catch {res.status(500).end("تعذر تحميل اللعبة");} });
@@ -1234,6 +1251,30 @@ body{padding-bottom:88px;font-size:15px;line-height:1.5}
 .tab.act{background:var(--acc);color:var(--accD)}
 .card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:14px 15px;margin-bottom:10px;transition:border-color .15s}
 .card:active{border-color:#31405f}
+.aj-shell{display:grid;gap:12px;max-width:1080px;margin:0 auto;padding-bottom:28px}
+.aj-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(285px,1fr));gap:12px}
+.aj-card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:15px}
+.aj-card h2,.aj-card h3{margin:0 0 7px}
+.aj-help{color:var(--mut);font-size:12.5px;line-height:1.75}
+.aj-form{display:grid;gap:10px}
+.aj-form label{display:flex;align-items:center;gap:8px;color:var(--txt);font-size:13.5px}
+.aj-form input[type=number],.aj-form textarea,.aj-form select{width:100%;background:var(--card2);border:1px solid var(--line);border-radius:11px;color:var(--txt);padding:10px;font:inherit}
+.aj-form textarea{min-height:84px;resize:vertical;direction:ltr;text-align:left}
+.aj-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:4px}
+.aj-summary{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.aj-stat{background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:8px 11px;font-size:12px;color:var(--mut)}
+.aj-stat b{display:block;color:var(--txt);font-size:16px}
+.aj-history{overflow:auto;border:1px solid var(--line);border-radius:12px}
+.aj-table{width:100%;border-collapse:collapse;min-width:760px;font-size:12.5px}
+.aj-table th,.aj-table td{padding:10px 9px;border-bottom:1px solid var(--line);vertical-align:top;text-align:right}
+.aj-table th{color:var(--mut);background:var(--card2);font-weight:700;position:sticky;top:0}
+.aj-table tr:last-child td{border-bottom:0}
+.aj-url{direction:ltr;text-align:left;color:#9ee7c9;word-break:break-all;max-width:220px}
+.aj-sub{color:var(--mut);font-size:11px;margin-top:3px;line-height:1.5}
+.aj-badge{display:inline-block;border-radius:999px;padding:3px 8px;font-size:11px;font-weight:800;white-space:nowrap}
+.aj-joined{background:#064e3b;color:#a7f3d0}.aj-pending{background:#713f12;color:#fde68a}.aj-skipped{background:#334155;color:#cbd5e1}.aj-failed{background:#7f1d1d;color:#fecaca}
+.aj-preview{background:#0f172a;border:1px dashed var(--line);border-radius:11px;padding:9px;color:var(--mut);font-size:12px;line-height:1.7;direction:rtl}
+@media(max-width:650px){.aj-table{min-width:680px}.aj-card{padding:13px}.aj-grid{grid-template-columns:1fr}}
 .row{display:flex;align-items:center;gap:13px}
 .avatar{width:48px;height:48px;border-radius:14px;background:var(--card2);display:flex;align-items:center;justify-content:center;font-size:21px;flex-shrink:0;overflow:hidden;border:1px solid var(--line)}
 .avatar img{width:100%;height:100%;object-fit:cover}
@@ -1351,6 +1392,7 @@ body{background:radial-gradient(ellipse at 5% 0%,rgba(192,141,255,.18),transpare
   <button class="tab" data-tab="members">👥 مركز الأعضاء</button>
   <button class="tab" data-tab="groups">👥 المجموعات</button>
   <button class="tab" data-tab="replies">💬 الردود</button>
+  <button class="tab" data-tab="autoJoin">🔗 الانضمام التلقائي</button>
   <button class="tab" data-tab="ai">✦ الذكاء</button>
   <button class="tab" data-tab="messages">💬 الرسائل</button>
   <button class="tab" data-tab="mymsgs">📨 رسائلي</button>
@@ -1445,7 +1487,7 @@ const TOKEN = qs.get("token") || localStorage.getItem("fw_token") || "";
 if (qs.get("token")) localStorage.setItem("fw_token", qs.get("token"));
 
 let ST = { numbers:[], channels:[], groups:[], rules:[], waConnected:false };
-let TAB = ["dashboard","messages","groups","members","replies","channels","ai","mymsgs","sessions"].includes(qs.get("section")) ? qs.get("section") : "rules";
+let TAB = ["dashboard","messages","groups","members","replies","autoJoin","channels","ai","mymsgs","sessions"].includes(qs.get("section")) ? qs.get("section") : "rules";
 let Q = "";
 let GROUP_FILTER = "all";
 let GROUPS_LOADING = false;
@@ -1501,7 +1543,7 @@ async function load(){
     if (TAB === "groups") { GROUPS_ERROR = e.message || "تعذّر تحميل المجموعات"; render(); }
     else if (TAB === "mymsgs" && document.querySelector("#view .mm")) {
       // إبقاء مدخلات «رسائلي» كما هي حتى عند فشل تحديث الملخص العام مؤقتاً.
-    } else if (TAB === "replies" || TAB === "ai" || TAB === "mymsgs" || TAB === "messages" || TAB === "members") render();
+    } else if (TAB === "replies" || TAB === "autoJoin" || TAB === "ai" || TAB === "mymsgs" || TAB === "messages" || TAB === "members") render();
     else document.getElementById("view").innerHTML = '<div class="empty"><div class="big">🔒</div>' + esc(e.message) + '<br>افتح الرابط من داخل البوت مجدداً.</div>';
   }
 }
@@ -1556,14 +1598,14 @@ async function addChannel(jsonStr){
 
 // ─── التبويبات ──────────────────────────────────────────────────
 function selectTab(tab, shouldRender=true){
-  TAB = ["dashboard", "messages", "groups", "members", "channels", "replies", "ai", "mymsgs", "sessions"].includes(tab) ? tab : "rules";
+  TAB = ["dashboard", "messages", "groups", "members", "channels", "replies", "autoJoin", "ai", "mymsgs", "sessions"].includes(tab) ? tab : "rules";
   document.querySelectorAll(".tab").forEach(t=>t.classList.toggle("act", t.dataset.tab===TAB));
   document.getElementById("fab").style.display = TAB==="rules" ? "" : "none";
   document.getElementById("srchIn").placeholder = TAB==="groups"
     ? "ابحث باسم المجموعة أو معرّفها…"
-    : TAB==="channels" ? "ابحث بالاسم… أو الصق رابط قناة واتساب" : TAB==="replies" ? "ابحث عن رد أو مفتاح…" : TAB==="ai" ? "ابحث عن نموذج أو رقم…" : TAB==="mymsgs" ? "ابحث عن ميزة…" : "ابحث باسم القاعدة…";
+    : TAB==="channels" ? "ابحث بالاسم… أو الصق رابط قناة واتساب" : TAB==="replies" ? "ابحث عن رد أو مفتاح…" : TAB==="autoJoin" ? "فلترة سجل روابط الدعوة…" : TAB==="ai" ? "ابحث عن نموذج أو رقم…" : TAB==="mymsgs" ? "ابحث عن ميزة…" : "ابحث باسم القاعدة…";
   const title = document.querySelector(".hdr h1");
-  if (title?.firstChild) title.firstChild.nodeValue = TAB==="groups" ? "👥 إدارة المجموعات " : TAB==="replies" ? "💬 الردود التلقائية " : TAB==="ai" ? "✦ الذكاء الاصطناعي " : TAB==="mymsgs" ? "📨 رسائلي " : "📡 إدارة التحويلات ";
+  if (title?.firstChild) title.firstChild.nodeValue = TAB==="groups" ? "👥 إدارة المجموعات " : TAB==="replies" ? "💬 الردود التلقائية " : TAB==="autoJoin" ? "🔗 الانضمام التلقائي " : TAB==="ai" ? "✦ الذكاء الاصطناعي " : TAB==="mymsgs" ? "📨 رسائلي " : "📡 إدارة التحويلات ";
   if (shouldRender) render();
 }
 
@@ -1609,13 +1651,116 @@ function render(){
   if (TAB === "mymsgs") return window.MyMsgsUI ? window.MyMsgsUI.render(v, Q) : (v.innerHTML = '<div class="empty">جارٍ تحميل رسائلي…</div>');
   if (TAB === "ai") return window.AiUI ? window.AiUI.render(v, Q) : (v.innerHTML = '<div class="empty">جارٍ تحميل قسم الذكاء…</div>');
   if (TAB === "replies") return window.RepliesUI ? window.RepliesUI.render(v, Q) : (v.innerHTML = '<div class="empty">جارٍ تحميل قسم الردود…</div>');
+  if (TAB === "autoJoin") return renderAutoJoin(v);
   if (TAB === "sessions") return window.SessionUI ? window.SessionUI.render(v) : (v.innerHTML = '<div class="empty">جارٍ تحميل قسم الجلسات…</div>');
   renderGroups(v);
 }
 
+let AJ = { loaded:false, loading:false, settings:null, history:[], status:'' };
+
+function autoJoinStatusLabel(status){
+  return ({ joined:'تم الانضمام', pending:'معلّق', skipped:'تم التخطي', failed:'فشل' })[status] || status || 'غير معروف';
+}
+function autoJoinDate(value){
+  try { return value ? new Date(value).toLocaleString('ar-SD') : '—'; } catch { return String(value || '—'); }
+}
+function autoJoinPhoneOptions(){
+  const rows = Array.isArray(ST.numbers) ? ST.numbers : [];
+  return '<option value="">الرقم النشط تلقائياً</option>' + rows.map((row) => {
+    const value = String(row?.number || row?.phone || '').trim();
+    if (!value) return '';
+    const label = value + (row?.status === 'active' ? ' · نشط' : '');
+    return '<option value="' + esc(value) + '">' + esc(label) + '</option>';
+  }).join('');
+}
+async function loadAutoJoinData(){
+  if (AJ.loading) return;
+  AJ.loading = true;
+  try {
+    const pair = await Promise.all([api('/api/wa/auto-join'), api('/api/wa/auto-join/history?limit=200')]);
+    AJ.settings = pair[0] || {};
+    AJ.history = Array.isArray(pair[1]?.history) ? pair[1].history : [];
+    AJ.loaded = true;
+  } catch (error) {
+    AJ.loaded = false;
+    const v = document.getElementById('view');
+    if (TAB === 'autoJoin' && v) v.innerHTML = '<div class="empty"><div class="big">⚠️</div>' + esc(error.message) + '<br><button class="btn btn-s" onclick="refreshAutoJoin()">إعادة المحاولة</button></div>';
+  } finally {
+    AJ.loading = false;
+  }
+  if (TAB === 'autoJoin') renderAutoJoin(document.getElementById('view'));
+}
+function refreshAutoJoin(){ AJ.loaded = false; loadAutoJoinData(); }
+function autoJoinHistoryRows(){
+  const filter = AJ.status || '';
+  const query = nrmSearch(Q || '');
+  return (AJ.history || []).filter((row) => {
+    if (filter && row.status !== filter) return false;
+    if (!query) return true;
+    return [row.name,row.jid,row.url,row.reason,row.error,row.code].some((value) => nrmSearch(value).includes(query));
+  });
+}
+function autoJoinHistoryHtml(){
+  const rows = autoJoinHistoryRows();
+  if (!rows.length) return '<div class="empty" style="padding:30px 14px">لا توجد روابط معالجة بهذه الفلترة بعد.</div>';
+  return '<div class="aj-history"><table class="aj-table"><thead><tr><th>الحالة</th><th>المجموعة ومعرّفها</th><th>الأعضاء</th><th>الرابط الموحّد</th><th>السبب</th><th>وقت المعالجة</th></tr></thead><tbody>' + rows.map((row) => {
+    const status = ['joined','pending','skipped','failed'].includes(row.status) ? row.status : 'failed';
+    const group = '<b>' + esc(row.name || 'مجموعة غير معروفة') + '</b>' + (row.jid ? '<div class="aj-sub" dir="ltr">' + esc(row.jid) + '</div>' : '');
+    const reason = row.reason || row.error || (status === 'joined' ? 'تم التنفيذ' : '—');
+    const members = Number(row.members) > 0 ? String(row.members) : '—';
+    return '<tr><td><span class="aj-badge aj-' + status + '">' + status + ' · ' + autoJoinStatusLabel(status) + '</span>' + (row.request ? '<div class="aj-sub">طلب موافقة</div>' : '') + '</td><td>' + group + (row.description ? '<div class="aj-sub">' + esc(row.description) + '</div>' : '') + '</td><td>' + esc(members) + '</td><td class="aj-url"><a href="' + esc(row.url || '#') + '" target="_blank" rel="noopener">' + esc(row.url || '—') + '</a></td><td>' + esc(reason) + '</td><td>' + esc(autoJoinDate(row.processedAt)) + '</td></tr>';
+  }).join('') + '</tbody></table></div>';
+}
+function renderAutoJoin(v){
+  if (!v) return;
+  if (!AJ.loaded) {
+    v.innerHTML = '<div class="empty"><div class="big">🔗</div>جارٍ تحميل إعدادات وسجل الانضمام…</div>';
+    if (!AJ.loading) loadAutoJoinData();
+    return;
+  }
+  const a = AJ.settings || {};
+  const used = Number(a.usedToday) || 0;
+  const limit = Number(a.dailyLimit) || 0;
+  const history = AJ.history || [];
+  v.innerHTML = '<div class="aj-shell">' +
+    '<div class="aj-card"><div class="row" style="justify-content:space-between;align-items:flex-start"><div><h2>🔗 الانضمام التلقائي</h2><div class="aj-help">يعالج النظام روابط دعوة WhatsApp بعد استخراجها وتوحيدها، ثم يقرأ معاينة المجموعة وعدد الأعضاء قبل القرار. لا تظهر حالة نجاح إلا عند تنفيذ الانضمام، أما طلب الموافقة فيظهر «معلّق».</div></div><button class="btn btn-s btn-sm" onclick="refreshAutoJoin()">↻ تحديث البيانات</button></div><div class="aj-summary"><div class="aj-stat"><b>' + (a.enabled ? 'مفعّل' : 'متوقف') + '</b>الحالة</div><div class="aj-stat"><b>' + esc(used + ' / ' + limit) + '</b>المستخدم اليوم</div><div class="aj-stat"><b>' + esc(Number(a.memberThreshold) > 0 ? Number(a.memberThreshold) : 'بدون حد') + '</b>حد الأعضاء</div><div class="aj-stat"><b>' + esc(history.length) + '</b>سجل محفوظ</div></div></div>' +
+    '<div class="aj-grid"><section class="aj-card"><h3>الإعدادات</h3><div class="aj-form"><label><input id="ajEnabledWeb" type="checkbox" ' + (a.enabled ? 'checked' : '') + '> تفعيل المعالجة التلقائية</label><label>الحد اليومي<input id="ajLimitWeb" type="number" min="0" max="100" value="' + esc(a.dailyLimit || 0) + '"></label><label>تخطي المجموعة إذا تجاوزت<input id="ajThresholdWeb" type="number" min="0" max="100000" value="' + esc(a.memberThreshold || 0) + '"> عضواً</label><label><input id="ajRequestWeb" type="checkbox" ' + (a.requireJoinRequest ? 'checked' : '') + '> استخدم طلب الانضمام عند الحاجة</label><label><input id="ajNotifyWeb" type="checkbox" ' + (a.notifyTelegram ? 'checked' : '') + '> أرسل نتيجة العملية إلى Telegram</label><button class="btn btn-p" onclick="saveAutoJoinFromWeb()">💾 حفظ الإعدادات</button><div id="ajSettingsStatus" class="aj-help"></div></div></section>' +
+    '<section class="aj-card"><h3>معالجة رابط من المتصفح</h3><div class="aj-help">يمكنك تجربة رابط واحد أو عدة روابط في النص. سيُحفظ كل قرار في السجل مع اسم المجموعة ومعرّفها وعدد أعضائها وسبب التخطي أو الفشل.</div><div class="aj-form"><textarea id="ajLinkInput" placeholder="https://chat.whatsapp.com/xxxxxxxx">' + esc(window.AJ_DRAFT || '') + '</textarea><label>جلسة WhatsApp<select id="ajPhoneWeb">' + autoJoinPhoneOptions() + '</select></label><div class="aj-actions"><button class="btn btn-p" onclick="processAutoJoinFromWeb()">▶ معالجة الرابط</button><button class="btn btn-s" onclick="clearAutoJoinInput()">مسح</button></div><div id="ajProcessStatus" class="aj-help"></div></div></section></div>' +
+    '<section class="aj-card"><div class="row" style="justify-content:space-between;flex-wrap:wrap"><div><h3>سجل روابط الدعوة</h3><div class="aj-help">السجل مستقل عن إعدادات السياسة ويعرض النتائج الصريحة: joined أو pending أو skipped أو failed.</div></div><div class="aj-actions"><select id="ajStatusFilter" onchange="setAutoJoinStatus(this.value)"><option value="">كل الحالات</option><option value="joined" ' + (AJ.status === 'joined' ? 'selected' : '') + '>joined · تم الانضمام</option><option value="pending" ' + (AJ.status === 'pending' ? 'selected' : '') + '>pending · معلّق</option><option value="skipped" ' + (AJ.status === 'skipped' ? 'selected' : '') + '>skipped · تم التخطي</option><option value="failed" ' + (AJ.status === 'failed' ? 'selected' : '') + '>failed · فشل</option></select><button class="btn btn-d btn-sm" onclick="clearAutoJoinFromWeb()">مسح السجل</button></div></div>' + autoJoinHistoryHtml() + '</section></div>';
+}
+function clearAutoJoinInput(){ const input=document.getElementById('ajLinkInput'); if(input) input.value=''; }
+function setAutoJoinStatus(value){ AJ.status=String(value||''); renderAutoJoin(document.getElementById('view')); }
+async function saveAutoJoinFromWeb(){
+  const status = document.getElementById('ajSettingsStatus');
+  try {
+    const out = await api('/api/wa/auto-join', { enabled:document.getElementById('ajEnabledWeb').checked, dailyLimit:Number(document.getElementById('ajLimitWeb').value), memberThreshold:Number(document.getElementById('ajThresholdWeb').value), requireJoinRequest:document.getElementById('ajRequestWeb').checked, notifyTelegram:document.getElementById('ajNotifyWeb').checked });
+    AJ.settings = out; if (status) status.textContent = '✅ تم حفظ الإعدادات'; renderAutoJoin(document.getElementById('view'));
+  } catch (error) { if (status) status.textContent = '❌ ' + error.message; }
+}
+async function processAutoJoinFromWeb(){
+  const textEl = document.getElementById('ajLinkInput');
+  const status = document.getElementById('ajProcessStatus');
+  const text = textEl?.value?.trim() || '';
+  if (!text) { if (status) status.textContent = '❌ الصق رابط دعوة أولاً'; return; }
+  window.AJ_DRAFT = text;
+  try {
+    const out = await api('/api/wa/auto-join/process', { text, phoneNumber:document.getElementById('ajPhoneWeb')?.value || '' });
+    const results = [...(out.accepted || []), ...(out.skipped || []), ...(out.failed || [])];
+    const summary = results.map((row) => autoJoinStatusLabel(row.status || (out.accepted?.includes(row) ? 'joined' : 'failed'))).join('، ') || 'لا توجد روابط صالحة في النص';
+    if (status) status.textContent = '✅ النتيجة: ' + summary;
+    await loadAutoJoinData();
+    window.AJ_DRAFT = '';
+  } catch (error) { if (status) status.textContent = '❌ ' + error.message; }
+}
+async function clearAutoJoinFromWeb(){
+  if (!confirm('مسح سجل روابط الانضمام لهذا الحساب؟')) return;
+  try { await api('/api/wa/auto-join/history/clear', {}); AJ.history=[]; renderAutoJoin(document.getElementById('view')); }
+  catch (error) { toast('❌ ' + error.message); }
+}
+
 function renderDashboard(v){
  const active=ST.rules.filter(r=>r.isActive!==false && r.enabled!==false).length;
- const entries=[['rules','📋 قواعد التحويل',ST.rules.length+' قاعدة · '+active+' مفعلة تقريباً'],['channels','📺 القنوات',ST.channels.length+' قناة'],['groups','👥 المجموعات',ST.groups.length+' مجموعة'],['members','👥 مركز الأعضاء','القوائم والمهام'],['replies','💬 الردود التلقائية','إدارة الردود'],['messages','✉️ الرسائل','الإعدادات والإرسال الجماعي'],['mymsgs','📨 رسائلي','ميزات الرقم'],['ai','✦ الذكاء','النماذج والإعدادات']];
+ const entries=[['rules','📋 قواعد التحويل',ST.rules.length+' قاعدة · '+active+' مفعلة تقريباً'],['channels','📺 القنوات',ST.channels.length+' قناة'],['groups','👥 المجموعات','إدارة المجموعات'],['members','👥 مركز الأعضاء','القوائم والمهام'],['replies','💬 الردود التلقائية','إدارة الردود'],['autoJoin','🔗 الانضمام التلقائي','الإعدادات وسجل روابط الدعوة'],['messages','✉️ الرسائل','الإعدادات والإرسال الجماعي'],['mymsgs','📨 رسائلي','ميزات الرقم'],['ai','✦ الذكاء','النماذج والإعدادات']];
  const q=Q.trim().toLowerCase(), visible=entries.filter(x=>!q||x.slice(1).join(' ').toLowerCase().includes(q));
  v.innerHTML='<div class="msg-hero"><div><h2>لوحة التحكم</h2><p>حالة واتساب: '+(ST.waConnected?'متصل':'غير متصل')+' · ملخص البيانات المحمّلة</p></div><button class="btn btn-s" onclick="load()">↻ تحديث</button></div><div class="msg-grid">'+visible.map(x=>'<button type="button" class="msg-panel dash-card" data-go="'+x[0]+'"><strong>'+esc(x[1])+'</strong><small>'+esc(x[2])+'</small></button>').join('')+'</div>'+(visible.length?'':'<div class="empty">لا توجد أقسام مطابقة</div>');
  v.querySelectorAll('[data-go]').forEach(button=>button.addEventListener('click',()=>{Q='';document.getElementById('srchIn').value='';selectTab(button.dataset.go)}));

@@ -13,6 +13,22 @@ const STR = (v,max,name) => { const s=String(v ?? '').trim(); if(s.length>max) t
 const integer = (v,name) => { const n=Number(v || 0); if(!Number.isInteger(n)||n<0||n>100000) throw Error(`${name} غير صالح`);return n; };
 const safeUser = uid => String(uid).replace(/[^a-zA-Z0-9_-]/g,'_');
 const mediaRoot = uid => path.resolve('data/auto-reply-media',safeUser(uid));
+const IMAGE_MIME_EXT = Object.freeze({
+  'image/jpeg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+  'image/avif': '.avif',
+  'image/bmp': '.bmp',
+});
+const IMAGE_EXT_MIME = Object.freeze(Object.fromEntries(Object.entries(IMAGE_MIME_EXT).map(([mime, ext]) => [ext, mime])));
+function imageUploadType(name, mime) {
+  const supplied = String(mime || '').trim().toLowerCase();
+  const ext = path.extname(String(name || '')).toLowerCase();
+  if (IMAGE_MIME_EXT[supplied]) return { mime: supplied, ext: IMAGE_MIME_EXT[supplied] };
+  if (IMAGE_EXT_MIME[ext]) return { mime: IMAGE_EXT_MIME[ext], ext };
+  return null;
+}
 function localMedia(uid, content) {
   if (!content.startsWith('local:')) throw Error('ارفع ملف الوسائط من جهازك');
   const full=path.resolve(content.slice(6)), root=mediaRoot(uid);
@@ -165,6 +181,6 @@ export function createAutoReplyWebService({getUserReplies,inMemoryDB,persistRepl
       }
       throw Error('عملية جماعية غير معروفة');
     },
-    async upload(uid,{name,data,type,mime}) {uid=String(uid);if(!MEDIA.has(type))throw Error('نوع الملف غير مدعوم');const encoded=String(data||'');if(!/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)||encoded.length>5_600_000)throw Error('الملف غير صالح أو أكبر من 4 ميغابايت');const buffer=Buffer.from(encoded,'base64');if(!buffer.length||buffer.length>4*1024*1024)throw Error('الملف غير صالح أو أكبر من 4 ميغابايت');const mt=String(mime||''); if (['image','video','audio'].includes(type) && !mt.startsWith(type+'/')) throw Error('نوع الملف لا يطابق نوع الرد'); if(type==='sticker' && !(buffer.length>=12 && buffer.toString('ascii',0,4)==='RIFF' && buffer.toString('ascii',8,12)==='WEBP')) throw Error('الملصق يجب أن يكون ملف WebP صالحاً'); const cleanName=path.basename(String(name||'file')).replace(/[^a-zA-Z0-9._-]/g,'_').slice(-120)||'file';const ext=path.extname(cleanName).slice(0,12).replace(/[^.a-zA-Z0-9]/g,'');const dir=mediaRoot(uid);await mkdir(dir,{recursive:true});const file=path.join(dir,randomUUID()+ext);await writeFile(file,buffer,{flag:'wx'});return {replyContent:'local:'+file,_audioMime:STR(mime,120,'نوع الملف'),_fileName:cleanName};}
+    async upload(uid,{name,data,type,mime}) {uid=String(uid);if(!MEDIA.has(type))throw Error('نوع الملف غير مدعوم');const encoded=String(data||'');if(!/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)||encoded.length>5_600_000)throw Error('الملف غير صالح أو أكبر من 4 ميغابايت');const buffer=Buffer.from(encoded,'base64');if(!buffer.length||buffer.length>4*1024*1024)throw Error('الملف غير صالح أو أكبر من 4 ميغابايت');let mt=String(mime||'').trim().toLowerCase(); if (['image','video','audio'].includes(type) && !mt.startsWith(type+'/')) throw Error('نوع الملف لا يطابق نوع الرد'); if(type==='sticker' && !(buffer.length>=12 && buffer.toString('ascii',0,4)==='RIFF' && buffer.toString('ascii',8,12)==='WEBP')) throw Error('الملصق يجب أن يكون ملف WebP صالحاً'); const cleanName=path.basename(String(name||'file')).replace(/[^a-zA-Z0-9._-]/g,'_').slice(-120)||'file';let ext=path.extname(cleanName).toLowerCase().slice(0,12).replace(/[^.a-zA-Z0-9]/g,'');if(type==='image'){const image=imageUploadType(cleanName,mt);if(!image)throw Error('صيغة الصورة غير مدعومة؛ استخدم JPG أو PNG أو WebP أو GIF');mt=image.mime;ext=image.ext;}const dir=mediaRoot(uid);await mkdir(dir,{recursive:true});const file=path.join(dir,randomUUID()+ext);await writeFile(file,buffer,{flag:'wx'});return {replyContent:'local:'+file,_audioMime:STR(mt,120,'نوع الملف'),_fileName:cleanName};}
   };
 }

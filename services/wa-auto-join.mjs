@@ -23,7 +23,10 @@ const MAX_SEEN_CODES = 500;
 const PROJECT_DIR = dirname(dirname(fileURLToPath(import.meta.url)));
 const DATA_DIR = process.env.BOT_DATA_DIR || join(process.env.BOT_BASE_DIR || PROJECT_DIR, 'bot-data');
 const FILE = join(DATA_DIR, 'wa-auto-join.json');
+const HISTORY_FILE = join(DATA_DIR, 'wa-auto-join-history.json');
+const MAX_HISTORY = 500;
 let state = null;
+let historyState = null;
 const locks = new Map();
 
 function todayKey(now = Date.now()) {
@@ -47,6 +50,24 @@ function persist() {
   try {
     mkdirSync(DATA_DIR, { recursive: true });
     writeFileSync(FILE, JSON.stringify(state || {}, null, 2), 'utf8');
+  } catch { }
+}
+
+function loadHistory() {
+  if (historyState) return historyState;
+  try {
+    const parsed = JSON.parse(readFileSync(HISTORY_FILE, 'utf8'));
+    historyState = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : emptyState();
+  } catch {
+    historyState = emptyState();
+  }
+  return historyState;
+}
+
+function persistHistory() {
+  try {
+    mkdirSync(DATA_DIR, { recursive: true });
+    writeFileSync(HISTORY_FILE, JSON.stringify(historyState || {}, null, 2), 'utf8');
   } catch { }
 }
 
@@ -108,11 +129,14 @@ export function saveAutoJoinSettings(uid, patch = {}, now = Date.now()) {
 export function extractInviteCodes(text) {
   const raw = String(text || '');
   const codes = [];
-  const re = /(?:https?:\/\/)?chat\.whatsapp\.com\/(?:invite\/)?([A-Za-z0-9_-]{8,80})/gi;
+  // Accept the normal link, optional www, optional invite/ path, and links
+  // pasted next to Arabic punctuation or a query string. The character class
+  // deliberately stops before punctuation so the stored URL remains usable.
+  const re = /(?:https?:\/\/)?(?:www\.)?chat\.whatsapp\.com\/(?:invite\/)?([A-Za-z0-9_-]{6,80})/gi;
   let match;
   while ((match = re.exec(raw))) {
-    const code = String(match[1]).toUpperCase();
-    if (!codes.includes(code)) codes.push(code);
+    const code = String(match[1]).trim().toUpperCase();
+    if (code && !codes.includes(code)) codes.push(code);
   }
   return codes;
 }
@@ -154,7 +178,16 @@ function metadataName(meta) {
 /** Convert Baileys invite metadata into a stable, UI/notification-safe shape. */
 export function normalizeInviteMetadata(metadata = {}, code = '') {
   const participants = Array.isArray(metadata?.participants) ? metadata.participants : [];
-  const size = Number(metadata?.size ?? metadata?.participantsCount ?? metadata?.memberCount ?? participants.length) || 0;
+  const countCandidates = [metadata?.size, metadata?.participantsCount, metadata?.memberCount, participants.length]
+    .map((value) => {
+      const digits = String(value ?? '').replace(/[^0-9]/g, '');
+      return digits ? Number(digits) : 0;
+    })
+    .filter((value) => Number.isFinite(value) && value >= 0);
+  // Baileys has used all of size, participantsCount and memberCount across
+  // versions. Prefer the first authoritative positive field, then fall back to
+  // the participant array instead of turning a valid count into zero.
+  const size = countCandidates.find((value) => value > 0) || 0;
   const jid = String(metadata?.id || metadata?.jid || metadata?.groupJid || '').trim() || null;
   const description = String(metadata?.desc || metadata?.description || '').trim().slice(0, 1200);
   const pictureUrl = String(metadata?.pictureUrl || metadata?.imageUrl || metadata?.picture || '').trim() || null;
@@ -260,6 +293,75 @@ export function buildGroupCard({ code, metadata = {}, status = 'joined', error =
   };
 }
 
+function historyFor(uid) {
+  const key = uidKey(uid);
+  const row = loadHistory()[key];
+  return Array.isArray(row) ? row : [];
+}
+
+function historyReason(reasonCode, error = '') {
+  const labels = {
+    disabled: 'الانضمام التلقائي غير مفعّل',
+    dailyLimit: 'تم الوصول إلى الحد اليومي',
+    alreadySeen: 'تمت معالجة هذا الرابط سابقاً',
+    memberThreshold: 'عدد أعضاء المجموعة أكبر من الحد المسموح',
+  };
+  if (labels[reasonCode]) return labels[reasonCode];
+  if (error) return String(error).slice(0, 220);
+  return String(reasonCode || '');
+}
+
+/** Store a safe, UI-ready record for every invite processed by the policy. */
+export function recordAutoJoinResult(uid, input = {}) {
+  const key = uidKey(uid);
+  if (!key) return null;
+  const code = String(input.code || '').trim().toUpperCase();
+  if (!code) return null;
+  const info = normalizeInviteMetadata(input.metadata || input.result?.metadata || {}, code);
+  const status = ['joined', 'pending', 'failed', 'skipped'].includes(input.status)
+    ? input.status
+    : input.result?.status || 'failed';
+  const row = {
+    id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    code,
+    url: inviteUrl(code),
+    status,
+    reasonCode: String(input.reasonCode || ''),
+    reason: historyReason(input.reasonCode, input.error || input.reason || ''),
+    error: input.error ? String(input.error).slice(0, 220) : '',
+    name: info.name || info.jid || 'مجموعة غير معروفة',
+    jid: info.jid,
+    members: info.members,
+    description: info.descriptionPreview,
+    request: input.request === true || input.result?.request === true,
+    processedAt: new Date().toISOString(),
+  };
+  const rows = historyFor(key);
+  rows.push(row);
+  loadHistory()[key] = rows.slice(-MAX_HISTORY);
+  persistHistory();
+  return { ...row };
+}
+
+export function getAutoJoinHistory(uid, { limit = 200, status = '' } = {}) {
+  const max = Math.max(1, Math.min(MAX_HISTORY, Math.trunc(Number(limit) || 200)));
+  const wanted = String(status || '').trim();
+  return historyFor(uid)
+    .filter((row) => !wanted || row.status === wanted)
+    .slice(-max)
+    .reverse()
+    .map((row) => ({ ...row }));
+}
+
+export function clearAutoJoinHistory(uid) {
+  const key = uidKey(uid);
+  if (!key) return { ok: false, removed: 0 };
+  const removed = historyFor(key).length;
+  loadHistory()[key] = [];
+  persistHistory();
+  return { ok: true, removed };
+}
+
 async function joinUnlocked({ uid, sock, text, settings, save, now, inspect = inspectInvite, onResult }) {
   const codes = extractInviteCodes(text);
   let current = normalizeAutoJoinSettings(settings, now);
@@ -271,19 +373,21 @@ async function joinUnlocked({ uid, sock, text, settings, save, now, inspect = in
     : uid
       ? (next) => saveAutoJoinSettings(uid, next, now)
       : null;
+  const remember = (entry) => {
+    try { return uid ? recordAutoJoinResult(uid, entry) : null; } catch { return null; }
+  };
 
   if (!codes.length) return { accepted, skipped, failed, settings: current };
   if (!current.enabled || current.dailyLimit <= 0) {
-    return {
-      accepted,
-      skipped: codes.map((code) => ({ code, reason: 'disabled' })),
-      failed,
-      settings: current,
-    };
+    const reasonCode = current.enabled ? 'dailyLimit' : 'disabled';
+    const disabled = codes.map((code) => ({ code, status: 'skipped', reason: reasonCode, reasonCode }));
+    disabled.forEach((entry) => remember(entry));
+    return { accepted, skipped: disabled, failed, settings: current };
   }
   if (typeof sock?.groupAcceptInvite !== 'function' && typeof sock?.groupRequestJoin !== 'function' && typeof sock?.groupRequestInvite !== 'function') {
     const failures = codes.map((code) => ({ code, status: 'failed', error: 'دالة الانضمام أو طلب الانضمام غير متاحة' }));
     for (const failure of failures) {
+      remember(failure);
       try { await onResult?.({ type: 'failure', result: failure, card: buildGroupCard({ code: failure.code, status: 'failed', error: failure.error }) }); } catch { }
     }
     return { accepted, skipped, failed: failures, settings: current };
@@ -291,29 +395,50 @@ async function joinUnlocked({ uid, sock, text, settings, save, now, inspect = in
 
   for (const code of codes) {
     if (current.seenCodes.includes(code)) {
-      skipped.push({ code, reason: 'already-seen' });
+      const entry = { code, status: 'skipped', reason: 'already-seen', reasonCode: 'alreadySeen' };
+      skipped.push(entry);
+      remember(entry);
       continue;
     }
     if (current.usedToday >= current.dailyLimit) {
-      skipped.push({ code, reason: 'daily-limit' });
+      const entry = { code, status: 'skipped', reason: 'daily-limit', reasonCode: 'dailyLimit' };
+      skipped.push(entry);
+      remember(entry);
       continue;
     }
 
     let inspected = null;
+    let inspectError = '';
     try {
       const preview = await inspect(sock, code);
       if (preview?.ok) inspected = preview.metadata;
+      else inspectError = String(preview?.error || 'تعذر جلب معاينة المجموعة').slice(0, 180);
       if (inspected) {
         const tooLarge = joinSkipReason(current, inspected);
         if (tooLarge) {
-          skipped.push({ code, ...tooLarge, metadata: inspected });
+          const entry = { code, status: 'skipped', reason: 'member-threshold', reasonCode: 'memberThreshold', ...tooLarge, metadata: inspected };
+          skipped.push(entry);
+          remember(entry);
           continue;
         }
       }
     } catch (error) {
-      // A stale/unsupported preview must not make a valid invite impossible to
-      // join. The eventual accept call is the authoritative operation.
+      inspectError = String(error?.message || error).slice(0, 180);
       inspected = null;
+    }
+    // A configured member threshold is a safety policy: never make a join
+    // decision without a positive member count from WhatsApp's invite preview.
+    if (current.memberThreshold > 0 && (!inspected || Number(inspected.members) <= 0)) {
+      const failure = {
+        code,
+        status: 'failed',
+        error: `تعذر التحقق من عدد أعضاء المجموعة قبل الانضمام${inspectError ? `: ${inspectError}` : ''}`.slice(0, 180),
+        metadata: inspected,
+      };
+      failed.push(failure);
+      remember(failure);
+      try { await onResult?.({ type: 'failure', result: failure, card: buildGroupCard({ code, metadata: inspected || {}, status: 'failed', error: failure.error }) }); } catch { }
+      continue;
     }
 
     try {
@@ -332,10 +457,12 @@ async function joinUnlocked({ uid, sock, text, settings, save, now, inspect = in
         metadata: inspected || normalizeInviteMetadata({ id: typeof joinResult === 'string' ? joinResult : joinResult?.jid }, code),
       };
       accepted.push(result);
+      remember(result);
       try { await onResult?.({ type: 'success', result, card: buildGroupCard({ code, metadata: result.metadata, status: result.status }) }); } catch { }
     } catch (error) {
       const failure = { code, status: 'failed', error: String(error?.message || error).slice(0, 180), metadata: inspected };
       failed.push(failure);
+      remember(failure);
       try { await onResult?.({ type: 'failure', result: failure, card: buildGroupCard({ code, metadata: inspected || {}, status: 'failed', error: failure.error }) }); } catch { }
     }
   }
@@ -395,9 +522,12 @@ export function autoJoinFromMessage(input = {}, legacyMessage, legacySock, legac
 
 export function _resetAutoJoinForTest() {
   state = null;
+  historyState = null;
   locks.clear();
 }
 
 export const AUTO_JOIN_MAX_DAILY_LIMIT = MAX_DAILY_LIMIT;
 export const AUTO_JOIN_MAX_MEMBER_THRESHOLD = MAX_MEMBER_THRESHOLD;
+export const AUTO_JOIN_MAX_HISTORY = MAX_HISTORY;
 export const AUTO_JOIN_FILE = FILE;
+export const AUTO_JOIN_HISTORY_FILE = HISTORY_FILE;

@@ -26,6 +26,40 @@
   const select=(id,label,choices,value)=>`<label class="ar-field"><span>${e(label)}</span><select id="${id}">${choices.map(([k,v])=>option(k,v,value)).join('')}</select></label>`;
   const area=(id,label,value='',hint='')=>`<label class="ar-field"><span>${e(label)}</span><textarea id="${id}" rows="4">${e(value)}</textarea>${hint?`<small>${e(hint)}</small>`:''}</label>`;
   function click(id,fn){ $(id)?.addEventListener('click',fn); }
+  function fileMime(file){
+    const supplied=String(file?.type||'').trim().toLowerCase();
+    if(supplied)return supplied;
+    const ext=String(file?.name||'').toLowerCase().split('.').pop();
+    return ({jpg:'image/jpeg',jpeg:'image/jpeg',jfif:'image/jpeg',png:'image/png',webp:'image/webp',gif:'image/gif',avif:'image/avif',bmp:'image/bmp'})[ext]||'';
+  }
+  function bytesToBase64(buffer){
+    const bytes=new Uint8Array(buffer);let binary='';
+    for(let i=0;i<bytes.length;i+=0x8000)binary+=String.fromCharCode(...bytes.subarray(i,i+0x8000));
+    return btoa(binary);
+  }
+  async function readFileBase64(file,label='الملف'){
+    if(!file)throw Error('اختر '+label+' أولاً');
+    if(typeof file.arrayBuffer==='function'){
+      try{
+        const buffer=await file.arrayBuffer();
+        if(buffer&&buffer.byteLength)return bytesToBase64(buffer);
+      }catch(error){
+        // Fall back to FileReader for older embedded webviews.
+      }
+    }
+    if(typeof FileReader==='undefined')throw Error('المتصفح لا يدعم قراءة '+label);
+    return await new Promise((resolve,reject)=>{
+      const reader=new FileReader();
+      reader.onload=()=>{
+        const raw=String(reader.result||'');
+        const encoded=raw.includes(',')?raw.slice(raw.indexOf(',')+1):raw;
+        if(encoded)resolve(encoded);else reject(Error('تعذّرت قراءة '+label+' من المتصفح'));
+      };
+      reader.onerror=()=>reject(Error('تعذّرت قراءة '+label+' من المتصفح: '+String(reader.error?.message||reader.error?.name||'الملف غير قابل للقراءة')));
+      reader.onabort=()=>reject(Error('أوقف المتصفح قراءة '+label));
+      try{reader.readAsDataURL(file)}catch(error){reject(Error('تعذّرت قراءة '+label+' من المتصفح: '+String(error?.message||error)))}
+    });
+  }
   async function refresh(){
     loading=true;
     try {const res=await api('/api/replies/list');entries=res.replies||[];numbers=res.numbers||[];loaded=true;}
@@ -363,7 +397,7 @@
     if(!inputEl)return;
     inputEl.addEventListener('change',()=>{
       const file=inputEl.files?.[0];if(!file)return;
-      if(!/^image\//.test(file.type)){toast('❌ اختر صورة فقط');inputEl.value='';return}
+      if(!/^image\//.test(fileMime(file))){toast('❌ تعذّرت معرفة صيغة الصورة؛ اختر JPG أو PNG أو WebP أو GIF');inputEl.value='';return}
       if(file.size>4*1024*1024){toast('❌ الصورة أكبر من 4 ميغابايت');inputEl.value='';return}
       pendingReplyImage=file;clearReplyImage=false;
       if(preview){preview.hidden=false;preview.innerHTML=`<img alt="معاينة الصورة" src="${URL.createObjectURL(file)}">`}
@@ -372,9 +406,12 @@
     if(clear)clear.onclick=()=>{pendingReplyImage=null;clearReplyImage=String(currentRef||'').startsWith('local:');inputEl.value='';if(preview){preview.hidden=true;preview.innerHTML=''}clear.hidden=true};
   }
   async function uploadPickedImage(file){
-    const encoded=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result||'').split(',')[1]||'');reader.onerror=()=>reject(Error('تعذّر قراءة الصورة'));reader.readAsDataURL(file)});
-    if(!encoded)throw Error('تعذّر قراءة الصورة');
-    const saved=await api('/api/replies/upload',{name:file.name,data:encoded,type:'image',mime:file.type||'image/jpeg'});
+    if(file.size>4*1024*1024)throw Error('الصورة أكبر من 4 ميغابايت');
+    const mime=fileMime(file);
+    if(!/^image\//.test(mime))throw Error('صيغة الصورة غير مدعومة؛ استخدم JPG أو PNG أو WebP أو GIF');
+    const encoded=await readFileBase64(file,'الصورة');
+    if(!encoded)throw Error('تعذّرت قراءة الصورة من المتصفح');
+    const saved=await api('/api/replies/upload',{name:file.name,data:encoded,type:'image',mime});
     return saved.replyContent;
   }
   async function resolveImageRefForSave(currentRef){
@@ -396,7 +433,7 @@
     const fileEl=card.querySelector('.cc-image-file'),preview=card.querySelector('.cc-image-preview'),clear=card.querySelector('.cc-image-clear'),hidden=card.querySelector('.cc-image-local');
     if(fileEl)fileEl.addEventListener('change',()=>{
       const file=fileEl.files?.[0];if(!file)return;
-      if(!/^image\//.test(file.type)){toast('❌ اختر صورة فقط');fileEl.value='';return}
+      if(!/^image\//.test(fileMime(file))){toast('❌ تعذّرت معرفة صيغة الصورة؛ اختر JPG أو PNG أو WebP أو GIF');fileEl.value='';return}
       if(file.size>4*1024*1024){toast('❌ الصورة أكبر من 4 ميغابايت');fileEl.value='';return}
       if(preview){preview.hidden=false;preview.innerHTML='<img alt="معاينة الصورة" src="'+URL.createObjectURL(file)+'">'}
       if(clear)clear.hidden=false;
@@ -437,7 +474,7 @@
     const type=$('arType')?.value||'text';
     const img=document.querySelector('#arImagePreview img')?.getAttribute('src')||'';
     const mediaFile=$('arFile')?.files?.[0];
-    const mediaPreview=(type==='image'&&mediaFile&&/^image\//.test(mediaFile.type))?URL.createObjectURL(mediaFile):'';
+    const mediaPreview=(type==='image'&&mediaFile&&/^image\//.test(fileMime(mediaFile)))?URL.createObjectURL(mediaFile):'';
     let html='';
     if(type.startsWith('button_')){
       const entries=readBtnRows();
@@ -556,7 +593,7 @@
       }
       if(media.includes(type)){
         const file=$('arFile').files?.[0];
-        if(file){if(file.size>4*1024*1024)throw Error('الملف أكبر من 4 ميغابايت');if(type==='sticker'&&!/\.webp$/i.test(file.name))throw Error('اختر ملصق WebP');const encoded=(await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(Error('تعذّر قراءة الملف'));reader.readAsDataURL(file)})).split(',')[1];Object.assign(payload,await api('/api/replies/upload',{name:file.name,type,mime:file.type,data:encoded}));}
+        if(file){if(file.size>4*1024*1024)throw Error('الملف أكبر من 4 ميغابايت');if(type==='sticker'&&!/\.webp$/i.test(file.name))throw Error('اختر ملصق WebP');const encoded=await readFileBase64(file,'الملف');Object.assign(payload,await api('/api/replies/upload',{name:file.name,type,mime:fileMime(file)||'application/octet-stream',data:encoded}));}
         else {if(editing.replyType!==type)throw Error('ارفع ملفاً');payload.replyContent=editing.replyContent||'';payload._audioMime=editing._audioMime||'';payload._fileName=editing._fileName||'';}
       }
       await api('/api/replies/save',payload);close();await refresh();render(host,Q);toast('✅ تم حفظ الرد');
