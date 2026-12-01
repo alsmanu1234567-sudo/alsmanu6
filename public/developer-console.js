@@ -74,8 +74,8 @@
  document.querySelectorAll('#nav button').forEach(b=>b.onclick=()=>show(b.dataset.page));if(!token){view.innerHTML='<div class="card">افتح رابطاً جديداً من قسم المطور في البوت.</div>';return}api('overview').then(data=>{overview=data;show('home')}).catch(err=>{view.innerHTML=`<div class="card">${esc(err.message)}</div>`});
 
  // ═══ [SETTINGS-BACKUP] صفحة نسخ إعدادات المستخدمين (بدون بيانات شخصية) ═══
- let backupState={loaded:false,areas:['replies','messages','ai','myMsgs','groupGuard','forwarding','autoJoin'],repos:[],result:''};
- const AREA_LABELS={replies:'الردود التلقائية',messages:'قسم الرسائل',ai:'الذكاء الاصطناعي',myMsgs:'قسم رسائلي',groupGuard:'حماية وإعدادات المجموعات',forwarding:'قواعد التحويل بين واتساب',autoJoin:'الانضمام التلقائي للمجموعات'};
+ let backupState={loaded:false,areas:['replies','messages','ai','myMsgs','groupGuard','forwarding','autoJoin','persons'],repos:[],result:''};
+ const AREA_LABELS={replies:'الردود التلقائية',messages:'قسم الرسائل',ai:'الذكاء الاصطناعي',myMsgs:'قسم رسائلي',groupGuard:'حماية وإعدادات المجموعات',forwarding:'قواعد ومصادر التحويل بين واتساب',autoJoin:'الانضمام التلقائي للمجموعات',persons:'الأشخاص المعروفون وسياسة الأشخاص والتشغيلية'};
  async function backupPage(){
   if(!backupState.loaded){
    view.innerHTML='<section class="card">جارٍ تحميل بيانات النسخ…</section>';
@@ -83,8 +83,8 @@
   }
   const o=backupState.overview||{},c=o.counts||{},S=backupState.schedule||{};
   view.innerHTML=`<section class="card"><h2>🗄 نسخ إعدادات المستخدمين</h2>
-   <p class="note">تُرفع الإعدادات فقط: الردود، قسم الرسائل، الذكاء الاصطناعي، قسم رسائلي، وحماية/إعدادات المجموعات.
-   <b>لا تُرفع أبداً</b>: الجلسات وربط واتساب، أرقام الهواتف، مفاتيح API، قوائم الأعضاء، التحذيرات وسجلات الرسائل.</p>
+   <p class="note">تُرفع الإعدادات ومصادر التحويل والبيانات التشغيلية القابلة للاستعادة فقط: الردود، الأشخاص، القواعد، القنوات، وتفضيلات الجسر.
+   <b>لا تُرفع أبداً</b>: جلسات وربط واتساب، مفاتيح API، الرسائل، قوائم الأعضاء، التحذيرات والكاش الحي.</p>
    <div class="grid" style="margin:12px 0">
     <div class="card"><div class="label">المستخدمون</div><div class="metric">${esc(o.users??'—')}</div></div>
     <div class="card"><div class="label">الردود</div><div class="metric">${esc(c.replies??'—')}</div></div>

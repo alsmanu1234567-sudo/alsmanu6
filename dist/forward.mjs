@@ -212,30 +212,57 @@ export function userRules(uid) {
   uid = String(uid);
   return loadRules().filter((r) => String(r.ownerUid) === uid);
 }
-export function userChannels(uid) {
+export function userChannels(uid, phoneNumber = null) {
   uid = String(uid);
-  return loadChats().channels.filter((c) => String(c.ownerUid) === uid);
+  return loadChats().channels.filter((c) =>
+    String(c.ownerUid) === uid &&
+    (phoneNumber == null
+      ? !c.needsNumberBinding
+      : _samePhone(c.phoneNumber, phoneNumber))
+  );
 }
 export function userGroups(uid, phoneNumber = null) {
   uid = String(uid);
   return loadChats().groups.filter((g) =>
     String(g.ownerUid) === uid &&
-    (phoneNumber == null || _samePhone(g.phoneNumber, phoneNumber) || !g.phoneNumber)
+    (phoneNumber == null
+      ? !g.needsNumberBinding
+      : _samePhone(g.phoneNumber, phoneNumber))
   );
 }
 function addUserChannel(uid, ch) {
   uid = String(uid);
   const chats = loadChats();
-  if (chats.channels.find((c) => c.id === ch.id && String(c.ownerUid) === uid)) return false;
+  const incomingPhone = _normalizePhone(ch?.phoneNumber);
+  const existing = chats.channels.find((c) =>
+    c.id === ch.id && String(c.ownerUid) === uid &&
+    (_samePhone(c.phoneNumber, incomingPhone)
+      || (!c.phoneNumber && !incomingPhone && !c.needsNumberBinding)
+      || (!c.phoneNumber && incomingPhone))
+  );
+  if (existing) {
+    const next = { ...existing, ...ch, ownerUid: uid };
+    const changed = JSON.stringify(existing) !== JSON.stringify(next);
+    if (changed) {
+      Object.assign(existing, next);
+      saveChats(chats);
+    }
+    return false;
+  }
   chats.channels.push({ ...ch, ownerUid: uid });
   saveChats(chats);
   return true;
 }
-function removeUserChannel(uid, chId) {
+function removeUserChannel(uid, chId, phoneNumber = null) {
   uid = String(uid);
   const chats = loadChats();
   const before = chats.channels.length;
-  chats.channels = chats.channels.filter((c) => !(c.id === chId && String(c.ownerUid) === uid));
+  chats.channels = chats.channels.filter((c) => {
+    if (c.id !== chId || String(c.ownerUid) !== uid) return true;
+    // An unbound legacy row has no safe number to compare; delete only that
+    // unbound row when the UI cannot provide a phone, never another number's row.
+    return phoneNumber == null ? Boolean(c.phoneNumber) : !_samePhone(c.phoneNumber, phoneNumber);
+  });
   if (chats.channels.length === before) return false;
   saveChats(chats);
   return true;
@@ -331,6 +358,64 @@ async function fetchGroups(sockOverride, uid, force) {
     } catch {}
   }
   return [];
+}
+
+/**
+ * Persist the actual groups and channels associated with a connected WhatsApp
+ * number. Groups come from groupFetchAllParticipating; newsletter chat ids
+ * come from history/message sync and are enriched with newsletterMetadata when
+ * the transport supports it. The two source types remain separate in storage.
+ */
+export async function syncForwardSources(uid, sock, { force = false, chats = [] } = {}) {
+  uid = String(uid);
+  if (!sock) return { groups: userGroups(uid), channels: userChannels(uid), phoneNumber: null };
+  const phoneNumber = _socketPhone(sock) || null;
+  let groups = [];
+  try { groups = await fetchGroups(sock, uid, force); } catch { groups = []; }
+  if (phoneNumber && groups.length) setUserGroups(uid, groups, phoneNumber);
+
+  const channelIds = new Set();
+  for (const row of Array.isArray(chats) ? chats : []) {
+    const id = String(row?.id || row?.jid || row?.remoteJid || '').trim();
+    if (id.endsWith('@newsletter')) channelIds.add(id);
+  }
+  for (const row of userChannels(uid, phoneNumber)) {
+    if (String(row?.id || '').endsWith('@newsletter')) channelIds.add(String(row.id));
+  }
+  for (const id of channelIds) {
+    let name = '';
+    let meta = null;
+    if (typeof sock.newsletterMetadata === 'function') {
+      try { meta = await sock.newsletterMetadata('jid', id); } catch { }
+    }
+    name = String(meta?.name || meta?.title || '').trim() || id;
+    addUserChannel(uid, {
+      id,
+      name,
+      jid: id,
+      phoneNumber: phoneNumber || undefined,
+      description: meta?.description ? String(meta.description).slice(0, 500) : '',
+      subscribers: Number(meta?.subscribers) || 0,
+      picture: meta?.preview || meta?.picture || null,
+      needsNumberBinding: false,
+      syncedAt: new Date().toISOString(),
+    });
+  }
+  return { groups: userGroups(uid, phoneNumber), channels: userChannels(uid, phoneNumber), phoneNumber };
+}
+
+/** Remember a newsletter source observed in a live message without guessing a name. */
+export function rememberForwardChannel(uid, jid, { name = '', phoneNumber = null } = {}) {
+  const id = String(jid || '').trim();
+  if (!id.endsWith('@newsletter')) return false;
+  return addUserChannel(String(uid), {
+    id,
+    name: String(name || id).slice(0, 200),
+    jid: id,
+    phoneNumber: phoneNumber ? _normalizePhone(phoneNumber) : undefined,
+    needsNumberBinding: false,
+    syncedAt: new Date().toISOString(),
+  });
 }
 
 // ─── مساعد: جلب اسم القناة من صفحتها على الويب (fallback بدون sock) ─
@@ -776,7 +861,7 @@ function _listItems(uid, isCh, sessKey) {
   const s = gs(uid);
   let items = s[sessKey];
   if (Array.isArray(items) && items.length) return items;
-  items = isCh ? userChannels(uid) : userGroups(uid);
+  items = isCh ? userChannels(uid, s.fwNumber || null) : userGroups(uid, s.fwNumber || null);
   ss(uid, { [sessKey]: items });
   return items;
 }
@@ -880,7 +965,7 @@ export async function handleForwardCallback(query) {
     const items = userChannels(uid);
     if (isNaN(idx) || idx >= items.length) { ans("⚠️ خطأ في الفهرس"); return true; }
     const removed = items[idx];
-    removeUserChannel(uid, removed.id);
+    removeUserChannel(uid, removed.id, removed.phoneNumber);
     const rest = userChannels(uid);
     if (!rest.length) {
       await edit("📺 *القنوات المحفوظة*\n\nلا توجد قنوات محفوظة بعد.", chMgrKb());
@@ -910,9 +995,14 @@ export async function handleForwardCallback(query) {
     ans();
     const result = gs(uid).chSearchResult;
     if (!result?.id) { ans("⚠️ لا توجد قناة في الجلسة — ابحث أولاً"); return true; }
-    const added = addUserChannel(uid, { id: result.id, name: result.name });
-    if (!added) { ans("ℹ️ القناة محفوظة مسبقاً"); return true; }
     const sock = _sockForUser(uid);
+    const added = addUserChannel(uid, {
+      id: result.id,
+      name: result.name,
+      phoneNumber: _socketPhone(sock) || undefined,
+      needsNumberBinding: false,
+    });
+    if (!added) { ans("ℹ️ القناة محفوظة مسبقاً"); return true; }
     if (sock?.subscribeNewsletterUpdates) sock.subscribeNewsletterUpdates(result.id).catch(() => {});
     ans("✅ تم الحفظ والاشتراك في تحديثات القناة");
     return true;
@@ -1037,10 +1127,10 @@ export async function handleForwardCallback(query) {
     const isCh = data === "fw_src_ch";
     const fwNumber = gs(uid).fwNumber;
     if (!fwNumber) { ans("⚠️ اختر رقم واتساب أولاً"); return true; }
-    let items = isCh ? userChannels(uid) : userGroups(uid);
+    let items = isCh ? userChannels(uid, fwNumber) : userGroups(uid, fwNumber);
     if (!isCh && !items.length) {
       const fetched = await fetchGroups(_sockForNumber(fwNumber), uid);
-      if (fetched.length) { setUserGroups(uid, fetched); items = fetched; }
+      if (fetched.length) { setUserGroups(uid, fetched, fwNumber); items = userGroups(uid, fwNumber); }
     }
     ss(uid, { srcType: isCh ? "ch" : "gr", srcPage: 0, srcItems: items });
     const prefix = isCh ? "fw_sch_" : "fw_sgr_";
@@ -1099,8 +1189,8 @@ export async function handleForwardCallback(query) {
     if (!numSock) { ans("⚠️ واتساب غير متصل — اربط الرقم أولاً"); return true; }
     ans("🔄 جاري التحديث...");
     const items = await fetchGroups(numSock, uid, true);
-    setUserGroups(uid, items);
-    ss(uid, { srcItems: items, srcPage: 0 });
+    setUserGroups(uid, items, gs(uid).fwNumber || _ownNumberOfSock(numSock));
+    ss(uid, { srcItems: userGroups(uid, gs(uid).fwNumber || _ownNumberOfSock(numSock)), srcPage: 0 });
     const prefix = isCh ? "fw_sch_" : "fw_sgr_";
     const title = isCh ? "📺 القنوات المصدر" : "👥 المجموعات المصدر";
     await edit(`*${title}*\n\n✅ تم التحديث (${items.length} عنصر)`, chatListKb(items, 0, prefix, gs(uid).sources || [], true, "fw_add"));
@@ -1126,10 +1216,13 @@ export async function handleForwardCallback(query) {
       await edit(`➕ *إضافة قاعدة*\n\n✅ تم اختيار ${s.sources.length} مصدر\n\nاختر *نوع الوجهة*:`, dstTypeKb());
       return true;
     }
-    let items = userGroups(uid);
+    let items = userGroups(uid, s.fwNumber);
     if (!items.length) {
       items = await fetchGroups(_sockForNumber(s.fwNumber) || _sockForUser(uid), uid);
-      if (items.length) setUserGroups(uid, items);
+      if (items.length) {
+        setUserGroups(uid, items, s.fwNumber || _ownNumberOfSock(_sockForUser(uid)));
+        items = userGroups(uid, s.fwNumber);
+      }
     }
     ss(uid, { step: "dst_type", dstType: "gr", dstItems: items, dstPage: 0 });
     await edit(
@@ -1149,10 +1242,14 @@ export async function handleForwardCallback(query) {
   if (data === "fw_dst_ch" || data === "fw_dst_gr") {
     ans();
     const isCh = data === "fw_dst_ch";
-    let items = isCh ? userChannels(uid) : userGroups(uid);
+    const selectedNumber = gs(uid).fwNumber || null;
+    let items = isCh ? userChannels(uid, selectedNumber) : userGroups(uid, selectedNumber);
     if (!items.length && !isCh) {
-      items = await fetchGroups(_sockForNumber(gs(uid).fwNumber) || _sockForUser(uid), uid);
-      if (items.length) setUserGroups(uid, items);
+      items = await fetchGroups(_sockForNumber(selectedNumber) || _sockForUser(uid), uid);
+      if (items.length) {
+        setUserGroups(uid, items, selectedNumber || _ownNumberOfSock(_sockForUser(uid)));
+        items = userGroups(uid, selectedNumber);
+      }
     }
     ss(uid, { dstType: isCh ? "ch" : "gr", dstItems: items, dstPage: 0 });
     const prefix = isCh ? "fw_dch_" : "fw_dgr_";
@@ -1204,8 +1301,9 @@ export async function handleForwardCallback(query) {
     if (!numSock) { ans("⚠️ واتساب غير مت��ل — اربط الرقم أولاً"); return true; }
     ans("🔄 جاري التحديث...");
     const items = await fetchGroups(numSock, uid, true);
-    setUserGroups(uid, items);
-    ss(uid, { dstItems: items, dstPage: 0 });
+    const selectedNumber = gs(uid).fwNumber || _ownNumberOfSock(numSock);
+    setUserGroups(uid, items, selectedNumber);
+    ss(uid, { dstItems: userGroups(uid, selectedNumber), dstPage: 0 });
     const prefix = isCh ? "fw_dch_" : "fw_dgr_";
     const title = isCh ? "📺 القناة الوجهة" : "👥 المجموعة الوجهة";
     await edit(`*${title}*\n\n✅ تم التحديث (${items.length} عنصر)`, chatListKb(items, 0, prefix, [], false, "fw_dst_type"));
@@ -1252,7 +1350,7 @@ export async function handleForwardCallback(query) {
     ans();
     const s = gs(uid);
     if (!s.sources?.length || !s.destJid) { ans("⚠️ بيانات ناقصة — أعد المحاولة"); return true; }
-    const allItems = [...userGroups(uid), ...userChannels(uid)];
+    const allItems = [...userGroups(uid, s.fwNumber), ...userChannels(uid, s.fwNumber)];
     const srcNames = s.sources.map((id) => {
       const found = allItems.find((x) => x.id === id);
       return found?.name || id.split("@")[0];
@@ -1309,7 +1407,7 @@ export async function handleForwardCallback(query) {
     const rule = userRules(uid).find((r) => r.id === ruleId);
     if (!rule) { ans("⚠️ القاعدة غير موجودة"); return true; }
     const status = rule.enabled ? "🟢 مفعّلة" : "🔴 موقوفة";
-    const allItems = [...userGroups(uid), ...userChannels(uid)];
+    const allItems = [...userGroups(uid, rule.sourceNumber), ...userChannels(uid, rule.sourceNumber)];
     const _friendlyId = (id) => {
       if (!id) return "—";
       const raw = id.split("@")[0];
@@ -1473,7 +1571,12 @@ export async function handleForwardText(msg) {
         }
         if (!metaId) throw new Error("no meta");
         const name = metaName || ("📺 " + metaId.split("@")[0]);
-        addUserChannel(uid, { id: metaId, name });
+        addUserChannel(uid, {
+          id: metaId,
+          name,
+          phoneNumber: _socketPhone(sock) || undefined,
+          needsNumberBinding: false,
+        });
         if (sock?.subscribeNewsletterUpdates) sock.subscribeNewsletterUpdates(metaId).catch(() => {});
         await send(`✅ *تم إضافة القناة:*\n\n📺 ${name}\n\`${metaId}\`\n\nالبوت مشترك الآن ويستقبل رسائلها.`, chMgrKb());
       } catch {
@@ -1502,7 +1605,12 @@ export async function handleForwardText(msg) {
         }
       } catch {}
     }
-    addUserChannel(uid, { id: jid, name: chName });
+    addUserChannel(uid, {
+      id: jid,
+      name: chName,
+      phoneNumber: _socketPhone(sock) || undefined,
+      needsNumberBinding: false,
+    });
     if (jid.endsWith("@newsletter") && sock?.subscribeNewsletterUpdates) {
       sock.subscribeNewsletterUpdates(jid).catch(() => {});
     }
@@ -1545,7 +1653,7 @@ export async function handleForwardText(msg) {
   if (sess.searchMode) {
     const mode = sess.searchMode; // "src" | "dst"
     const isCh = sess.searchIsCh;
-    const pool = isCh ? userChannels(uid) : userGroups(uid);
+    const pool = isCh ? userChannels(uid, sess.fwNumber || null) : userGroups(uid, sess.fwNumber || null);
     const q = text.toLowerCase();
     const filtered = pool.filter((i) => (i.name || "").toLowerCase().includes(q));
 
@@ -1629,9 +1737,12 @@ export async function subscribeForwardChannels(sock) {
   }
   try {
     const owner = _ownerOfSock(sock);
+    const phone = _socketPhone(sock);
     const allChannels = loadChats().channels;
     const channels = allChannels.filter(ch =>
-      ch.id?.endsWith("@newsletter") && (!owner || String(ch.ownerUid) === String(owner))
+      ch.id?.endsWith("@newsletter") &&
+      (!owner || String(ch.ownerUid) === String(owner)) &&
+      (!phone || !ch.phoneNumber || _samePhone(ch.phoneNumber, phone))
     );
     if (!channels.length) return;
     for (const ch of channels) {
@@ -1708,8 +1819,11 @@ export function startNewsletterRenewal(sock) {
   const timer = setInterval(async () => {
     if (!sock?.subscribeNewsletterUpdates) return;
     const owner = _ownerOfSock(sock);
+    const phone = _socketPhone(sock);
     const channels = loadChats().channels.filter(ch =>
-      ch.id?.endsWith("@newsletter") && (!owner || String(ch.ownerUid) === String(owner))
+      ch.id?.endsWith("@newsletter") &&
+      (!owner || String(ch.ownerUid) === String(owner)) &&
+      (!phone || !ch.phoneNumber || _samePhone(ch.phoneNumber, phone))
     );
     if (!channels.length) return;
     for (const ch of channels) {
@@ -1813,7 +1927,12 @@ export function webAddChannel(uid, ch) {
   if (!phoneNumber || !numbers.some((n) => _samePhone(n, phoneNumber))) {
     throw new Error("اختر رقم واتساب تابعاً لك");
   }
-  const added = addUserChannel(uid, { id: ch.id, name: ch.name || ch.id, phoneNumber: _normalizePhone(phoneNumber) });
+  const added = addUserChannel(uid, {
+    id: ch.id,
+    name: ch.name || ch.id,
+    phoneNumber: _normalizePhone(phoneNumber),
+    needsNumberBinding: false,
+  });
   const sock = _sockForNumber(phoneNumber);
   if (ch.id.endsWith("@newsletter") && sock?.subscribeNewsletterUpdates) {
     sock.subscribeNewsletterUpdates(ch.id).catch(() => {});
@@ -1821,8 +1940,8 @@ export function webAddChannel(uid, ch) {
   return { added };
 }
 
-export function webDeleteChannel(uid, chId) {
-  return { removed: removeUserChannel(String(uid), chId) };
+export function webDeleteChannel(uid, chId, phoneNumber = null) {
+  return { removed: removeUserChannel(String(uid), chId, phoneNumber) };
 }
 
 export async function webRefreshGroups(uid, number) {
@@ -1952,9 +2071,13 @@ export function webCreateRule(uid, payload) {
   if (!destination) throw new Error("اختر وجهة");
   const numbers = getConnectedForwardNumbers(uid);
   if (!sourceNumber || !numbers.some((n) => _samePhone(n, sourceNumber))) throw new Error("اختر رقم واتساب تابعاً لك");
-  const allItems = [...userGroups(uid, sourceNumber), ...userChannels(uid).filter((c) => !c.phoneNumber || _samePhone(c.phoneNumber, sourceNumber))];
+  const selectedNumber = numbers.find((n) => _samePhone(n, sourceNumber)) || sourceNumber;
+  const allItems = [...userGroups(uid, selectedNumber), ...userChannels(uid, selectedNumber)];
   const allowedIds = new Set(allItems.map((x) => x.id));
-  if (sources.some((id) => !allowedIds.has(id)) || !allowedIds.has(destination)) throw new Error("تم رفض مجموعة أو قناة لا تخص رقمك");
+  const privateDestination = /@(s\.whatsapp\.net|lid)$/i.test(destination);
+  if (sources.some((id) => !allowedIds.has(id)) || (!allowedIds.has(destination) && !privateDestination)) {
+    throw new Error("تم رفض مجموعة أو قناة أو شخص لا يخص رقمك");
+  }
   const nm = (id) => allItems.find((x) => x.id === id)?.name || id.split("@")[0];
   const rule = {
     id: randomUUID(),
@@ -1962,7 +2085,7 @@ export function webCreateRule(uid, payload) {
     ownerUid: uid,
     sources,
     destination,
-    sourceNumber: sourceNumber || null,
+    sourceNumber: selectedNumber || null,
     blockLinks: !!payload.blockLinks,
     blockImages: !!payload.blockImages,
     blockVideos: !!payload.blockVideos,
@@ -1975,7 +2098,7 @@ export function webCreateRule(uid, payload) {
   rules.push(rule);
   saveRules(rules);
   // اشتراك تلقائي في القنوات المصدر
-  const sock = _sockForUser(uid);
+  const sock = _sockForNumber(selectedNumber) || _sockForUser(uid);
   if (sock?.subscribeNewsletterUpdates) {
     for (const s of sources) {
       if (s.endsWith("@newsletter")) sock.subscribeNewsletterUpdates(s).catch(() => {});
@@ -1984,19 +2107,45 @@ export function webCreateRule(uid, payload) {
   return rule;
 }
 
-export function webUpdateRule(uid, ruleId, patch) {
+export function webUpdateRule(uid, ruleId, patch = {}) {
   uid = String(uid);
   const rules = loadRules();
   const rule = rules.find((r) => r.id === ruleId && String(r.ownerUid) === uid);
   if (!rule) throw new Error("القاعدة غير موجودة");
+  const next = { ...rule };
   const allowed = ["name", "sources", "destination", "sourceNumber", "blockLinks", "blockImages", "blockVideos", "blockAudios", "noForward", "enabled"];
   for (const k of allowed) {
-    if (patch[k] !== undefined) rule[k] = patch[k];
+    if (patch?.[k] !== undefined) next[k] = patch[k];
   }
-  if (!Array.isArray(rule.sources) || !rule.sources.length) throw new Error("القاعدة تحتاج مصدراً واحداً على الأقل");
-  if (!rule.destination) throw new Error("القاعدة تحتاج وجهة");
+
+  const routingChanged = ["sources", "destination", "sourceNumber"].some((key) => patch?.[key] !== undefined);
+  if (routingChanged) {
+    const numbers = getConnectedForwardNumbers(uid);
+    if (!next.sourceNumber || !numbers.some((n) => _samePhone(n, next.sourceNumber))) {
+      throw new Error("اختر رقم واتساب تابعاً لك");
+    }
+    const selectedNumber = numbers.find((n) => _samePhone(n, next.sourceNumber)) || next.sourceNumber;
+    const sources = Array.isArray(next.sources) ? next.sources.map((id) => String(id || "").trim()).filter(Boolean) : [];
+    const destination = String(next.destination || "").trim();
+    if (!sources.length) throw new Error("القاعدة تحتاج مصدراً واحداً على الأقل");
+    if (!destination) throw new Error("القاعدة تحتاج وجهة");
+    const allItems = [...userGroups(uid, selectedNumber), ...userChannels(uid, selectedNumber)];
+    const allowedIds = new Set(allItems.map((item) => item.id));
+    const privateDestination = /@(s\.whatsapp\.net|lid)$/i.test(destination);
+    if (sources.some((id) => !allowedIds.has(id)) || (!allowedIds.has(destination) && !privateDestination)) {
+      throw new Error("تم رفض مجموعة أو قناة أو شخص لا يخص رقمك");
+    }
+    next.sources = sources;
+    next.destination = destination;
+    next.sourceNumber = selectedNumber;
+    next.needsNumberBinding = false;
+  }
+  if (patch?.enabled === true && next.needsNumberBinding) {
+    throw new Error("اربط القاعدة برقم واتساب أولاً");
+  }
+  Object.assign(rule, next);
   saveRules(rules);
-  const sock = _sockForUser(uid);
+  const sock = _sockForNumber(rule.sourceNumber) || _sockForUser(uid);
   if (sock?.subscribeNewsletterUpdates) {
     for (const s of rule.sources) {
       if (s.endsWith("@newsletter")) sock.subscribeNewsletterUpdates(s).catch(() => {});
@@ -2015,52 +2164,140 @@ export function webDeleteRule(uid, ruleId) {
   return { removed: true };
 }
 
-/** Portable forwarding area used by settings backup. Only WA-owned rules are exported. */
+/**
+ * Portable forwarding area used by settings backup. Only WhatsApp→WhatsApp
+ * routing is exported; owner ids, runtime ids, Telegram routes, and phone
+ * fields never cross the backup boundary. A rule/source tied to a number is
+ * restored with `needsNumberBinding` and remains disabled until the owner binds
+ * it to a live number again.
+ */
+function portableJid(value, allowed = /@(g\.us|newsletter|s\.whatsapp\.net|lid)$/i) {
+  const id = String(value || '').trim();
+  return allowed.test(id) ? id.slice(0, 180) : '';
+}
+
 export function exportForwardingSettings(uid) {
   const owner = String(uid);
+  const chats = loadChats();
+  const ownedGroups = chats.groups.filter((group) => String(group.ownerUid) === owner);
+  const ownedChannels = chats.channels.filter((channel) => String(channel.ownerUid) === owner);
   return {
-    rules: userRules(owner).filter((rule) => !isWaToTelegramRule(rule)).map((rule) => ({
-      name: String(rule.name || '').slice(0, 200),
-      sources: Array.isArray(rule.sources) ? rule.sources.slice(0, 100) : [],
-      destination: String(rule.destination || ''),
-      blockLinks: !!rule.blockLinks,
-      blockImages: !!rule.blockImages,
-      blockVideos: !!rule.blockVideos,
-      blockAudios: !!rule.blockAudios,
-      noForward: !!rule.noForward,
-      enabled: rule.enabled !== false,
-    })),
-    channels: userChannels(owner).map((channel) => ({
-      id: channel.id,
-      name: String(channel.name || '').slice(0, 200),
-      jid: channel.jid || channel.id,
-    })),
+    rules: userRules(owner).filter((rule) => !isWaToTelegramRule(rule)).map((rule) => {
+      const needsNumberBinding = Boolean(String(rule.sourceNumber || '').trim()) || rule.needsNumberBinding === true;
+      return {
+        name: String(rule.name || '').slice(0, 200),
+        sources: Array.isArray(rule.sources) ? rule.sources.map((id) => portableJid(id)).filter(Boolean).slice(0, 100) : [],
+        destination: portableJid(rule.destination),
+        blockLinks: !!rule.blockLinks,
+        blockImages: !!rule.blockImages,
+        blockVideos: !!rule.blockVideos,
+        blockAudios: !!rule.blockAudios,
+        noForward: !!rule.noForward,
+        enabled: needsNumberBinding ? false : rule.enabled !== false,
+        ...(needsNumberBinding ? { needsNumberBinding: true } : {}),
+      };
+    }).filter((rule) => rule.sources.length && rule.destination),
+    groups: ownedGroups.map((group) => {
+      const needsNumberBinding = Boolean(String(group.phoneNumber || '').trim()) || group.needsNumberBinding === true;
+      return {
+        id: portableJid(group.id, /@g\.us$/i),
+        name: String(group.name || group.subject || '').slice(0, 200),
+        members: Math.max(0, Math.min(1000000, Number(group.members) || 0)),
+        ...(needsNumberBinding ? { needsNumberBinding: true } : {}),
+      };
+    }).filter((group) => group.id),
+    channels: ownedChannels.map((channel) => {
+      const needsNumberBinding = Boolean(String(channel.phoneNumber || '').trim()) || channel.needsNumberBinding === true;
+      return {
+        id: portableJid(channel.id, /@newsletter$/i),
+        name: String(channel.name || '').slice(0, 200),
+        jid: portableJid(channel.jid || channel.id, /@newsletter$/i),
+        description: String(channel.description || '').slice(0, 500),
+        ...(needsNumberBinding ? { needsNumberBinding: true } : {}),
+      };
+    }).filter((channel) => channel.id),
   };
 }
 
-/** Restore portable WA→WA rules without importing owner/phone/session fields. */
+/** Restore portable WA→WA rules and source metadata without importing secrets. */
 export function importForwardingSettings(uid, payload = {}, { replace = false } = {}) {
   const owner = String(uid);
   const incoming = Array.isArray(payload?.rules) ? payload.rules : [];
-  const clean = incoming.map((rule) => ({
-    id: randomUUID(),
-    name: String(rule?.name || 'قاعدة مستعادة').slice(0, 200),
-    ownerUid: owner,
-    sources: Array.isArray(rule?.sources) ? rule.sources.filter((x) => typeof x === 'string').slice(0, 100) : [],
-    destination: String(rule?.destination || ''),
-    blockLinks: !!rule?.blockLinks,
-    blockImages: !!rule?.blockImages,
-    blockVideos: !!rule?.blockVideos,
-    blockAudios: !!rule?.blockAudios,
-    noForward: !!rule?.noForward,
-    enabled: rule?.enabled !== false,
-    createdAt: new Date().toISOString(),
-  })).filter((rule) => rule.sources.length && rule.destination && !isWaToTelegramRule(rule));
+  const clean = incoming.map((rule) => {
+    const needsNumberBinding = rule?.needsNumberBinding === true
+      || Boolean(String(rule?.sourceNumber || '').trim());
+    return {
+      id: randomUUID(),
+      name: String(rule?.name || 'قاعدة مستعادة').slice(0, 200),
+      ownerUid: owner,
+      sources: Array.isArray(rule?.sources) ? rule.sources.map((x) => portableJid(x)).filter(Boolean).slice(0, 100) : [],
+      destination: portableJid(rule?.destination),
+      blockLinks: !!rule?.blockLinks,
+      blockImages: !!rule?.blockImages,
+      blockVideos: !!rule?.blockVideos,
+      blockAudios: !!rule?.blockAudios,
+      noForward: !!rule?.noForward,
+      enabled: needsNumberBinding ? false : rule?.enabled !== false,
+      ...(needsNumberBinding ? { needsNumberBinding: true } : {}),
+      createdAt: new Date().toISOString(),
+    };
+  }).filter((rule) => rule.sources.length && rule.destination && !isWaToTelegramRule(rule));
+
+  const groups = Array.isArray(payload?.groups) ? payload.groups.map((group) => {
+    const needsNumberBinding = group?.needsNumberBinding === true
+      || Boolean(String(group?.phoneNumber || '').trim());
+    return {
+      id: portableJid(group?.id, /@g\.us$/i),
+      name: String(group?.name || '').slice(0, 200),
+      members: Math.max(0, Math.min(1000000, Number(group?.members) || 0)),
+      ownerUid: owner,
+      ...(needsNumberBinding ? { needsNumberBinding: true } : {}),
+    };
+  }).filter((group) => group.id) : [];
+  const channels = Array.isArray(payload?.channels) ? payload.channels.map((channel) => {
+    const needsNumberBinding = channel?.needsNumberBinding === true
+      || Boolean(String(channel?.phoneNumber || '').trim());
+    return {
+      id: portableJid(channel?.id, /@newsletter$/i),
+      name: String(channel?.name || channel?.id || '').slice(0, 200),
+      jid: portableJid(channel?.jid || channel?.id, /@newsletter$/i),
+      ownerUid: owner,
+      ...(needsNumberBinding ? { needsNumberBinding: true } : {}),
+      description: String(channel?.description || '').slice(0, 500),
+    };
+  }).filter((channel) => channel.id) : [];
+
   let all = loadRules();
-  if (replace) all = all.filter((rule) => String(rule.ownerUid) !== owner);
+  let chats = loadChats();
+  if (replace) {
+    all = all.filter((rule) => String(rule.ownerUid) !== owner);
+    chats.groups = chats.groups.filter((group) => String(group.ownerUid) !== owner);
+    chats.channels = chats.channels.filter((channel) => String(channel.ownerUid) !== owner);
+  }
   all.push(...clean);
+  for (const group of groups) {
+    const existing = chats.groups.find((item) =>
+      item.id === group.id && String(item.ownerUid) === owner &&
+      (group.needsNumberBinding
+        ? item.needsNumberBinding === true && !item.phoneNumber
+        : !item.needsNumberBinding && !item.phoneNumber)
+    );
+    if (existing) Object.assign(existing, group);
+    else chats.groups.push(group);
+  }
+  for (const channel of channels) {
+    const existing = chats.channels.find((item) =>
+      item.id === channel.id && String(item.ownerUid) === owner &&
+      (channel.needsNumberBinding
+        ? item.needsNumberBinding === true && !item.phoneNumber
+        : !item.needsNumberBinding && !item.phoneNumber)
+    );
+    if (existing) Object.assign(existing, channel);
+    else chats.channels.push(channel);
+  }
   saveRules(all);
-  return { rules: clean.length, applied: clean.length };
+  saveChats(chats);
+  return { rules: clean.length, groups: groups.length, channels: channels.length, applied: clean.length + groups.length + channels.length };
 }
 
 // صورة مجموعة/قناة محفوظة (للويب آب)

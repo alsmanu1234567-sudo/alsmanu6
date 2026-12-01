@@ -1,7 +1,9 @@
-// Known WhatsApp people are deliberately limited to direct chats and synced contacts.
+// Known WhatsApp people are deliberately limited to explicitly saved people and
+// contacts synchronized from WhatsApp's address-book map.
 // Group participants are not contacts merely because they appear in a group.
 // The small store below is portable policy state; it does not contain sessions or
-// message bodies and is safe to rebuild from contacts.upsert/history events.
+// message bodies. Automatic promotion is intentionally sourced from sock.contacts
+// / contacts.upsert only; message history and group participants are not inputs.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -57,6 +59,9 @@ function add(map, item, source) {
   const raw = typeof item === 'string' ? { jid: item } : item || {};
   const jid = normalizeWaJid(raw.jid || raw.id || raw.key?.remoteJid);
   if (!isPrivateWaJid(jid)) return;
+  // A row in Baileys' cache is not automatically an address-book contact.
+  // Explicit negative flags must win over a name or a recent message.
+  if (raw.isContact === false || raw.isUser === false) return;
   const key = numberKey(jid) || jid;
   const current = map.get(key) || { jid, name: '', msgCount: 0, lastSeen: null, sources: [] };
   const candidateName = String(raw.name || raw.notify || raw.pushName || raw.verifiedName || raw.subject || '').trim().slice(0, MAX_NAME);
@@ -68,12 +73,12 @@ function add(map, item, source) {
   map.set(key, current);
 }
 
-/** Merge synced contacts/direct chats; never emits groups, channels, status or bots. */
-export function buildKnownWaPeople({ contacts = [], chats = [], storedPeople = [] } = {}) {
+/** Merge explicitly saved people with synced sock.contacts; never emits groups,
+ * channels, status entries, message senders, or bots. */
+export function buildKnownWaPeople({ contacts = [], storedPeople = [] } = {}) {
   const map = new Map();
   for (const item of Array.isArray(storedPeople) ? storedPeople : []) add(map, item, 'saved');
   for (const item of Array.isArray(contacts) ? contacts : []) add(map, item, 'contact');
-  for (const item of Array.isArray(chats) ? chats : []) add(map, item, 'chat');
   return [...map.values()]
     .map((item) => ({
       ...item,
@@ -84,20 +89,20 @@ export function buildKnownWaPeople({ contacts = [], chats = [], storedPeople = [
     .sort((a, b) => String(a.name).localeCompare(String(b.name), 'ar'));
 }
 
-export function knownWaJidSet({ contacts = [], chats = [], storedPeople = [] } = {}) {
-  return new Set(buildKnownWaPeople({ contacts, chats, storedPeople }).map((person) => normalizeWaJid(person.jid)));
+export function knownWaJidSet({ contacts = [], storedPeople = [] } = {}) {
+  return new Set(buildKnownWaPeople({ contacts, storedPeople }).map((person) => normalizeWaJid(person.jid)));
 }
 
-export function isKnownWaPerson(jid, { contacts = [], chats = [], storedPeople = [], knownJids = null } = {}) {
+export function isKnownWaPerson(jid, { contacts = [], storedPeople = [], knownJids = null } = {}) {
   const normalized = normalizeWaJid(jid);
   if (!isPrivateWaJid(normalized)) return false;
   if (knownJids) return knownJids.has(normalized) || knownJids.has(normalized.split('@')[0]);
-  return knownWaJidSet({ contacts, chats, storedPeople }).has(normalized);
+  return knownWaJidSet({ contacts, storedPeople }).has(normalized);
 }
 
 /** A stable snapshot used before recording a newly received message. */
-export function knownWaPeopleSnapshot({ contacts = [], chats = [], storedPeople = [] } = {}) {
-  const people = buildKnownWaPeople({ contacts, chats, storedPeople });
+export function knownWaPeopleSnapshot({ contacts = [], storedPeople = [] } = {}) {
+  const people = buildKnownWaPeople({ contacts, storedPeople });
   return { people, jids: new Set(people.map((person) => normalizeWaJid(person.jid))) };
 }
 

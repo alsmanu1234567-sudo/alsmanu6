@@ -156,13 +156,20 @@ export function normalizeInviteMetadata(metadata = {}, code = '') {
   const participants = Array.isArray(metadata?.participants) ? metadata.participants : [];
   const size = Number(metadata?.size ?? metadata?.participantsCount ?? metadata?.memberCount ?? participants.length) || 0;
   const jid = String(metadata?.id || metadata?.jid || metadata?.groupJid || '').trim() || null;
+  const description = String(metadata?.desc || metadata?.description || '').trim().slice(0, 1200);
+  const pictureUrl = String(metadata?.pictureUrl || metadata?.imageUrl || metadata?.picture || '').trim() || null;
   return {
     id: jid,
     jid,
-    code: String(code || '').toUpperCase() || null,
+    code: String(code || metadata?.code || '').toUpperCase() || null,
     subject: metadataName(metadata),
     name: metadataName(metadata),
-    description: String(metadata?.desc || metadata?.description || '').trim().slice(0, 1200),
+    description,
+    descriptionFull: description,
+    descriptionPreview: description.length > 280 ? `${description.slice(0, 280).trimEnd()}…` : description,
+    descriptionCollapsed: description.length > 280,
+    pictureUrl,
+    imageUrl: pictureUrl,
     size,
     members: size,
     creation: Number(metadata?.creation || 0) || null,
@@ -197,26 +204,59 @@ export function joinSkipReason(settings, metadata) {
   return null;
 }
 
+/**
+ * Submit a membership request when the transport exposes an explicit helper.
+ * Baileys versions that do not expose it use groupAcceptInvite: accepting an
+ * invite to an approval-enabled group is the WhatsApp protocol operation that
+ * creates the pending request, and the result is still reported as pending.
+ */
+export async function requestJoin(sock, code, metadata = {}) {
+  if (typeof sock?.groupRequestJoin === 'function') return sock.groupRequestJoin(code, metadata);
+  if (typeof sock?.groupRequestInvite === 'function') return sock.groupRequestInvite(code, metadata);
+  if (typeof sock?.groupAcceptInvite === 'function') return sock.groupAcceptInvite(code);
+  throw new Error('لا توجد دالة لطلب الانضمام إلى المجموعة');
+}
+
 /** Text/card used by a Telegram adapter or a web UI. No sending occurs here. */
 export function buildGroupCard({ code, metadata = {}, status = 'joined', error = '' } = {}) {
   const info = normalizeInviteMetadata(metadata, code);
   const title = info.name || info.jid || 'مجموعة واتساب';
+  const statusText = status === 'pending'
+    ? '⏳ طلب الانضمام معلّق بانتظار موافقة المشرف'
+    : status === 'failed'
+      ? '❌ فشل الانضمام إلى مجموعة واتساب'
+      : status === 'skipped'
+        ? '⏭️ تم تخطي مجموعة واتساب'
+        : '✅ تم الانضمام إلى مجموعة واتساب';
   const lines = [
-    status === 'pending' ? '⏳ طلب انضمام مجموعة واتساب' : status === 'failed' ? '❌ فشل الانضمام إلى مجموعة واتساب' : '✅ تم الانضمام إلى مجموعة واتساب',
+    statusText,
     `👥 ${title}`,
     info.jid ? `🆔 ${info.jid}` : '',
     info.members ? `📊 الأعضاء: ${info.members}` : '',
-    info.description ? `📝 ${info.description}` : '',
+    info.descriptionPreview ? `📝 ${info.descriptionPreview}` : '',
+    info.descriptionCollapsed ? '↕️ الوصف طويل؛ استخدم زر الوصف الكامل لنسخه أو عرضه.' : '',
     error ? `⚠️ ${error}` : '',
     info.code ? `🔗 ${inviteUrl(info.code)}` : '',
   ].filter(Boolean);
+  const buttons = [];
+  if (info.code) {
+    buttons.push({ text: '🔗 فتح الرابط', url: inviteUrl(info.code) });
+    buttons.push({ text: '📋 نسخ رابط الدعوة', copy: inviteUrl(info.code) });
+  }
+  if (info.descriptionFull) {
+    buttons.push({
+      text: info.descriptionCollapsed ? '📝 نسخ الوصف الكامل' : '📝 نسخ الوصف',
+      copy: info.descriptionFull,
+    });
+  }
   return {
     text: lines.join('\n'),
+    caption: lines.join('\n'),
     group: info,
-    buttons: info.code ? [
-      { text: '📋 نسخ رابط الدعوة', copy: inviteUrl(info.code) },
-      ...(info.description ? [{ text: '📝 نسخ الوصف', copy: info.description }] : []),
-    ] : [],
+    photoUrl: info.pictureUrl,
+    imageUrl: info.pictureUrl,
+    descriptionFull: info.descriptionFull,
+    buttons,
   };
 }
 
@@ -241,8 +281,8 @@ async function joinUnlocked({ uid, sock, text, settings, save, now, inspect = in
       settings: current,
     };
   }
-  if (typeof sock?.groupAcceptInvite !== 'function') {
-    const failures = codes.map((code) => ({ code, status: 'failed', error: 'groupAcceptInvite غير متاح' }));
+  if (typeof sock?.groupAcceptInvite !== 'function' && typeof sock?.groupRequestJoin !== 'function' && typeof sock?.groupRequestInvite !== 'function') {
+    const failures = codes.map((code) => ({ code, status: 'failed', error: 'دالة الانضمام أو طلب الانضمام غير متاحة' }));
     for (const failure of failures) {
       try { await onResult?.({ type: 'failure', result: failure, card: buildGroupCard({ code: failure.code, status: 'failed', error: failure.error }) }); } catch { }
     }
@@ -277,16 +317,19 @@ async function joinUnlocked({ uid, sock, text, settings, save, now, inspect = in
     }
 
     try {
-      const jid = await sock.groupAcceptInvite(code);
+      const needsRequest = Boolean(current.requireJoinRequest || inspected?.joinApproval);
+      const joinResult = needsRequest
+        ? await requestJoin(sock, code, inspected || {})
+        : await sock.groupAcceptInvite(code);
       current.usedToday += 1;
       current.seenCodes = [...current.seenCodes, code].slice(-MAX_SEEN_CODES);
-      const pending = Boolean(current.requireJoinRequest || inspected?.joinApproval);
       const result = {
         code,
-        jid: jid || inspected?.jid || null,
-        status: pending ? 'pending' : 'joined',
-        request: pending,
-        metadata: inspected || normalizeInviteMetadata({ id: jid }, code),
+        jid: (typeof joinResult === 'string' ? joinResult : joinResult?.jid) || inspected?.jid || null,
+        status: needsRequest ? 'pending' : 'joined',
+        request: needsRequest,
+        joinMethod: needsRequest ? 'request' : 'accept',
+        metadata: inspected || normalizeInviteMetadata({ id: typeof joinResult === 'string' ? joinResult : joinResult?.jid }, code),
       };
       accepted.push(result);
       try { await onResult?.({ type: 'success', result, card: buildGroupCard({ code, metadata: result.metadata, status: result.status }) }); } catch { }

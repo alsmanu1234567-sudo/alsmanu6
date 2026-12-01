@@ -195,8 +195,17 @@ async function handleReplyTypeCallbackInternal(bot2, chatId, userId, data) {
 
 async function handleTargetCallbackInternal(bot2, chatId, userId, data) {
   const { setState, cancelKeyboard, replyScopeKeyboard } = _deps;
-  const t = { target_all: "all", target_specific: "specific", target_multiple: "multiple", target_self: "self" }[data];
+  const t = { target_all: "all", target_specific: "specific", target_multiple: "multiple", target_self: "self", target_unknown: "unknown" }[data];
   if (!t) return;
+  if (t === "unknown") {
+    setState(userId, "awaiting_reply_scope", { target: "unknown", caseSensitive: false });
+    await bot2.sendMessage(
+      chatId,
+      "🕵️ *شخص غير معروف*\n\nسيعمل هذا الرد في الخاص فقط مع من لا يظهر في قسم الأشخاص. الكلمة الفارغة تعني أي رسالة، والتطابق غير حساس لحالة الأحرف.",
+      { parse_mode: "Markdown", reply_markup: { inline_keyboard: [[{ text: "✅ الخاص فقط", callback_data: "scope_private" }], [{ text: "❌ إلغاء", callback_data: "cancel" }]] } }
+    );
+    return;
+  }
   if (t === "self") {
     setState(userId, "awaiting_reply_scope", { target: "self" });
     await bot2.sendMessage(
@@ -237,15 +246,16 @@ async function handleScopeCallbackInternal(bot2, chatId, userId, data) {
   const state = getState(userId);
   const { trigger, triggerType, caseSensitive, replyType, replyContent, target, targetNumbers } = state.data;
   setState(userId, "idle");
+  const unknownTarget = target === "unknown" || target === "unknown-person" || target === "unknown_person";
   const newReply = {
-    trigger: trigger || "default",
-    triggerType: triggerType || "exact",
-    caseSensitive: caseSensitive || false,
+    trigger: unknownTarget ? String(trigger || "") : (trigger || "default"),
+    triggerType: unknownTarget ? "exact" : (triggerType || "exact"),
+    caseSensitive: unknownTarget ? false : (caseSensitive || false),
     replyType: replyType || "text",
     replyContent: replyContent || getMergedText(userId) || "",
     target: target || "all",
     targetNumbers: targetNumbers || [],
-    scope,
+    scope: unknownTarget ? "private" : scope,
     ...(["xo_ultra","xo_multi","ludo"].includes(replyType) ? {xoFallbackEnabled:state.data.xoFallbackEnabled !== false,xoFallbackText:state.data.xoFallbackText||""} : {})
   };
   clearTextParts(userId);

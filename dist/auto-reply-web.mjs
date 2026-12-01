@@ -42,15 +42,20 @@ function normalizeReplyImage(uid, replyType, input, existing) {
   return normalizeImageRef(uid, raw);
 }
 export function validateWebReply(uid, input, existing = {}) {
-  const trigger=STR(input.trigger,300,'المفتاح'); if(!trigger) throw Error('أدخل المفتاح');
-  const triggerType=String(input.triggerType || 'exact');
+  const target=String(input.target||'all');
+  if(!['all','self','specific','multiple','unknown'].includes(target)) throw Error('الهدف غير صالح');
+  const unknownTarget = target === 'unknown' || target === 'unknown-person' || target === 'unknown_person';
+  const trigger=STR(input.trigger,300,'المفتاح');
+  // An empty keyword is intentional for the unknown-person target: it means
+  // every private message from a person absent from the Persons list.
+  if(!trigger && !unknownTarget) throw Error('أدخل المفتاح');
+  const triggerType=unknownTarget ? 'exact' : String(input.triggerType || 'exact');
   if(!['exact','contains','starts','ends','regex'].includes(triggerType)) throw Error('نوع التطابق غير صالح');
-  if(triggerType==='regex') { try { new RegExp(trigger); } catch { throw Error('التعبير المنتظم غير صالح'); } }
+  if(triggerType==='regex' && trigger) { try { new RegExp(trigger); } catch { throw Error('التعبير المنتظم غير صالح'); } }
   const replyType=String(input.replyType||'text'); if(!TYPES.has(replyType)) throw Error('نوع الرد غير مدعوم');
-  const target=String(input.target||'all'); if(!['all','self','specific','multiple'].includes(target)) throw Error('الهدف غير صالح');
   const targetNumbers=(Array.isArray(input.targetNumbers)?input.targetNumbers:String(input.targetNumbers||'').split(/[\s,،]+/)).map(x=>String(x).replace(/\D/g,'')).filter(Boolean);
   if (targetNumbers.length>100 || targetNumbers.some(n=>n.length<7||n.length>15) || (['specific','multiple'].includes(target)&&!targetNumbers.length) || (target==='specific' && targetNumbers.length!==1)) throw Error('أدخل أرقاماً دولية صالحة للهدف');
-  const scope=String(input.scope||'both'); if(!['both','private','groups'].includes(scope)) throw Error('النطاق غير صالح');
+  const scope=unknownTarget ? 'private' : String(input.scope||'both'); if(!['both','private','groups'].includes(scope)) throw Error('النطاق غير صالح');
   // [FOLDERS] تصنيف الردود داخل مجلدات لتسهيل الوصول
   const folder=STR(input.folder ?? existing.folder ?? '',40,'اسم المجلد');
   let replyContent=STR(input.replyContent,50000,'محتوى الرد');
@@ -79,7 +84,7 @@ export function validateWebReply(uid, input, existing = {}) {
   const imageRef = normalizeReplyImage(uid, replyType, input, existing);
   const base = {...existing};
   if (imageRef === '' || (imageRef === undefined && !IMAGE_REPLY_TYPES.has(replyType))) delete base.imageRef;
-  return {...base,trigger,triggerType,caseSensitive:input.caseSensitive===true,replyType,replyContent,target,targetNumbers,scope,folder,
+  return {...base,trigger,triggerType,caseSensitive:unknownTarget ? false : input.caseSensitive===true,replyType,replyContent,target,targetNumbers,scope,folder,
     ...(imageRef ? {imageRef} : {}),
     isActive: input.isActive !== false, dailyLimit:integer(input.dailyLimit,'الحد اليومي'),perUserLimit:integer(input.perUserLimit,'حد الشخص'),
     scheduleFrom:scheduleFrom||null,scheduleTo:scheduleTo||null,langFilter:langFilter||null,rotatingMessages,morphEdits,

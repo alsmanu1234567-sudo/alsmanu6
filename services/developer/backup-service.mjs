@@ -26,6 +26,8 @@ export function createBackupService({
   saveAutoJoin = () => null,
   getPersons = () => null,
   savePersons = () => null,
+  getOperational = () => null,
+  saveOperational = () => null,
   github = null,
 } = {}) {
   const userIds = () => {
@@ -46,6 +48,7 @@ export function createBackupService({
     getForwarding,
     getAutoJoin,
     getPersons,
+    getOperational,
     areas: (areas && areas.length ? areas : ALL_AREAS),
   });
 
@@ -84,6 +87,7 @@ export function createBackupService({
         importForwarding,
         saveAutoJoin,
         savePersons,
+        saveOperational,
         areas: areas && areas.length ? areas : check.areas,
         mode: mode === "replace" ? "replace" : "merge",
         onlyExistingUsers: onlyExistingUsers !== false,
@@ -163,6 +167,7 @@ export function createBackupService({
         importForwarding,
         saveAutoJoin,
         savePersons,
+        saveOperational,
         areas: (areas && areas.length ? areas : pulled.areas),
         mode: mode === "replace" ? "replace" : "merge",
         onlyExistingUsers: true,

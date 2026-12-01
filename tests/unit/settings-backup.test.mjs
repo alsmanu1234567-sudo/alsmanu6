@@ -70,6 +70,40 @@ test('اختيار أقسام محددة يعمل', () => {
   assert.equal(snap.users['111'].replies, undefined);
 });
 
+test('النسخة لا تنقل أرقام التحويل أو قوائم المستلمين', () => {
+  const snap = buildSnapshot({
+    userIds: ['111'],
+    ...deps(),
+    getForwarding: () => ({
+      rules: [{
+        name: 'قاعدة رقمية',
+        sources: ['1203630@g.us'],
+        destination: '1203631@g.us',
+        sourceNumber: '249912345678',
+        enabled: true,
+      }],
+      groups: [{ id: '1203630@g.us', name: 'G', phoneNumber: '249912345678' }],
+      channels: [{ id: '1203632@newsletter', jid: '1203632@newsletter', phoneNumber: '249912345678' }],
+    }),
+    getPersons: () => ({ people: [], policy: {} }),
+    getOperational: () => ({
+      personSettings: { '249900000000@s.whatsapp.net': { forwardTo: '249912345678' } },
+      bridgeRelays: [{ type: 'gp', src: '1203630@g.us', targets: ['249912345678'] }],
+      customContactLists: [{ number: '249912345678', label: 'قائمة' }],
+      bulkStats: { sent: 3 },
+    }),
+  });
+  const text = JSON.stringify(snap);
+  assert.equal(text.includes('249912345678'), false);
+  assert.equal(snap.users['111'].forwarding.rules[0].sourceNumber, undefined);
+  assert.equal(snap.users['111'].forwarding.rules[0].enabled, false);
+  assert.equal(snap.users['111'].forwarding.rules[0].needsNumberBinding, true);
+  assert.equal(snap.users['111'].forwarding.groups[0].phoneNumber, undefined);
+  assert.equal(snap.users['111'].forwarding.groups[0].needsNumberBinding, true);
+  assert.equal(snap.users['111'].persons.operational.customContactLists, undefined);
+  assert.equal(snap.users['111'].persons.operational.bridgeRelays, undefined);
+});
+
 test('التحقق يرفض الملفات غير الصالحة', () => {
   assert.equal(validateSnapshot('ليس json').ok, false);
   assert.equal(validateSnapshot({ format: 'x' }).ok, false);

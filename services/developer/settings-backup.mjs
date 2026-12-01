@@ -25,7 +25,7 @@ export const AREAS = Object.freeze({
   groupGuard: "حماية وإعدادات المجموعات",
   forwarding: "قواعد ومصادر التحويل بين واتساب",
   autoJoin: "إعدادات الانضمام التلقائي للمجموعات",
-  persons: "الأشخاص المعروفون وسياسة الأشخاص",
+  persons: "الأشخاص المعروفون وسياسة الأشخاص والتشغيلية",
 });
 
 export const ALL_AREAS = Object.freeze(Object.keys(AREAS));
@@ -50,9 +50,13 @@ export const NEVER_EXPORT = Object.freeze([
   /* قوائم أعضاء/أرقام أو سجلات مخالفات — بيانات شخصية لا تُصدَّر */
   "whitelist", "members", "participants", "warnings", "kicked", "kickedLog",
   "ownerUid", "sourceNumber", "phoneNumber", "targetNumber", "targetNumbers", "phoneNumbers",
+  "number", "numbers", "recipient", "recipients", "recipientNumber", "recipientNumbers",
+  "contactNumber", "contactNumbers", "mobile", "mobiles", "waNumber", "waNumbers",
+  "fromNumber", "toNumber", "sourcePhone", "destinationPhone",
   // invite codes and the daily counter are runtime state, not portable settings
   "seenCodes", "usedToday", "dayKey", "inviteCode", "inviteCodes", "joinCode", "joinCodes",
 ]);
+const NEVER_EXPORT_KEYS = new Set(NEVER_EXPORT.map((key) => key.toLowerCase()));
 
 const MAX_DEPTH = 8;
 
@@ -71,7 +75,7 @@ export function scrub(value, depth = 0) {
     for (const [key, item] of Object.entries(value)) {
       if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
       if (SENSITIVE_KEY.test(key)) continue;
-      if (NEVER_EXPORT.includes(key)) continue;
+      if (NEVER_EXPORT_KEYS.has(String(key).toLowerCase())) continue;
       const clean = scrub(item, depth + 1);
       if (clean !== undefined) out[key] = clean;
     }
@@ -131,8 +135,152 @@ function portablePersons(value) {
       if (policySource[key] !== undefined) policy[key] = policySource[key];
     }
   }
-  if (!people.length && !Object.keys(policy).length) return null;
-  return { people, ...(Object.keys(policy).length ? { policy } : {}) };
+  const operational = portableOperational(source?.operational);
+  if (!people.length && !Object.keys(policy).length && !operational) return null;
+  return {
+    people,
+    ...(Object.keys(policy).length ? { policy } : {}),
+    ...(operational ? { operational } : {}),
+  };
+}
+
+function portablePrivateJid(value) {
+  const jid = String(value || '').trim();
+  return /@(s\.whatsapp\.net|lid)$/i.test(jid) ? jid.slice(0, 180) : '';
+}
+
+/**
+ * التشغيلية ليست سجلاً للرسائل: نحتفظ فقط بتفضيلات الشخص وعدادات الردود
+ * وتعريفات الـrelay التي تشير إلى JID واتساب. القوائم المخصصة المعتمدة على
+ * أرقام الهاتف لا تُنقل، لأنها ليست قابلة للنقل بأمان بين الحسابات.
+ * الجلسات، الرسائل المؤقتة، والكاش الحي لا تدخل هذا القسم حتى لو مرّرها
+ * مستدعٍ جديد بالخطأ.
+ */
+function portableOperational(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const out = {};
+
+  const settings = {};
+  const rawSettings = value.personSettings && typeof value.personSettings === 'object' ? value.personSettings : {};
+  for (const [rawJid, raw] of Object.entries(rawSettings).slice(0, 1000)) {
+    const jid = portablePrivateJid(rawJid);
+    if (!jid || !raw || typeof raw !== 'object') continue;
+    const next = {};
+    for (const key of ['autoReply', 'autoEmoji', 'blocked', 'notify']) {
+      if (typeof raw[key] === 'boolean') next[key] = raw[key];
+    }
+    for (const key of ['autoReplyText', 'emojiChar']) {
+      if (raw[key] !== undefined) next[key] = String(raw[key]).slice(0, 2000);
+    }
+    if (raw.forwardTo !== undefined && raw.forwardTo !== null) {
+      // Bare phone numbers are intentionally dropped. A private JID may be
+      // retained as an opaque WhatsApp routing identifier.
+      const target = portablePrivateJid(raw.forwardTo);
+      if (target) next.forwardTo = target;
+    }
+    if (Object.keys(next).length) settings[jid] = next;
+  }
+  if (Object.keys(settings).length) out.personSettings = settings;
+
+  const stats = {};
+  const rawStats = value.replyStats && typeof value.replyStats === 'object' ? value.replyStats : {};
+  for (const [replyId, count] of Object.entries(rawStats).slice(0, 5000)) {
+    const n = Math.max(0, Math.min(1000000000, Math.trunc(Number(count) || 0)));
+    if (replyId && n) stats[String(replyId).slice(0, 200)] = n;
+  }
+  if (Object.keys(stats).length) out.replyStats = stats;
+
+  const relays = [];
+  for (const raw of Array.isArray(value.bridgeRelays) ? value.bridgeRelays.slice(0, 200) : []) {
+    if (!raw || typeof raw !== 'object') continue;
+    const relay = {};
+    if (['gg', 'gp', 'pg'].includes(String(raw.type))) relay.type = String(raw.type);
+    for (const key of ['src', 'dst']) {
+      const safe = portableChatId(raw[key]);
+      if (safe) relay[key] = safe;
+    }
+    if (Array.isArray(raw.targets)) relay.targets = raw.targets
+      .map((target) => portablePrivateJid(target))
+      .filter(Boolean)
+      .slice(0, 100);
+    if (typeof raw.active === 'boolean') relay.active = raw.active;
+    if (relay.type && relay.src && (relay.dst || relay.targets?.length)) relays.push(relay);
+  }
+  if (relays.length) out.bridgeRelays = relays;
+
+  // customContactLists are bare recipient phone numbers in the live store.
+  // Do not copy or reconstruct them in a portable backup.
+
+  const bulk = value.bulkStats && typeof value.bulkStats === 'object' ? value.bulkStats : null;
+  if (bulk) {
+    const cleanBulk = {};
+    for (const key of ['sent', 'failed', 'total']) {
+      const n = Math.max(0, Math.min(1000000000, Math.trunc(Number(bulk[key]) || 0)));
+      if (n) cleanBulk[key] = n;
+    }
+    if (Object.keys(cleanBulk).length) out.bulkStats = cleanBulk;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+function portableChatId(value, kind = 'any') {
+  const jid = String(value || '').trim();
+  const patterns = {
+    any: /@(g\.us|newsletter|s\.whatsapp\.net|lid)$/i,
+    group: /@g\.us$/i,
+    channel: /@newsletter$/i,
+  };
+  return patterns[kind].test(jid) ? jid.slice(0, 180) : '';
+}
+
+/** مصادر التحويل: نسمح فقط ببيانات route metadata، لا owner/session/runtime. */
+function portableForwarding(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const rules = [];
+  for (const raw of Array.isArray(value.rules) ? value.rules.slice(0, 1000) : []) {
+    const routeText = `${raw?.transport || ''} ${raw?.platform || ''} ${raw?.destinationType || ''} ${raw?.destination || ''}`.toLowerCase();
+    if (/(telegram|(^|:)tg(?::|$)|@tg(?:$|\b))/.test(routeText)) continue;
+    const sources = Array.isArray(raw?.sources) ? raw.sources.map((id) => portableChatId(id)).filter(Boolean).slice(0, 100) : [];
+    const destination = portableChatId(raw?.destination);
+    if (!sources.length || !destination) continue;
+    const needsNumberBinding = raw?.needsNumberBinding === true
+      || Boolean(String(raw?.sourceNumber || '').trim());
+    const rule = {
+      name: String(raw?.name || '').slice(0, 200), sources, destination,
+      blockLinks: !!raw?.blockLinks, blockImages: !!raw?.blockImages,
+      blockVideos: !!raw?.blockVideos, blockAudios: !!raw?.blockAudios,
+      noForward: !!raw?.noForward,
+      // A rule that was tied to a WhatsApp number is restored disabled. The
+      // owner must bind it to a live number in the forwarding UI; otherwise a
+      // multi-number restore could route through the wrong account.
+      enabled: needsNumberBinding ? false : raw?.enabled !== false,
+      ...(needsNumberBinding ? { needsNumberBinding: true } : {}),
+    };
+    rules.push(rule);
+  }
+  const groups = (Array.isArray(value.groups) ? value.groups : []).slice(0, 2000).map((raw) => {
+    const needsNumberBinding = raw?.needsNumberBinding === true
+      || Boolean(String(raw?.phoneNumber || '').trim());
+    return {
+      id: portableChatId(raw?.id, 'group'),
+      name: String(raw?.name || raw?.subject || '').slice(0, 200),
+      members: Math.max(0, Math.min(1000000, Math.trunc(Number(raw?.members) || 0))),
+      ...(needsNumberBinding ? { needsNumberBinding: true } : {}),
+    };
+  }).filter((row) => row.id);
+  const channels = (Array.isArray(value.channels) ? value.channels : []).slice(0, 2000).map((raw) => {
+    const needsNumberBinding = raw?.needsNumberBinding === true
+      || Boolean(String(raw?.phoneNumber || '').trim());
+    return {
+      id: portableChatId(raw?.id, 'channel'),
+      name: String(raw?.name || '').slice(0, 200),
+      jid: portableChatId(raw?.jid || raw?.id, 'channel'),
+      ...(needsNumberBinding ? { needsNumberBinding: true } : {}),
+      description: String(raw?.description || '').slice(0, 500),
+    };
+  }).filter((row) => row.id);
+  if (!rules.length && !groups.length && !channels.length) return null;
+  return { ...(rules.length ? { rules } : {}), ...(groups.length ? { groups } : {}), ...(channels.length ? { channels } : {}) };
 }
 
 /** إعدادات «قسم رسائلي» لكل رقم — بلا أرقام: نأخذ الشرائح بترتيبها فقط */
@@ -148,26 +296,39 @@ export function myMsgsSlots(user) {
 export function countSnapshot(snapshot) {
   const users = Object.keys(snapshot?.users || {});
   let replies = 0, groups = 0, slots = 0, forwarding = 0, autoJoin = 0, persons = 0;
+  let channels = 0, personSettings = 0, relays = 0, customContacts = 0;
   for (const row of Object.values(snapshot?.users || {})) {
     replies += Array.isArray(row?.replies) ? row.replies.length : 0;
     groups += row?.groupGuard ? Object.keys(row.groupGuard).length : 0;
+    groups += Number(row?.forwarding?.groups?.length || 0);
     slots += Array.isArray(row?.myMsgs) ? row.myMsgs.length : 0;
     forwarding += Number(row?.forwarding?.rules?.length || 0);
+    channels += Number(row?.forwarding?.channels?.length || 0);
     autoJoin += row?.autoJoin ? 1 : 0;
     persons += Array.isArray(row?.persons?.people) ? row.persons.people.length : 0;
+    const operational = row?.operational || row?.persons?.operational;
+    personSettings += operational?.personSettings ? Object.keys(operational.personSettings).length : 0;
+    relays += Number(operational?.bridgeRelays?.length || 0);
+    customContacts += Number(operational?.customContactLists?.length || 0);
   }
   const result = { users: users.length, replies, groups, myMsgsProfiles: slots };
-  if (forwarding || Object.values(snapshot?.users || {}).some((row) => row?.forwarding !== undefined)) result.forwardingRules = forwarding;
+  if (forwarding || channels || Object.values(snapshot?.users || {}).some((row) => row?.forwarding !== undefined)) result.forwardingRules = forwarding;
+  if (channels || Object.values(snapshot?.users || {}).some((row) => row?.forwarding?.channels !== undefined)) result.forwardingChannels = channels;
   if (autoJoin || Object.values(snapshot?.users || {}).some((row) => row?.autoJoin !== undefined)) result.autoJoinUsers = autoJoin;
   if (persons || Object.values(snapshot?.users || {}).some((row) => row?.persons !== undefined)) result.knownPeople = persons;
+  if (personSettings || relays || customContacts || Object.values(snapshot?.users || {}).some((row) => row?.operational !== undefined || row?.persons?.operational !== undefined)) {
+    result.personSettings = personSettings;
+    result.bridgeRelays = relays;
+    result.customContacts = customContacts;
+  }
   return result;
 }
 
 /**
  * يبني النسخة.
- * @param {{userIds:string[], getUser:Function, getReplies:Function, getGuard:Function, getForwarding?:Function, getAutoJoin?:Function, getPersons?:Function, areas?:string[]}} input
+ * @param {{userIds:string[], getUser:Function, getReplies:Function, getGuard:Function, getForwarding?:Function, getAutoJoin?:Function, getPersons?:Function, getOperational?:Function, areas?:string[]}} input
  */
-export function buildSnapshot({ userIds = [], getUser, getReplies, getGuard, getForwarding, getAutoJoin, getPersons, areas = ALL_AREAS } = {}) {
+export function buildSnapshot({ userIds = [], getUser, getReplies, getGuard, getForwarding, getAutoJoin, getPersons, getOperational, areas = ALL_AREAS } = {}) {
   const selected = new Set(areas.filter((area) => ALL_AREAS.includes(area)));
   const users = {};
   for (const rawId of userIds) {
@@ -198,8 +359,9 @@ export function buildSnapshot({ userIds = [], getUser, getReplies, getGuard, get
       if (guard && typeof guard === "object" && Object.keys(guard).length) row.groupGuard = scrub(guard);
     }
     if (selected.has("forwarding")) {
-      const forwarding = typeof getForwarding === "function" ? getForwarding(userId) : null;
-      if (forwarding && typeof forwarding === "object" && Object.keys(forwarding).length) row.forwarding = scrub(forwarding);
+      const configured = typeof getForwarding === "function" ? getForwarding(userId) : null;
+      const portable = portableForwarding(configured);
+      if (portable) row.forwarding = portable;
     }
     if (selected.has("autoJoin")) {
       const configured = typeof getAutoJoin === "function" ? getAutoJoin(userId) : user.waAutoJoin;
@@ -211,7 +373,11 @@ export function buildSnapshot({ userIds = [], getUser, getReplies, getGuard, get
         people: user.knownWaPeople,
         policy: user.unknownPersonPolicy,
       };
-      const portable = portablePersons(configured);
+      const operational = typeof getOperational === "function" ? getOperational(userId) : {
+        personSettings: user.personSettings,
+        bulkStats: user.bulkStats,
+      };
+      const portable = portablePersons({ ...configured, operational });
       if (portable) row.persons = portable;
     }
     if (Object.keys(row).length) users[userId] = row;
@@ -278,7 +444,8 @@ export function filterAreas(snapshot, areas) {
  * يستعيد النسخة على البوت.
  * @param {object} snapshot
  * @param {{getUser:Function, saveUser:Function, setReplies?:Function, importGuard?:Function,
- *          importForwarding?:Function, saveAutoJoin?:Function, savePersons?:Function, areas?:string[], mode?:'merge'|'replace', onlyExistingUsers?:boolean}} deps
+ *          importForwarding?:Function, saveAutoJoin?:Function, savePersons?:Function,
+ *          saveOperational?:Function, areas?:string[], mode?:'merge'|'replace', onlyExistingUsers?:boolean}} deps
  */
 export function restoreSnapshot(snapshot, {
   getUser,
@@ -289,6 +456,7 @@ export function restoreSnapshot(snapshot, {
   importForwarding,
   saveAutoJoin,
   savePersons,
+  saveOperational,
   areas,
   mode = "merge",
   onlyExistingUsers = true,
@@ -296,7 +464,7 @@ export function restoreSnapshot(snapshot, {
   const valid = validateSnapshot(snapshot);
   if (!valid.ok) throw Error(valid.errors.join(" · "));
   const scoped = filterAreas(valid.snapshot, areas);
-  const report = { users: 0, replies: 0, messages: 0, ai: 0, myMsgs: 0, groups: 0, forwarding: 0, autoJoin: 0, persons: 0, skippedUsers: [], errors: [] };
+  const report = { users: 0, replies: 0, messages: 0, ai: 0, myMsgs: 0, groups: 0, forwarding: 0, autoJoin: 0, persons: 0, operational: 0, skippedUsers: [], errors: [] };
 
   for (const [userId, row] of Object.entries(scoped.users || {})) {
     const user = typeof getUser === "function" ? getUser(userId) : null;
@@ -358,12 +526,39 @@ export function restoreSnapshot(snapshot, {
           savePersons(userId, portable, { replace: mode === "replace" });
           report.persons += portable.people?.length || 0;
           if (portable.policy && typeof saveUser === "function") saveUser(userId, { unknownPersonPolicy: portable.policy });
+          if (portable.operational && typeof saveOperational === "function") {
+            saveOperational(userId, portable.operational, { replace: mode === "replace" });
+            report.operational += Object.keys(portable.operational.personSettings || {}).length;
+            report.operational += (portable.operational.bridgeRelays || []).length;
+            report.operational += (portable.operational.customContactLists || []).length;
+          }
         } else if (portable && typeof saveUser === "function") {
           saveUser(userId, {
             knownWaPeople: portable.people || [],
             ...(portable.policy ? { unknownPersonPolicy: portable.policy } : {}),
+            ...(portable.operational ? { personSettings: portable.operational.personSettings || {} } : {}),
           });
           report.persons += portable.people?.length || 0;
+          report.operational += Object.keys(portable.operational?.personSettings || {}).length;
+          report.operational += (portable.operational?.bridgeRelays || []).length;
+          report.operational += (portable.operational?.customContactLists || []).length;
+        }
+      }
+      if (row.operational) {
+        const portable = portableOperational(row.operational);
+        if (portable && typeof saveOperational === "function") {
+          saveOperational(userId, portable, { replace: mode === "replace" });
+          report.operational += Object.keys(portable.personSettings || {}).length;
+          report.operational += (portable.bridgeRelays || []).length;
+          report.operational += (portable.customContactLists || []).length;
+        } else if (portable && typeof saveUser === "function") {
+          // Legacy fallback keeps only non-sensitive, user-owned operational
+          // settings. It never writes sessions, pending messages, or caches.
+          saveUser(userId, {
+            personSettings: portable.personSettings || {},
+            ...(portable.bulkStats ? { bulkStats: portable.bulkStats } : {}),
+          });
+          report.operational += Object.keys(portable.personSettings || {}).length;
         }
       }
       report.users++;

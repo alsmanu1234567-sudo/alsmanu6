@@ -124755,7 +124755,8 @@ __export(database_exports, {
   PointsLog: () => PointsLog,
   SystemLog: () => SystemLog,
   User: () => User,
-  addContact: () => addContact,
+  // Compatibility export for legacy broadcast/status callers; this never updates Persons.
+  addContact: () => addRecentChatContact,
   addDevMessage: () => addDevMessage,
   addPoints: () => addPoints,
   connectDatabase: () => connectDatabase,
@@ -125045,18 +125046,57 @@ function getDevMessages() {
   return inMemoryDB.devMessages.slice(-50);
 }
 function getPersonSettings(userId, jid) {
-  if (!inMemoryDB.personSettings.has(userId)) inMemoryDB.personSettings.set(userId, /* @__PURE__ */ new Map());
-  const map = inMemoryDB.personSettings.get(userId);
-  if (!map.has(jid)) map.set(jid, { autoReply: false, autoReplyText: "", autoEmoji: false, emojiChar: "\u{1F44D}", blocked: false, forwardTo: null });
-  return map.get(jid);
+  const uid = String(userId);
+  const key = normalizeWaJid(jid);
+  if (!inMemoryDB.personSettings.has(uid)) {
+    const map = new Map();
+    const storedSettings = getUser(uid)?.personSettings;
+    if (storedSettings && typeof storedSettings === "object") {
+      for (const [storedJid, value] of Object.entries(storedSettings)) {
+        if (value && typeof value === "object") map.set(normalizeWaJid(storedJid), { ...value });
+      }
+    }
+    inMemoryDB.personSettings.set(uid, map);
+  }
+  const map = inMemoryDB.personSettings.get(uid);
+  if (!map.has(key)) map.set(key, { autoReply: false, autoReplyText: "", autoEmoji: false, emojiChar: "\u{1F44D}", blocked: false, notify: false, forwardTo: null });
+  return map.get(key);
 }
 function savePersonSettings(userId, jid, data) {
-  if (!inMemoryDB.personSettings.has(userId)) inMemoryDB.personSettings.set(userId, /* @__PURE__ */ new Map());
-  const map = inMemoryDB.personSettings.get(userId);
-  map.set(jid, { ...map.get(jid) || {}, ...data });
+  const uid = String(userId);
+  const key = normalizeWaJid(jid);
+  if (!key || !isPrivateWaJid(key)) throw new Error("معرّف الشخص غير صالح");
+  const current = getPersonSettings(uid, key);
+  const next = { ...current, ...(data && typeof data === "object" ? data : {}) };
+  const map = inMemoryDB.personSettings.get(uid);
+  map.set(key, next);
+  // Keep this operational section durable and backup-able without putting
+  // WhatsApp authentication/session material into the user record.
+  const portable = {};
+  for (const [personJid, settings] of map.entries()) portable[personJid] = { ...settings };
+  saveUser(uid, { personSettings: portable });
+  return next;
 }
 function getContacts(userId) {
   return inMemoryDB.contacts.get(userId) || [];
+}
+function getSyncedContacts(userId) {
+  return inMemoryDB.waContacts.get(String(userId)) || [];
+}
+function upsertSyncedContact(userId, jid, name) {
+  const uid = String(userId);
+  const key = normalizeWaJid(jid);
+  if (!isPrivateWaJid(key)) return null;
+  const list = inMemoryDB.waContacts.get(uid) || [];
+  const existing = list.find((row) => normalizeWaJid(row?.jid) === key);
+  const row = existing || { jid: key, name: '', syncedAt: null };
+  row.jid = key;
+  row.name = String(name || row.name || key.split('@')[0]).slice(0, 160);
+  row.syncedAt = (/* @__PURE__ */ new Date()).toISOString();
+  if (!existing) list.push(row);
+  if (list.length > 2000) list.splice(0, list.length - 2000);
+  inMemoryDB.waContacts.set(uid, list);
+  return row;
 }
 
 function _knownPeopleMap(userId) {
@@ -125145,13 +125185,10 @@ function annotateKnownPerson(userId, msg) {
     return known;
   } catch { return false; }
 }
-function syncKnownPeople(userId, list, source = "sync") {
-  if (!Array.isArray(list)) return 0;
-  let count = 0;
-  for (const item of list) if (rememberKnownPersonLocal(userId, item, source)) count++;
-  return count;
-}
-function addContact(userId, jid, name) {
+// Legacy recent-chat contacts remain separate from the permanent Persons list.
+// They are used by broadcast/status features only and never influence
+// isKnownPersonForUser or the unknown-person auto-reply policy.
+function addRecentChatContact(userId, jid, name) {
   const contacts = inMemoryDB.contacts.get(userId) || [];
   const found = contacts.find((c) => c.jid === jid);
   if (found) {
@@ -125163,6 +125200,25 @@ function addContact(userId, jid, name) {
     if (contacts.length > 500) contacts.shift();
   }
   inMemoryDB.contacts.set(userId, contacts);
+}
+
+// WhatsApp's contacts map is the only automatic source for the Persons list.
+// Incoming messages and group participants are deliberately not fed here.
+function syncKnownContactsFromSocket(userId, sock, source = "socket.contacts") {
+  const raw = sock?.contacts && typeof sock.contacts === "object" ? sock.contacts : {};
+  const synced = [];
+  for (const [rawJid, info] of Object.entries(raw)) {
+    const jid = normalizeWaJid(info?.id || rawJid);
+    if (!isPrivateWaJid(jid)) continue;
+    // Baileys may explicitly mark a row as not being in the address book.
+    // Do not promote such rows merely because they appeared in the cache.
+    if (info?.isContact === false || info?.isUser === false) continue;
+    const name = String(info?.name || info?.notify || info?.verifiedName || jid.split("@")[0]).trim();
+    try { upsertSyncedContact(userId, jid, name); } catch { }
+    try { rememberKnownPersonLocal(userId, { ...info, jid, name }, source); } catch { }
+    synced.push({ jid, name });
+  }
+  return synced;
 }
 function logViewOnce(userId, jid, type) {
   const log = inMemoryDB.viewOnceLog.get(userId) || [];
@@ -125198,6 +125254,60 @@ function saveCustomContact(userId, number, label) {
     list.push({ number, label: label || number, addedAt: (/* @__PURE__ */ new Date()).toISOString() });
     inMemoryDB.customContactLists.set(userId, list);
   }
+}
+
+// Portable operational state for developer backups. These are user-owned
+// preferences/configuration only; sessions, sockets, pending text, message
+// bodies and live group caches deliberately stay outside this boundary.
+function getOperationalSettings(userId) {
+  const uid = String(userId);
+  const user = getUser(uid) || {};
+  const settingsMap = inMemoryDB.personSettings.get(uid);
+  const personSettings = settingsMap
+    ? Object.fromEntries([...settingsMap.entries()].map(([jid, value]) => [jid, { ...value }]))
+    : (user.personSettings && typeof user.personSettings === "object" ? { ...user.personSettings } : {});
+  const statMap = inMemoryDB.replyStats.get(uid);
+  const replyStats = statMap
+    ? Object.fromEntries([...statMap.entries()].map(([id, value]) => [id, Number(value) || 0]))
+    : (user.operational?.replyStats && typeof user.operational.replyStats === "object" ? { ...user.operational.replyStats } : {});
+  const relays = inMemoryDB.bridgeRelays.has(uid)
+    ? (inMemoryDB.bridgeRelays.get(uid) || []).map((row) => ({ ...row }))
+    : (Array.isArray(user.operational?.bridgeRelays) ? user.operational.bridgeRelays.map((row) => ({ ...row })) : []);
+  const customContactLists = inMemoryDB.customContactLists.has(uid)
+    ? (inMemoryDB.customContactLists.get(uid) || []).map((row) => ({ ...row }))
+    : (Array.isArray(user.operational?.customContactLists) ? user.operational.customContactLists.map((row) => ({ ...row })) : []);
+  return { personSettings, replyStats, bridgeRelays: relays, customContactLists, bulkStats: user.bulkStats || {} };
+}
+function saveOperationalSettings(userId, payload = {}, { replace = false } = {}) {
+  const uid = String(userId);
+  const current = replace ? { personSettings: {}, replyStats: {}, bridgeRelays: [], customContactLists: [], bulkStats: {} } : getOperationalSettings(uid);
+  const incoming = payload && typeof payload === "object" ? payload : {};
+  const personSettings = { ...(current.personSettings || {}), ...(incoming.personSettings || {}) };
+  const replyStats = { ...(current.replyStats || {}), ...(incoming.replyStats || {}) };
+  const bridgeRelays = [...(current.bridgeRelays || []), ...(Array.isArray(incoming.bridgeRelays) ? incoming.bridgeRelays : [])].slice(-500);
+  const customContactLists = [...(current.customContactLists || []), ...(Array.isArray(incoming.customContactLists) ? incoming.customContactLists : [])]
+    .reduce((list, row) => list.some((item) => String(item?.number) === String(row?.number)) ? list : [...list, row], []).slice(0, 1000);
+  const bulkStats = { ...(current.bulkStats || {}), ...(incoming.bulkStats || {}) };
+  const settingsMap = new Map();
+  for (const [jid, value] of Object.entries(personSettings)) {
+    const key = normalizeWaJid(jid);
+    if (key && isPrivateWaJid(key) && value && typeof value === "object") settingsMap.set(key, { ...value });
+  }
+  inMemoryDB.personSettings.set(uid, settingsMap);
+  const statsMap = new Map();
+  for (const [id, value] of Object.entries(replyStats)) {
+    const n = Math.max(0, Math.min(1000000000, Math.trunc(Number(value) || 0)));
+    if (id && n) statsMap.set(String(id).slice(0, 200), n);
+  }
+  inMemoryDB.replyStats.set(uid, statsMap);
+  inMemoryDB.bridgeRelays.set(uid, bridgeRelays.map((row) => ({ ...row })));
+  inMemoryDB.customContactLists.set(uid, customContactLists.map((row) => ({ ...row })));
+  saveUser(uid, {
+    personSettings: Object.fromEntries([...settingsMap.entries()].map(([jid, value]) => [jid, { ...value }])),
+    operational: { replyStats: Object.fromEntries(statsMap.entries()), bridgeRelays: bridgeRelays.map((row) => ({ ...row })), customContactLists: customContactLists.map((row) => ({ ...row })) },
+    bulkStats,
+  });
+  return { personSettings: settingsMap.size, replyStats: statsMap.size, bridgeRelays: bridgeRelays.length, customContacts: customContactLists.length };
 }
 var import_mongoose, MONGO_URI, DATA_DIR, USERS_FILE, REPLIES_FILE, POINTS_FILE, PRICES_FILE, SCHEDULED_FILE, UserSchema, AutoReplySchema, PointsLogSchema, SystemLogSchema, User, AutoReply, PointsLog, SystemLog, inMemoryDB;
 var init_database = __esm({
@@ -125280,6 +125390,9 @@ var init_database = __esm({
       personSettings: /* @__PURE__ */ new Map(),
       godModeUsers: /* @__PURE__ */ new Set(),
       contacts: /* @__PURE__ */ new Map(),
+      // Contacts copied from sock.contacts / contacts.upsert only. This is
+      // separate from the legacy broadcast list, which may include senders.
+      waContacts: /* @__PURE__ */ new Map(),
       // Explicit synced/approved people.  Do not infer this from messages in a
       // group or from the legacy contacts list populated by incoming traffic.
       knownWaPeople: /* @__PURE__ */ new Map(),
@@ -125834,6 +125947,7 @@ function replyTargetKeyboard() {
   return {
     inline_keyboard: [
       [{ text: "\u{1F30D} \u0627\u0644\u062C\u0645\u064A\u0639", callback_data: "target_all" }],
+      [{ text: "🕵️ شخص غير معروف (الخاص فقط)", callback_data: "target_unknown" }],
       [{ text: "\u{1F464} \u0634\u062E\u0635 \u0645\u062D\u062F\u062F (\u0623\u062F\u062E\u0644 \u0631\u0642\u0645\u0647)", callback_data: "target_specific" }],
       [{ text: "\u{1F4CB} \u0639\u062F\u0629 \u0623\u0634\u062E\u0627\u0635 (\u0623\u0631\u0642\u0627\u0645 \u0645\u062A\u0639\u062F\u062F\u0629)", callback_data: "target_multiple" }],
       [{ text: "🔄 رسائلي أنا (الرد في نفس المحادثة)", callback_data: "target_self" }],
@@ -125971,6 +126085,7 @@ function replyTargetKeyboardV2() {
   return {
     inline_keyboard: [
       [{ text: "\u{1F30D} \u0627\u0644\u062C\u0645\u064A\u0639", callback_data: "target_all" }],
+      [{ text: "🕵️ شخص غير معروف (الخاص فقط)", callback_data: "target_unknown" }],
       [{ text: "\u{1F464} \u0634\u062E\u0635 \u0645\u062D\u062F\u062F (\u0623\u062F\u062E\u0644 \u0631\u0642\u0645\u0647)", callback_data: "target_specific" }],
       [{ text: "\u{1F4CB} \u0639\u062F\u0629 \u0623\u0634\u062E\u0627\u0635 (\u0623\u0631\u0642\u0627\u0645 \u0645\u062A\u0639\u062F\u062F\u0629)", callback_data: "target_multiple" }],
       [{ text: "\u{1F504} \u0631\u062F \u0639\u0644\u0649 \u0646\u0641\u0633\u064A (\u0631\u0633\u0627\u0626\u0644\u064A \u0623\u0646\u0627)", callback_data: "target_self" }],
@@ -295056,14 +295171,7 @@ async function _connectCodSession(userId, waSock, waJid, cleanPhone, key, isFirs
         // HOTFIX-004: مزامنة جهات الاتصال والمجموعات في الخلفية لجلسة COD
         _socketTimeout(tmpSock, async () => {
           try {
-            const rawContacts = tmpSock.contacts || {};
-            let synced = 0;
-            for (const [jid, info] of Object.entries(rawContacts)) {
-              if (jid.endsWith("@s.whatsapp.net")) {
-                const name = info.name || info.notify || info.verifiedName || jid.split("@")[0];
-                if (name) { addContact(userId, jid, name); rememberKnownPersonLocal(userId, { ...info, jid, name }, "initial-sync"); synced++; }
-              }
-            }
+            const synced = syncKnownContactsFromSocket(userId, tmpSock, "initial-sync").length;
             if (synced > 0) logger.info({ userId, count: synced }, "[HOTFIX-004] COD contacts synced");
           } catch {}
         }, 4000);
@@ -295696,6 +295804,13 @@ async function _handleConnected(sock, userId, chatId, qrMsgId, isAutoRestore = f
       // [FIX-PER-USER] تمرير ه��ية المالك حتى تُعزل التحويلات لكل مستخدم
       registerForwardSock(`+${_patchSockPhone}`, sock, userId);
     }
+    // Persist real groups and newsletter sources discovered by this socket;
+    // failures are non-fatal and never delay a successful login.
+    try {
+      _forwardMod.syncForwardSources?.(userId, sock, { force: true }).catch((e) => {
+        logger.debug?.({ e }, "[FORWARD] source sync deferred");
+      });
+    } catch { }
     subscribeForwardChannels(sock).catch((e) => {
       logger.warn({ e }, "[FORWARD] subscribeForwardChannels error");
     });
@@ -295704,14 +295819,7 @@ async function _handleConnected(sock, userId, chatId, qrMsgId, isAutoRestore = f
   // HOTFIX-003: مزامنة جهات الاتصال والمجموعات في الخلفية بعد الربط — بدون جلب رسائل قديمة
   _socketTimeout(sock, async () => {
     try {
-      const rawContacts = sock.contacts || {};
-      let synced = 0;
-      for (const [jid, info] of Object.entries(rawContacts)) {
-        if (jid.endsWith("@s.whatsapp.net")) {
-          const name = info.name || info.notify || info.verifiedName || jid.split("@")[0];
-          if (name) { addContact(userId, jid, name); rememberKnownPersonLocal(userId, { ...info, jid, name }, "initial-sync"); synced++; }
-        }
-      }
+      const synced = syncKnownContactsFromSocket(userId, sock, "initial-sync").length;
       if (synced > 0) logger.info({ userId, count: synced }, "[HOTFIX-003] Contacts synced from Baileys after link");
     } catch (e) { logger.warn({ e }, "[HOTFIX-003] Contact sync error"); }
   }, 4000);
@@ -296150,22 +296258,30 @@ function registerMessageHandler(sock, userId) {
   try {
     on("contacts.upsert", (list) => {
       try { _metaAssistantMod.noteFromContacts(userId, list); } catch { }
-      try { syncKnownPeople(userId, list, "contacts.upsert"); } catch { }
+      // The Persons list is updated by the dedicated contacts handler below,
+      // which applies the isContact/isUser/private-JID filters. Do not promote
+      // history chats or message participants here.
     });
     on("messaging-history.set", (payload) => {
       try {
         _metaAssistantMod.noteFromChats(userId, payload?.chats || []);
         _metaAssistantMod.noteFromContacts(userId, payload?.contacts || []);
-        // History contacts/direct chats are the only automatic source of a
-        // known person. Group participants are filtered by the service.
-        syncKnownPeople(userId, [...(payload?.contacts || []), ...(payload?.chats || [])], "history");
+      } catch { }
+      try {
+        _forwardMod.syncForwardSources?.(userId, sock, { chats: payload?.chats || [] }).catch(() => {});
       } catch { }
     });
     on("messages.upsert", ({ messages } = {}) => {
       try {
+        const phoneNumber = String(sock?.user?.id || "").split(":")[0].split("@")[0].replace(/[^0-9]/g, "");
         for (const m of messages || []) {
           const jid = m?.key?.remoteJid || "";
-          if (!jid || jid.endsWith("@g.us") || jid.endsWith("@newsletter")) continue;
+          if (!jid) continue;
+          if (jid.endsWith("@newsletter")) {
+            try { _forwardMod.rememberForwardChannel?.(userId, jid, { phoneNumber }); } catch { }
+            continue;
+          }
+          if (jid.endsWith("@g.us")) continue;
           const name = m?.pushName || "";
           if (name && _metaAssistantMod.looksLikeAssistant(name)) _metaAssistantMod.noteCandidate(userId, jid, name);
         }
@@ -296380,9 +296496,34 @@ function registerMessageHandler(sock, userId) {
               if (!_tg || !card?.text) return;
               const _buttons = (card.buttons || []).map((button) => button.copy
                 ? [{ text: button.text, copy_text: { text: String(button.copy).slice(0, 256) } }]
-                : [{ text: button.text, url: button.url }]);
+                : button.url
+                  ? [{ text: button.text, url: button.url }]
+                  : []);
+              const _markup = { reply_markup: { inline_keyboard: _buttons.filter((row) => row.length && (row[0]?.url || row[0]?.copy_text)) } };
               try {
-                await botRef.sendMessage(_tg, card.text, { reply_markup: { inline_keyboard: _buttons.filter((row) => row[0]?.url || row[0]?.copy_text) } });
+                // Group pictures are fetched and sent as bytes only; they are
+                // never written to disk or retained in a fallback store.
+                let _picture = null;
+                const _pictureUrl = String(card.photoUrl || card.imageUrl || card.group?.pictureUrl || '').trim();
+                if (_pictureUrl && typeof globalThis.fetch === 'function') {
+                  try {
+                    const _res = await globalThis.fetch(_pictureUrl, { signal: AbortSignal.timeout(8000) });
+                    const _len = Number(_res.headers?.get?.('content-length') || 0);
+                    const _type = String(_res.headers?.get?.('content-type') || '');
+                    if (_res.ok && (!_type || _type.startsWith('image/')) && (!_len || _len <= 5 * 1024 * 1024)) {
+                      const _buf = Buffer.from(await _res.arrayBuffer());
+                      if (_buf.length && _buf.length <= 5 * 1024 * 1024) _picture = _buf;
+                    }
+                  } catch { }
+                }
+                if (_picture && typeof botRef.sendPhoto === 'function') await botRef.sendPhoto(_tg, _picture, { caption: card.text }, _markup);
+                else await botRef.sendMessage(_tg, card.text, _markup);
+                // Telegram copy_text buttons are capped by the Bot API. For a
+                // longer description, send the complete text as a separate
+                // message so it remains fully visible and copyable.
+                if (String(card.descriptionFull || '').length > 256) {
+                  await botRef.sendMessage(_tg, `📝 الوصف الكامل لمجموعة ${card.group?.name || ''}:\n\n${card.descriptionFull}`);
+                }
               } catch { }
             },
           }).catch(() => {});
@@ -296455,12 +296596,23 @@ function registerMessageHandler(sock, userId) {
       }
       const cacheKey = `${userId}:${jid}`;
       async function runAutoReplies(baseSock, msg, text, senderName) {
-        if (!text || isGeneratedAutoReply(msg.key?.id)) return;
+        if (isGeneratedAutoReply(msg.key?.id)) return;
         const sock = msg.key?.fromMe ? protectAutoReplySocket(baseSock) : baseSock;
         const senderJid = msg.key?.fromMe ? (baseSock.user?.id || jid) : (msg.key?.participant || jid);
         const rawPhone = (baseSock.user?.id || "").split(":")[0].split("@")[0].replace(/[^0-9]/g, "");
         const _findNumBySock = (arr) => arr.find(n => (n.number || "").replace(/[^0-9]/g, "") === rawPhone) || arr.find(n => n.status === "active");
       const replies = getUserReplies(userId);
+      const _unknownWildcard = replies.some((candidate) => {
+        const target = String(candidate?.target || '').toLowerCase();
+        return candidate?.isActive !== false
+          && (target === 'unknown' || target === 'unknown-person' || target === 'unknown_person')
+          && !String(candidate?.trigger || '').trim()
+          && matchesReplyTarget(candidate, msg);
+      });
+      // Ordinary rules do not react to media-only messages. The exception is
+      // the explicitly configured unknown-person wildcard, which means any
+      // private message, including a message with no text body.
+      if (!text && !_unknownWildcard) return;
       // [GENERAL-SETTINGS] إيقاف طارئ مؤقت + حد يومي عام يسري على كل الردود
       let _gs = null;
       try {
@@ -296479,13 +296631,22 @@ function registerMessageHandler(sock, userId) {
         if ((reply.scope === "groups" || reply.scope === "group") && !isGroup) continue;
         // [REPLY-ADV v8.33.0] مجموعات مستثناة: البوت لا يرد فيها إطلاقاً
         if (isGroup && Array.isArray(reply.excludeGroups) && reply.excludeGroups.includes(jid)) continue;
+        const _replyTarget = String(reply.target || '').toLowerCase();
+        const _isUnknownTarget = _replyTarget === 'unknown' || _replyTarget === 'unknown-person' || _replyTarget === 'unknown_person';
+        if (!text && !(_isUnknownTarget && !String(reply.trigger || '').trim())) continue;
         let matched = false;
-        const trigger = reply.caseSensitive ? reply.trigger : reply.trigger.toLowerCase();
-        let matchText = text;
-        const msgText = reply.caseSensitive ? matchText : matchText.toLowerCase();
+        const _caseSensitive = _isUnknownTarget ? false : reply.caseSensitive === true;
+        const _triggerRaw = String(reply.trigger || '');
+        const trigger = _caseSensitive ? _triggerRaw : _triggerRaw.toLowerCase();
+        let matchText = String(text || '');
+        const msgText = _caseSensitive ? matchText : matchText.toLowerCase();
+        // For this target an empty keyword is a wildcard, not an empty exact
+        // string. matchesReplyTarget has already restricted it to private
+        // unknown senders.
+        if (_isUnknownTarget && !_triggerRaw.trim()) matched = true;
         switch (reply.triggerType) {
           case "exact":
-            matched = msgText === trigger;
+            if (!_isUnknownTarget || _triggerRaw.trim()) matched = msgText === trigger;
             break;
           case "contains":
             matched = msgText.includes(trigger);
@@ -296498,7 +296659,7 @@ function registerMessageHandler(sock, userId) {
             break;
           case "regex":
             try {
-              matched = new RegExp(reply.trigger, reply.caseSensitive ? "" : "i").test(matchText);
+              matched = new RegExp(reply.trigger, _caseSensitive ? "" : "i").test(matchText);
             } catch {
             }
             break;
@@ -299122,7 +299283,7 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
       cachePush(cacheKey, msg);
       const senderName = msg.pushName || jid.split("@")[0];
       if (!isGroup && jid.endsWith("@s.whatsapp.net")) {
-        addContact(userId, jid, senderName);
+        addRecentChatContact(userId, jid, senderName);
       }
       const incomingUser=getUser(userId), incomingText=extractText(msg);
       const policy=evaluateIncoming({uid:userId,jid,participant:msg.key?.participant||jid,text:incomingText,isGroup,settings:{...incomingUser.msgSettings,forwardToTelegram:incomingUser.msgSettings?.forwardToTelegram??incomingUser.forwardWaToTg}});
@@ -299273,11 +299434,11 @@ ${senderName}: ${text}` });
     rememberStatusContacts(cList);
     if (!Array.isArray(cList)) return;
     for (const c of cList) {
-      if (c && c.id && c.id.endsWith("@s.whatsapp.net")) {
-        const nm = c.name || c.notify || c.verifiedName || "";
-        try { addContact(userId, c.id, nm); } catch {}
-        try { rememberKnownPersonLocal(userId, { ...c, jid: c.id, name: nm }, "contacts.upsert"); } catch {}
-      }
+      const jid = normalizeWaJid(c?.id);
+      if (!isPrivateWaJid(jid) || c?.isContact === false || c?.isUser === false) continue;
+      const nm = c.name || c.notify || c.verifiedName || jid.split("@")[0];
+      try { upsertSyncedContact(userId, jid, nm); } catch {}
+      try { rememberKnownPersonLocal(userId, { ...c, jid, name: nm }, "contacts.upsert"); } catch {}
     }
   });
   // مزامنة المجموعات من واتساب تلقائياً
@@ -333137,6 +333298,8 @@ try {
     getAutoJoin: (uid) => getAutoJoinSettings(uid),
     saveAutoJoin: (uid, patch) => saveAutoJoinSettings(uid, patch),
     getPersons: (uid) => ({ people: getKnownPeople(uid), policy: getUser(uid)?.unknownPersonPolicy || {} }),
+    getOperational: (uid) => getOperationalSettings(uid),
+    saveOperational: (uid, payload, opts = {}) => saveOperationalSettings(uid, payload, opts),
     savePersons: (uid, payload, opts = {}) => {
       const people = Array.isArray(payload?.people) ? payload.people : [];
       const out = saveKnownPeople(uid, people, { replace: opts.replace !== false });
@@ -333322,9 +333485,27 @@ try {
       await sock.sendMessage(String(to),{image:out.buffer,caption:`🎨 ${String(prompt||'')}`,mimetype:out.mimetype||'image/jpeg'});
       return out;
     }}), siteGenService:createSiteGenWebService({developerId:DEVELOPER_ID}), personsService: {
-      list: (uid) => getKnownPeople(uid),
+      list: (uid) => getKnownPeople(uid).map((person) => ({ ...person, settings: getPersonSettings(uid, person.jid) })),
+      contacts: (uid) => getSyncedContacts(uid),
+      sync: (uid) => {
+        const key = String(uid);
+        const direct = inMemoryDB.sessions.get(key)?.sock || inMemoryDB.sessions.get(key);
+        let sock = direct && typeof direct.sendMessage === "function" ? direct : null;
+        if (!sock) {
+          for (const [sessionKey, value] of inMemoryDB.sessions.entries()) {
+            if (!String(sessionKey).startsWith(`${key}_`)) continue;
+            const candidate = value?.sock || value;
+            if (candidate && typeof candidate.sendMessage === "function") { sock = candidate; break; }
+          }
+        }
+        if (!sock) throw new Error("واتساب غير متصل؛ اربط رقماً أولاً");
+        const count = syncKnownContactsFromSocket(key, sock, "web-sync").length;
+        return { ok: true, count, people: getKnownPeople(key).map((person) => ({ ...person, settings: getPersonSettings(key, person.jid) })) };
+      },
       add: (uid, item) => rememberKnownPersonLocal(uid, item, "web"),
       remove: (uid, jid) => ({ people: forgetKnownPersonLocal(uid, jid) }),
+      settings: (uid, jid) => getPersonSettings(uid, jid),
+      saveSettings: (uid, jid, patch = {}) => savePersonSettings(uid, jid, patch),
       policy: (uid) => getUnknownPersonPolicy(uid),
       savePolicy: (uid, patch = {}) => {
         const current = getUnknownPersonPolicy(uid);
