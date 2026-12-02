@@ -126255,7 +126255,7 @@ var init_my_msgs = __esm({
       tagEnabled: false,
       tagCmd: "!tag"
     };
-    _mmMod.setDeps({ getUser, saveUser, cancelKeyboard, inMemoryDB, init_state, state_exports, DEVELOPER_ID, requestPairingCode: (sock, phone) => _requestPairingCodeSafe(sock, phone, 8, 3000) });
+    _mmMod.setDeps({ getUser, saveUser, cancelKeyboard, inMemoryDB, init_state, state_exports, DEVELOPER_ID, startPairingSession });
   }
 });
 // src/bot/core/number-manager.ts
@@ -294234,11 +294234,9 @@ function makeBaileysSocket(authState, version) {
     auth: _auth,
     ...(version ? { version } : {}),
     printQRInTerminal: false,
-    // Prefer an Android-class companion when the installed Baileys exposes it.
-    // Older bundles do not have Browsers.android, so keep a safe Web fallback for local checks.
-    browser: typeof installedBaileys.Browsers.android === "function"
-      ? installedBaileys.Browsers.android("Chrome")
-      : installedBaileys.Browsers.ubuntu("Chrome"),
+    // Use the same Web companion identity as alsmanu5. Android browser mode is
+    // experimental in Baileys and makes WhatsApp reject the pairing-code flow.
+    browser: installedBaileys.Browsers.ubuntu("Chrome"),
     generateHighQualityLinkPreview: false,
     syncFullHistory: false,
     markOnlineOnConnect: true,
@@ -294298,6 +294296,7 @@ async function sendQrToTelegram(chatId, qrRaw, session, userId) {
 // ولا يُلمس أي سوكت أو مجلد لرقم شقيق أبداً.
 // ══════════════════════════════════════════════════════════════════
 var _pendingConnect = /* @__PURE__ */ new Map(); // userId → sessKey (آخر عملية ربط جارية)
+var _pairingStartInFlight = /* @__PURE__ */ new Map(); // sessKey → unified start promise
 function _sessKeyForNewQr(userId) {
   return `${userId}_q${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 }
@@ -294802,7 +294801,19 @@ function _checkPhoneShape(digits) {
   return { ok: true };
 }
 async function startPairingSession(userId, chatId, phoneNumber) {
-  const cleanPhone = phoneNumber.replace(/\D/g, "");
+  const cleanPhone = String(phoneNumber || "").replace(/\D/g, "");
+  const sessKey = `${String(userId)}_${cleanPhone}`;
+  if (_pairingStartInFlight.has(sessKey)) {
+    try { logger.info({ userId, sessKey }, "[PAIRING-SINGLETON] جلسة الربط الموحدة قيد التنفيذ — إعادة استخدام نفس الوعد"); } catch { }
+    return _pairingStartInFlight.get(sessKey);
+  }
+  const run = _startPairingSessionOnce(userId, chatId, phoneNumber);
+  _pairingStartInFlight.set(sessKey, run);
+  try { return await run; }
+  finally { if (_pairingStartInFlight.get(sessKey) === run) _pairingStartInFlight.delete(sessKey); }
+}
+async function _startPairingSessionOnce(userId, chatId, phoneNumber) {
+  const cleanPhone = String(phoneNumber || "").replace(/\D/g, "");
   if (!/^\d{7,15}$/.test(cleanPhone)) {
     if (botRef) await botRef.sendMessage(chatId, "❌ رقم الهاتف غير صحيح. مثال: 249960506662");
     return;
@@ -295056,15 +295067,18 @@ const _PAIRING_CODE_TTL_MS = 60e3;
 const _PAIRING_CODE_GRACE_MS = 2e3;
 const _pairingFailures = new Map();
 
-function _normalizePairingCode(raw) {
-  const code = String(raw ?? "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
-  if (!/^[A-Z0-9]{8}$/.test(code)) throw new Error("WhatsApp returned an invalid pairing code");
+function preserveOfficialPairingCode(raw) {
+  // [PAIRING-CODE-EXACT] WhatsApp/Baileys يحددان القيمة الرسمية؛ لا نغيّرها.
+  const code = typeof raw === "string" ? raw : String(raw ?? "");
+  if (!/^[A-Za-z0-9]{8}$/.test(code)) throw new Error("WhatsApp returned an invalid pairing code");
   return code;
 }
-function _displayPairingCode(raw) {
-  const code = _normalizePairingCode(raw);
-  return `${code.slice(0, 4)}-${code.slice(4)}`;
+function displayOfficialPairingCode(raw) {
+  // [PAIRING-CODE-EXACT] العرض مطابق للقيمة الرسمية، بلا uppercase أو شرطة.
+  return preserveOfficialPairingCode(raw);
 }
+function _normalizePairingCode(raw) { return preserveOfficialPairingCode(raw); }
+function _displayPairingCode(raw) { return displayOfficialPairingCode(raw); }
 function _pairingCodeAge(session) {
   return session?.codeAt ? Math.max(0, Date.now() - Number(session.codeAt)) : Infinity;
 }
@@ -295155,21 +295169,40 @@ function _writePairDiag(entry) {
     fs6.writeFileSync(f, JSON.stringify(arr, null, 1));
   } catch { }
 }
-// [PAIRING-WAIT-OPEN] لا تطلب الكود قبل أن يفتح السوكت فعلاً. كان الطلب يتم بعد 5
-// ثوانٍ ثابتة، وعلى سيرفر بطيء ينتهي بمهلة ⇒ «انتهت مهلة الكود» ثم كود جديد لا يطابق.
+// [PAIRING-WAIT-OPEN] لا تطلب الكود قبل أن يفتح WebSocket فعلاً.
+// لا نعتبر connection="connecting" أو readyState مفقوداً دليلاً على الجاهزية؛
+// نستخدم lifecycle الرسمي الذي تعرضه Baileys: waitForSocketOpen/isOpen.
+const _pairingSocketStartedAt = new WeakMap();
+function _pairingSocketStartTime(sock) {
+  let startedAt = _pairingSocketStartedAt.get(sock);
+  if (!startedAt) { startedAt = Date.now(); _pairingSocketStartedAt.set(sock, startedAt); }
+  return startedAt;
+}
+function _waitPairingReadyFloor(startedAt, minimumMs = 5e3) {
+  const remaining = Math.max(0, (Number(minimumMs) || 0) - (Date.now() - startedAt));
+  if (!remaining) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, remaining));
+}
+async function waitForOfficialSocketOpen(sock, ms = 15e3) {
+  if (!sock) return false;
+  if (sock.ws?.isOpen === true || sock.ws?.readyState === 1) return true;
+  if (typeof sock.waitForSocketOpen !== "function") return false;
+  try {
+    const result = await Promise.race([
+      Promise.resolve().then(() => sock.waitForSocketOpen()).then(() => true),
+      new Promise((resolve) => { const timer = setTimeout(() => resolve(false), ms); timer.unref?.(); })
+    ]);
+    return result !== false;
+  } catch { return false; }
+}
 async function _waitSocketOpen(sessKey, sock, ms = 15e3) {
-  // [PAIRING-READY-EVENT] لا نعتمد على readyState الرقمي: على هذا السيرفر يظهر null
-  // دائماً ⇒ الاعتماد عليه كان يُفشل كل طلب كود («ما يعطي كود ربط»).
-  const t0 = Date.now();
-  while (Date.now() - t0 < ms) {
-    const rs = sock?.ws?.readyState;
-    if (rs === 1) return true;
-    const st = sessions.get(sessKey);
-    if (st?.connState === "connecting" || st?.connState === "open") return true;
-    if (st?.sawQr) return true;
-    await new Promise((r) => setTimeout(r, 300));
-  }
-  return false;
+  if (!sock) return false;
+  const startedAt = _pairingSocketStartTime(sock);
+  const ready = await waitForOfficialSocketOpen(sock, ms);
+  if (!ready) return false;
+  if (sessions.get(sessKey)?.cancelled || _socketLifecycle.get(sock)?.cleaned) return false;
+  await _waitPairingReadyFloor(startedAt, 5e3);
+  return true;
 }
 // [PAIRING-SAME-SOCKET] إعادة المحاولة على **نفس** السوكت فقط أثناء مهلة الطلب؛
 // لا نولّد كوداً مخصصاً من التطبيق. Baileys/WhatsApp يولّدان الكود الرسمي معاً.
@@ -295178,6 +295211,10 @@ async function _requestPairingCodeSafe(sock, phone, tries = 8, gapMs = 3000) {
   for (let i = 0; i < tries; i++) {
     try {
       if (!sock || _socketLifecycle.get(sock)?.cleaned) throw new Error("pairing socket is no longer active");
+      const owner = [...sessions.entries()].find(([, entry]) => entry?.sock === sock);
+      const codOwner = [..._codSessions.entries()].find(([, entry]) => entry?.sock === sock);
+      const sessKey = owner?.[0] || codOwner?.[0] || "";
+      if (!await _waitSocketOpen(sessKey, sock, 15e3)) throw Object.assign(new Error("WhatsApp socket is not open"), { statusCode: 408 });
       const code = await sock.requestPairingCode(phone);
       const normalized = _normalizePairingCode(code);
       try { logger.info({ attempt: i + 1, code: normalized }, "[PAIRING-CODE-TRY] تم إصدار كود WhatsApp الرسمي"); } catch { }
@@ -295192,6 +295229,7 @@ async function _requestPairingCodeSafe(sock, phone, tries = 8, gapMs = 3000) {
   }
   throw lastErr || new Error("requestPairingCode failed");
 }
+const requestOfficialPairingCodeSafe = _requestPairingCodeSafe;
 function _pairingNeedsNewCode(cur, authState) {
   try { if (authState?.creds?.registered) return false; } catch { }
   // [PAIRING-CODE-LIFETIME] لا نعيد استخدام كود منتهي أو جلسة تحمل creds.me قديمة؛
@@ -295209,6 +295247,7 @@ async function _connectPairing(sessKey, chatId, cleanPhone, isFirstTime, userId)
   // [PAIRING-SINGLE] سوكت ثانٍ لنفس الرقم أثناء الربط يُفسد مصافحة الجهاز ويترك
   // واتساب على «جاري تسجيل الدخول» للأبد ⇒ لا نُنشئ واحداً وسوكت حيّ/قيد الربط.
   if (s.sock && s.sockAt && Date.now() - s.sockAt < 120e3 &&
+      !_socketLifecycle.get(s.sock)?.cleaned &&
       (s.sock?.ws?.readyState === 0 || s.sock?.ws?.readyState === 1) &&
       s.connState !== "close" && s.connState !== "closed") {
     try { logger.warn({ userId, sessKey, connState: s.connState || null }, "[PAIRING-SINGLE] سوكت قائم — لن نُنشئ آخر"); } catch { }
@@ -295454,23 +295493,12 @@ async function _connectPairing(sessKey, chatId, cleanPhone, isFirstTime, userId)
       }
     });
     if (isFirstTime && !authState.creds.registered) {
-      // [PAIRING-READY-FIX] كأسمانو5 الذي نجح على نفس السيرفر: لا طلب للكود إلا بعد
-      // اكتمال المصافحة. ننتظر إشارة qr حتى 20 ثانية، وأرضية صلبة 5 ثوانٍ مهما حدث.
-      await Promise.race([_pairReady, new Promise((r) => setTimeout(r, 20e3))]);
-      {
-        const _floor = 5e3 - (Date.now() - _pairReadyAt0);
-        if (_floor > 0) await new Promise((r) => setTimeout(r, _floor));
-      }
-      {
-        const _stx = sessions.get(sessKey);
-        try {
-          logger.info({
-            signal: _pairReadySignal || "floor",
-            elapsedMs: Date.now() - _pairReadyAt0,
-            registered: !!(authState?.creds?.registered || _stx?.wasEverConnected)
-          }, "[PAIRING-READY] إشارة جاهزية الاقتران");
-        } catch { }
-      }
+      // [PAIRING-READY-FIX] لا نستخدم connecting أو مهلة عمياء كجاهزية.
+      // ننتظر lifecycle الرسمي للـ WebSocket، ثم نحافظ على أرضية 5 ثوانٍ
+      // محسوبة من إنشاء هذا السوكت قبل طلب الكود الرسمي.
+      const socketReady = await _waitSocketOpen(sessKey, sock, 15e3);
+      try { logger.info({ socketReady, registered: !!authState?.creds?.registered }, "[PAIRING-READY] جاهزية WebSocket لطلب الكود"); } catch { }
+      if (!socketReady) throw Object.assign(new Error("WhatsApp socket did not become ready before pairing code request"), { statusCode: 408 });
       if (sessions.get(sessKey)?.cancelled) return;
       // [FIX-DUP-CODE] لا تطلب كودين في نفس الوقت لنفس الرقم، ولا كوداً جديداً أثناء TTL.
       {
@@ -333321,7 +333349,7 @@ try {
           node: process.version,
         };
       } catch (e) { return { error: String(e?.message || e) }; }
-    }, statusService:_statusMod.getStatusService(), memberService:createGroupMemberManager({inMemoryDB,getUser,getBot:()=>botRef}), messagesService:createMessagesWebService({getUser,saveUser,getContacts,inMemoryDB}), replyService: createAutoReplyWebService({getUserReplies,inMemoryDB,persistReplies,getReplyStat,getUserNumbers,updateNumber,getUser,saveUser}), aiService:aiWebService, myMsgsService:createMyMsgsWebService({getUser,inMemoryDB,metaAiImage:_myMsgsMetaImage}), siteGenService:createSiteGenWebService({developerId:DEVELOPER_ID}) });
+    }, statusService:_statusMod.getStatusService(), memberService:createGroupMemberManager({inMemoryDB,getUser,getBot:()=>botRef}), messagesService:createMessagesWebService({getUser,saveUser,getContacts,inMemoryDB}), replyService: createAutoReplyWebService({getUserReplies,inMemoryDB,persistReplies,getReplyStat,getUserNumbers,updateNumber,getUser,saveUser}), aiService:aiWebService, myMsgsService:createMyMsgsWebService({getUser,inMemoryDB,metaAiImage:_myMsgsMetaImage,startPairingSession}), siteGenService:createSiteGenWebService({developerId:DEVELOPER_ID}) });
   // [SESSION-RESOLVER] ربط قسم التحويلات بمخزن جلسات البوت الرئيسي —
   // نفس الطريقة التي تجلب بها بقية أقسام البوت المجموعات (مفاتيح userId و userId_+رقم)
   const { setForwardSessionResolver, setForwardGroupsProvider } = await import("./forward.mjs");

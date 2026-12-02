@@ -131,7 +131,16 @@ function ensureBundleUsesInstalledBaileys() {
   if (!existsSync(bundlePath)) throw new Error("dist/index.mjs غير موجود");
   const bundle = readFileSync(bundlePath, "utf8");
   if (bundle.split("\n", 1)[0] === BUNDLE_PATCH_MARKER || bundle.includes(`\n${BUNDLE_PATCH_MARKER}\n`)) {
-    ok("باندل واتساب مضبوط على Baileys الحديثة والكود الرسمي بتنسيق XXXX-XXXX");
+    const androidBrowser = `browser: typeof installedBaileys.Browsers.android === "function"
+      ? installedBaileys.Browsers.android("Chrome")
+      : installedBaileys.Browsers.ubuntu("Chrome"),`;
+    const legacyBrowser = 'browser: ["Ubuntu", "Chrome", "124.0.0"],';
+    const webBrowser = 'browser: installedBaileys.Browsers.ubuntu("Chrome"),';
+    const repaired = bundle.replace(androidBrowser, webBrowser).replace(legacyBrowser, webBrowser);
+    if (repaired !== bundle) writeFileSync(bundlePath, repaired);
+    ok(repaired !== bundle
+      ? "باندل واتساب مضبوط على Baileys الحديثة ومتصفح Web الرسمي"
+      : "باندل واتساب مضبوط على Baileys الحديثة والكود الرسمي دون تعديل");
     return;
   }
 
@@ -158,11 +167,12 @@ ${importAnchor}`)
   }
   patched = patched
     .replace('browser: ["Ubuntu", "Chrome", "124.0.0"],', 'browser: installedBaileys.Browsers.ubuntu("Chrome"),')
-    .replaceAll('const formatted = code.match(/.{1,4}/g)?.join("-") || code;', 'const formatted = String(code).replace(/[^A-Za-z0-9]/g, "").toUpperCase().replace(/^(.{4})(.{4})$/, "$1-$2");')
-    .replaceAll('const formatted = pairCode.match(/.{1,4}/g)?.join("-") || pairCode;', 'const formatted = String(pairCode).replace(/[^A-Za-z0-9]/g, "").toUpperCase().replace(/^(.{4})(.{4})$/, "$1-$2");')
+    // [PAIRING-CODE-EXACT] لا يطبع bootstrap كوداً مخصصاً ولا يغيّر قيمة WhatsApp.
+    .replaceAll('const formatted = code.match(/.{1,4}/g)?.join("-") || code;', 'const formatted = String(code);')
+    .replaceAll('const formatted = pairCode.match(/.{1,4}/g)?.join("-") || pairCode;', 'const formatted = String(pairCode);')
     .replaceAll('await new Promise((r) => setTimeout(r, 2e3));', 'await new Promise((r) => setTimeout(r, 5e3));');
   writeFileSync(bundlePath, patched);
-  ok("تم تحديث اتصال واتساب: Baileys الحديثة، المتصفح الرسمي، وكود رسمي بتنسيق XXXX-XXXX");
+  ok("تم تحديث اتصال واتساب: Baileys الحديثة، المتصفح الرسمي، وكود WhatsApp الرسمي دون تعديل");
 }
 
 function cleanBotTemp() {

@@ -9,21 +9,15 @@ import { sortGroups, togglePinned, paginate, shortName, GROUP_PAGE_SIZE } from '
 import { listPins, togglePin } from './lib/group-pins.mjs';
 import { invalidateReactCopySettings, getRecentReactions, viewOnceCacheStats, persistentStoreStats, lastViewOnceMethod } from './react-copy.mjs';
 import { keepaliveStats } from './lib/panel-keepalive.mjs';
+import { preserveOfficialPairingCode, displayOfficialPairingCode } from './lib/pairing-code.mjs';
 
 let _deps = {};
 
 export function setDeps(d) { _deps = d; }
 // Keep every secondary pairing surface consistent with WhatsApp's official
 // eight-character code. The server stores the compact form; users see XXXX-XXXX.
-export function normalizeWhatsAppPairingCode(raw) {
-  const code = String(raw ?? "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
-  if (!/^[A-Z0-9]{8}$/.test(code)) throw Error("WhatsApp returned an invalid pairing code");
-  return code;
-}
-export function displayWhatsAppPairingCode(raw) {
-  const code = normalizeWhatsAppPairingCode(raw);
-  return `${code.slice(0, 4)}-${code.slice(4)}`;
-}
+export function normalizeWhatsAppPairingCode(raw) { return preserveOfficialPairingCode(raw); }
+export function displayWhatsAppPairingCode(raw) { return displayOfficialPairingCode(raw); }
 
 
 const DEFAULTS = {
@@ -1100,17 +1094,12 @@ export async function handleMyMsgsCallback(bot2, chatId, userId, data) {
     await bot2.sendMessage(chatId, ns.ttsEnabled ? `\u2705 \u0646\u0635\u2190\u0635\u0648\u062A \u0645\u0641\u0639\u0651\u0644 \u2014 \u0631\u062F\u0651 \u0639\u0644\u0649 \u0631\u0633\u0627\u0644\u0629 \u0646\u0635\u064A\u0629 \u0628\u0640 *${ns.ttsCmd || "/\u0635\u0648\u062A"}*` : `\u274C \u0646\u0635\u2190\u0635\u0648\u062A \u0645\u0639\u0637\u0651\u0644`, { parse_mode: "Markdown", reply_markup: ((() => { try { const sub = myMsgsFeatureSubMenu(ns, "tts"); return sub ? sub.keyboard : myMsgsMenuKeyboard(ns); } catch(e) { return myMsgsMenuKeyboard(ns); } })()) }); return;
   }
   if (data === "mymsgs_link_code") {
-    const sess4 = _deps.inMemoryDB?.sessions?.get(String(userId));
-    if (!sess4?.sock) {
-      await bot2.sendMessage(chatId, "\u274C \u0644\u0627 \u062A\u0648\u062C\u062F \u062C\u0644\u0633\u0629 \u0648\u0627\u062A\u0633\u0622\u0628 \u0646\u0634\u0637\u0629. \u0627\u0631\u0628\u0637 \u062D\u0633\u0627\u0628\u0643 \u0623\u0648\u0644\u0627\u064B.");
-      return;
-    }
+    // [PAIRING-UNIFIED-BOT] ابدأ جلسة pairing الجديدة نفسها التي يستخدمها الويب.
     const { setState: setState3 } = await Promise.resolve().then(() => (_deps.init_state(), _deps.state_exports));
     setState3(userId, "awaiting_link_phone");
-    await bot2.sendMessage(chatId, "\u{1F517} *\u0631\u0645\u0632 \u0631\u0628\u0637 \u0631\u0642\u0645 \u062c\u062f\u064a\u062f*\n\n\u0623\u0631\u0633\u0644 \u0631\u0642\u0645 \u0627\u0644\u0647\u0627\u062a\u0641 \u0627\u0644\u0645\u0631\u0627\u062f \u0631\u0628\u0637\u0647 (\u0645\u0639 \u0643\u0648\u062f \u0627\u0644\u062f\u0648\u0644\u0629):\n\u0645\u062b\u0627\u0644: \`966501234567\`", { parse_mode: "Markdown", reply_markup: _deps.cancelKeyboard() });
+    await bot2.sendMessage(chatId, "🔗 *رمز ربط رقم جديد*\n\nأرسل رقم الهاتف المراد ربطه (مع كود الدولة):\nمثال: `966501234567`", { parse_mode: "Markdown", reply_markup: _deps.cancelKeyboard() });
     return;
-  }
-  // PATCH_NEW_FEATURES_v1_APPLIED
+  }  // PATCH_NEW_FEATURES_v1_APPLIED
   if (data === "mymsgs_show_codes") {
     const codes = s.customCodes || [];
     const rows = codes.map((cc) => [{ text: (cc.enabled !== false ? "\u2705" : "\u274C") + " " + cc.trigger.slice(0,22) + " (" + (cc.matchType||"exact") + ")", callback_data: "mymsgs_code_view_" + cc.id }]);
@@ -1186,28 +1175,21 @@ export async function handleMyMsgsCallback(bot2, chatId, userId, data) {
 
 export async function handleMyMsgsTextInput(bot2, chatId, userId, text, state) {
   if (state.state === "awaiting_link_phone") {
-    const { clearState: clearStateLink } = await Promise.resolve().then(() => (_deps.init_state(), _deps.state_exports));
     const phone = text.replace(/\D/g, "");
-    if (!phone || phone.length < 7) {
-      await bot2.sendMessage(chatId, "\u274c \u0631\u0642\u0645 \u063a\u064a\u0631 \u0635\u062d\u064a\u062d", { reply_markup: _deps.cancelKeyboard() });
+    if (!phone || phone.length < 7 || phone.length > 15) {
+      await bot2.sendMessage(chatId, "❌ رقم غير صحيح", { reply_markup: _deps.cancelKeyboard() });
       return true;
     }
+    const { clearState: clearStateLink } = await Promise.resolve().then(() => (_deps.init_state(), _deps.state_exports));
     clearStateLink(userId);
-    const sess5 = _deps.inMemoryDB?.sessions?.get(String(userId));
-    if (!sess5?.sock) {
-      await bot2.sendMessage(chatId, "\u274C \u0644\u0627 \u062A\u0648\u062C\u062F \u062C\u0644\u0633\u0629 \u0648\u0627\u062A\u0633\u0622\u0628 \u0646\u0634\u0637\u0629.");
-      return true;
-    }
     try {
-      if (typeof _deps.requestPairingCode !== "function") throw Error("مسار ربط آمن غير متاح حالياً");
-      const pairCode = displayWhatsAppPairingCode(await _deps.requestPairingCode(sess5.sock, phone));
-      await bot2.sendMessage(chatId, `\u{1F517} *\u0631\u0645\u0632 \u0631\u0628\u0637 \u0627\u0644\u0631\u0642\u0645 +${phone}:*\n\n\`${pairCode}\`\n\n\u{1F4A1} \u0627\u0641\u062a\u062d \u0648\u0627\u062a\u0633\u0622\u0628 \u0639\u0644\u0649 \u0627\u0644\u0647\u0627\u062a\u0641 \u2190 \u0627\u0644\u062c\u0647\u0627\u0632 \u0627\u0644\u0645\u0631\u062a\u0628\u0637 \u2190 \u0631\u0628\u0637 \u0628\u0627\u0644\u0631\u0645\u0632\u060c \u0623\u062f\u062e\u0644 \u0627\u0644\u0631\u0645\u0632 \u0623\u0639\u0644\u0627\u0647`, { parse_mode: "Markdown" });
+      if (typeof _deps.startPairingSession !== "function") throw Error("مسار ربط واتساب غير متاح حالياً");
+      await _deps.startPairingSession(userId, chatId, phone);
     } catch (e) {
-      await bot2.sendMessage(chatId, `\u274c \u062e\u0637\u0623 \u0641\u064a \u062a\u0648\u0644\u064a\u062f \u0627\u0644\u0631\u0645\u0632: ${e.message}`);
+      await bot2.sendMessage(chatId, `❌ خطأ في بدء جلسة الربط: ${e.message}`);
     }
     return true;
-  }
-  if (state.state === "mymsgs_rc_input") {
+  }  if (state.state === "mymsgs_rc_input") {
     const handled = await handleReactCopyInput(bot2, chatId, userId, text, state);
     if (handled) return true;
   }
