@@ -10,27 +10,13 @@ import { sendCarouselAutoReply, carouselFallback, describeCarousel } from '../se
 import { sendInteractiveAutoReply, formatInteractiveFallback } from '../services/auto-reply-interactive.mjs';
 import { readImageRef } from '../services/reply-media.mjs';
 import { webResolveActiveSocket } from './handlers/groups-handler.mjs';
-import { matchesAutoReplyRule, isUnknownReplyTarget } from '../services/auto-reply-routing.mjs';
 
 const INTERACTIVE_TYPES = new Set(['button_quick', 'button_url', 'button_list']);
 
 function ownJid(sock) {
-  const user = sock?.user || {};
-  // Baileys can expose the phone as pn/phoneNumber while id is a device JID;
-  // prefer a phone JID and preserve a LID when that is all the socket has.
-  for (const candidate of [user.pn, user.phoneNumber, user.jid, user.id]) {
-    const raw = String(candidate || '').trim();
-    const at = raw.lastIndexOf('@');
-    if (at < 1) continue;
-    const left = raw.slice(0, at).replace(/:\d+$/, '');
-    const domain = raw.slice(at + 1).toLowerCase();
-    if (domain === 's.whatsapp.net' || domain === 'c.us') {
-      const digits = left.replace(/\D/g, '');
-      if (digits) return `${digits}@s.whatsapp.net`;
-    }
-    if (domain === 'lid' && left) return `${left}@lid`;
-  }
-  return '';
+  const raw = String(sock?.user?.id || '');
+  const digits = raw.split('@')[0].split(':')[0].replace(/\D/g, '');
+  return digits ? `${digits}@s.whatsapp.net` : '';
 }
 
 export async function webReplyTest(userId, rule, { groupId = null, phoneNumber = null } = {}) {
@@ -42,42 +28,8 @@ export async function webReplyTest(userId, rule, { groupId = null, phoneNumber =
   const target = group.endsWith('@g.us') ? group : ownJid(sock);
   if (!target) throw new Error('تعذّر تحديد رقم الإرسال');
 
-  // Build the same shape that the live ingress path receives, then run the
-  // shared target/scope/trigger matcher before sending anything. This keeps
-  // the web button from testing a raw send while silently exercising a rule
-  // that could never match an incoming message.
-  const unknown = isUnknownReplyTarget(rule);
-  const configuredTarget = Array.isArray(rule.targetNumbers) && rule.targetNumbers[0]
-    ? `${String(rule.targetNumbers[0]).replace(/\D/g, '')}@s.whatsapp.net`
-    : '';
-  const probeJid = group.endsWith('@g.us')
-    ? group
-    : (configuredTarget || target);
-  const probeText = String(rule.trigger || '').trim() || 'اختبار';
-  const probe = {
-    key: {
-      remoteJid: probeJid,
-      participant: group.endsWith('@g.us') ? '999999999999@s.whatsapp.net' : probeJid,
-      fromMe: String(rule.target || '').toLowerCase() === 'self' || String(rule.target || '').toLowerCase() === 'all',
-    },
-    message: { conversation: probeText },
-    // A synthetic unknown sender is deliberately absent from the Persons list.
-    isKnownPerson: !unknown,
-    unknownPersonPolicy: { blockUnknownAutoReplies: false },
-  };
-  const matchProbe = matchesAutoReplyRule(rule, probe, probeText);
   const started = Date.now();
-  const base = {
-    target,
-    type: rule.replyType,
-    ruleId: rule.id,
-    matchProbe,
-    simulatedIncoming: {
-      remoteJid: probe.key.remoteJid,
-      fromMe: probe.key.fromMe,
-      text: probeText,
-    },
-  };
+  const base = { target, type: rule.replyType, ruleId: rule.id };
   try {
     if (rule.replyType === 'carousel') {
       const sent = await sendCarouselAutoReply(sock, target, rule, { userId: uid });

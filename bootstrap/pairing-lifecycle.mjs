@@ -1,0 +1,584 @@
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+const MARKER = "// PAIRING_LIFECYCLE_PATCH_V2";
+
+function replaceOnce(source, oldText, newText, label) {
+  const count = source.split(oldText).length - 1;
+  if (count !== 1) throw new Error(`[PAIRING-PATCH] ${label}: expected one match, got ${count}`);
+  return source.replace(oldText, newText);
+}
+
+function patchIndex(source) {
+  if (source.includes(MARKER)) return { source, changed: false };
+  let out = source;
+
+  out = replaceOnce(
+    out,
+    'var _pairingCodeInFlight = /* @__PURE__ */ new Set(); // [FIX-DUP-CODE] منع طلب كودين لنفس الرقم',
+    'var _pairingCodeInFlight = /* @__PURE__ */ new Map(); // [FIX-DUP-CODE] sessKey → socket',
+    "in-flight lock"
+  );
+
+  out = replaceOnce(
+    out,
+    'if (_isCancelledKey(sessKey)) { _teardownSock(sock, { userId, sessKey, reason: "cancelled-key" }); return; }',
+    'if (_isCancelledKey(sessKey)) { try { sock.ws?.close?.(); } catch { } return; }',
+    "stale cancelled socket guard"
+  );
+
+  out = replaceOnce(
+    out,
+    String.raw`          // كود حديث (أقل من 45 ثانية) → تجاهل الـQR تماماً وانتظر إدخال الكود
+          const _codeAge = cur.codeAt ? (Date.now() - cur.codeAt) : Infinity;
+          if (cur.pairingCode && _codeAge < 45e3) {
+            try { logger.info({ userId, sessKey, ageMs: _codeAge }, "[WA] تجاهل QR: كود ربط حديث سارٍ"); } catch { }
+            return;
+          }
+          cur.codeReq = (cur.codeReq || 0) + 1;`,
+    String.raw`          // كود ساري → تجاهل الـQR تماماً وانتظر إدخال الكود؛ لا نبدّل السوكت
+          // ولا نطلب كوداً آخر أثناء مهلة الكود الرسمي.
+          if (cur.pairingCode && !_pairingCodeExpired(cur)) {
+            try { logger.info({ userId, sessKey, ageMs: _pairingCodeAge(cur) }, "[WA] تجاهل QR: كود ربط سارٍ"); } catch { }
+            return;
+          }
+          if (cur.pairingCode && _pairingCodeExpired(cur)) {
+            _expirePairingSession(sessKey, cur);
+            return;
+          }
+          cur.codeReq = (cur.codeReq || 0) + 1;`,
+    "QR pairing TTL guard"
+  );
+
+  out = replaceOnce(
+    out,
+    '  const sessKey = `${userId}_${cleanPhone}`;\n  _clearCancelledKey(sessKey);',
+    '  const sessKey = `${userId}_${cleanPhone}`;\n  _clearPairingFailure(sessKey);\n  _pairingCodeInFlight.delete(sessKey);\n  _clearCancelledKey(sessKey);',
+    "new pairing resets failure state"
+  );
+
+  const helperBlock = String.raw`// [PAIRING-CODE-LIFETIME] كود واتساب قصير العمر. لا نعرضه بعد انتهاء المهلة
+// ولا نعيد فتح جلسة تحمل creds.me/pairingCode قديمين؛ إعادة المحاولة تكون بطلب صريح
+// من المستخدم، على جلسة جديدة ومفاتيح جديدة.
+const _PAIRING_CODE_TTL_MS = 60e3;
+const _PAIRING_CODE_GRACE_MS = 2e3;
+const _pairingFailures = new Map();
+
+function _normalizePairingCode(raw) {
+  const code = String(raw ?? "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+  if (!/^[A-Z0-9]{8}$/.test(code)) throw new Error("WhatsApp returned an invalid pairing code");
+  return code;
+}
+function _displayPairingCode(raw) {
+  const code = _normalizePairingCode(raw);
+  return \`\${code.slice(0, 4)}-\${code.slice(4)}\`;
+}
+function _pairingCodeAge(session) {
+  return session?.codeAt ? Math.max(0, Date.now() - Number(session.codeAt)) : Infinity;
+}
+function _pairingCodeExpired(session) {
+  return !!session?.pairingCode && _pairingCodeAge(session) >= _PAIRING_CODE_TTL_MS;
+}
+function _pairingFailureText(statusCode, raw, fallback) {
+  const code = Number(statusCode || 0);
+  const detail = String(raw?.message || raw || "").replace(/\s+/g, " ").trim().slice(0, 220);
+  const suffix = detail && !/^connection (closed|terminated|failure)$/i.test(detail)
+    ? \` — \${detail}\` : "";
+  return \`\${fallback}\${code ? \` (status \${code})\` : ""}\${suffix}\`;
+}
+function _recordPairingFailure(sessKey, details = {}) {
+  const key = String(sessKey || "");
+  if (!key) return;
+  const statusCode = Number(details.statusCode || 0) || null;
+  const error = _pairingFailureText(statusCode, details.raw || details.error, details.fallback || "تعذر إكمال ربط واتساب");
+  _pairingFailures.set(key, {
+    at: Date.now(), statusCode, error,
+    reason: String(details.reason || "pairing-failed").slice(0, 80),
+    phone: details.phone ? String(details.phone).replace(/\D/g, "").slice(0, 15) : null
+  });
+  for (const [oldKey, value] of _pairingFailures) {
+    if (Date.now() - Number(value?.at || 0) > 10 * 60e3) _pairingFailures.delete(oldKey);
+  }
+  while (_pairingFailures.size > 200) _pairingFailures.delete(_pairingFailures.keys().next().value);
+  return _pairingFailures.get(key);
+}
+function _getPairingFailure(sessKey) {
+  const key = String(sessKey || "");
+  const value = _pairingFailures.get(key);
+  if (!value) return null;
+  if (Date.now() - Number(value.at || 0) > 10 * 60e3) { _pairingFailures.delete(key); return null; }
+  return value;
+}
+function _clearPairingFailure(sessKey) { _pairingFailures.delete(String(sessKey || "")); }
+function _failPairingSession(sessKey, session, details = {}) {
+  const cur = session || sessions.get(sessKey);
+  _recordPairingFailure(sessKey, details);
+  if (!cur) return;
+  const sock = cur.sock;
+  cur.cancelled = true;
+  cur.state = "failed";
+  cur.failureAt = Date.now();
+  cur.failureReason = _getPairingFailure(sessKey)?.error || "تعذر إكمال ربط واتساب";
+  cur.connState = "close";
+  delete cur.pairingCode;
+  delete cur.codeDisplay;
+  delete cur.codeAt;
+  _markCancelled(sessKey);
+  try { if (sock) _teardownSock(sock, { userId: cur.userId, sessKey, reason: details.reason || "pairing-failed" }); } catch { }
+  try { _quarantineAuth(sessKey, details.reason || "pairing-failed"); } catch { }
+  cur.sock = null;
+  sessions.set(sessKey, cur);
+}
+function _expirePairingSession(sessKey, session, reason = "انتهت صلاحية كود الربط؛ اطلب كوداً جديداً") {
+  _writePairDiag({ sessKey, event: "code-expired", ageMs: _pairingCodeAge(session), statusCode: 408 });
+  _failPairingSession(sessKey, session, {
+    statusCode: 408, reason: "code-expired", fallback: reason,
+    phone: String(session?.phoneNumber || "").replace(/\D/g, "")
+  });
+}
+function _expireCodSession(key, entry, reason = "انتهت صلاحية كود الربط؛ استخدم /cod مرة أخرى") {
+  const cur = _codSessions.get(key);
+  if (!cur || (entry && cur !== entry) || cur.cancelled || cur.wasEverConnected) return;
+  cur.cancelled = true;
+  delete cur.pairingCode;
+  delete cur.codeAt;
+  _codSessions.delete(key);
+  _markCancelled(key);
+  _writePairDiag({ sessKey: key, event: "code-expired", statusCode: 408, phone: cur.phone || null });
+  try { _teardownSock(cur.sock, { userId: cur.userId, sessKey: key, reason: "cod-code-expired" }); } catch { }
+  try { _quarantineAuth(key, "cod-code-expired"); } catch { }
+  try { cur.reply?.(reason); } catch { }
+}
+
+`;
+  const helperBlockCode = helperBlock.replaceAll("\\`", "`").replaceAll("\\${", "${");
+
+  out = replaceOnce(
+    out,
+    '// [PAIRING-NO-NEW-CODE] لا نطلب كوداً جديداً إذا كانت الجلسة قد سُجّلت (creds.registered)\n// أو إذا كان الكود الحالي ما زال صالحاً — طلب كود جديد يُلغي الكود الذي يدخله المستخدم\n// ويترك هاتفه عالقاً على «جاري تسجيل الدخول».\n',
+    helperBlockCode,
+    "pairing lifecycle helpers"
+  );
+
+  const requestNew = String.raw`// [PAIRING-SAME-SOCKET] إعادة المحاولة على **نفس** السوكت فقط أثناء مهلة الطلب؛
+// لا نولّد كوداً مخصصاً من التطبيق. Baileys/WhatsApp يولّدان الكود الرسمي معاً.
+async function _requestPairingCodeSafe(sock, phone, tries = 8, gapMs = 3000) {
+  let lastErr = null;
+  for (let i = 0; i < tries; i++) {
+    try {
+      if (!sock || _socketLifecycle.get(sock)?.cleaned) throw new Error("pairing socket is no longer active");
+      const code = await sock.requestPairingCode(phone);
+      const normalized = _normalizePairingCode(code);
+      try { logger.info({ attempt: i + 1, code: normalized }, "[PAIRING-CODE-TRY] تم إصدار كود WhatsApp الرسمي"); } catch { }
+      return normalized;
+    } catch (e) {
+      lastErr = e;
+      const statusCode = Number(e?.output?.statusCode || e?.statusCode || 0) || null;
+      try { logger.warn({ attempt: i + 1, statusCode, err: String(e?.message || e).slice(0, 160) }, "[PAIRING-CODE-TRY] فشل — إعادة المحاولة على نفس السوكت"); } catch { }
+      if ([401, 403, 515].includes(statusCode)) break;
+      if (i + 1 < tries) await new Promise((r) => setTimeout(r, gapMs));
+    }
+  }
+  throw lastErr || new Error("requestPairingCode failed");
+}
+`;
+  const requestStart = out.indexOf("// [PAIRING-SAME-SOCKET]");
+  const requestEnd = out.indexOf("function _pairingNeedsNewCode", requestStart);
+  if (requestStart < 0 || requestEnd < 0) throw new Error("[PAIRING-PATCH] old pairing helper not found");
+  out = out.slice(0, requestStart) + requestNew + out.slice(requestEnd);
+
+  out = replaceOnce(
+    out,
+    String.raw`  // [PAIRING-LEARN-ALSMANU5] في المشروع القديم (alsmanu5) كان يُعاد الاتصال دائماً
+  // بـ isFirstTime=false أي **بدون إلغاء كود المستخدم** — وهذا سبب نجاح الربط هناك.
+  // الكود لا يُلغى بمرور الوقت؛ يُلغى فقط إذا لم يكن هناك كود أصلاً.
+  return !cur?.pairingCode;`,
+    String.raw`  // [PAIRING-CODE-LIFETIME] لا نعيد استخدام كود منتهي أو جلسة تحمل creds.me قديمة؛
+  // بـ isFirstTime=false فقط عندما يكون الكود ما زال سارياً.
+  return !cur?.pairingCode || _pairingCodeExpired(cur);`,
+    "pairing needs new code"
+  );
+
+  out = replaceOnce(
+    out,
+    '        cur.retries = 0;\n        cur.conflicts = 0;\n        sessions.set(sessKey, cur);',
+    '        cur.retries = 0;\n        cur.conflicts = 0;\n        delete cur.pairingCode;\n        delete cur.codeDisplay;\n        delete cur.codeAt;\n        _pairingCodeInFlight.delete(sessKey);\n        sessions.set(sessKey, cur);',
+    "QR connected code cleanup"
+  );
+
+  const pairingStart = out.indexOf('async function _connectPairing(');
+  if (pairingStart < 0) throw new Error("[PAIRING-PATCH] _connectPairing not found");
+  let beforePairing = out.slice(0, pairingStart);
+  let pairing = out.slice(pairingStart);
+
+  pairing = replaceOnce(pairing, 'if (statusCode === DR.loggedOut || statusCode === 401) {', 'if (statusCode === DR.loggedOut || statusCode === 401 || statusCode === 403) {', "pairing 401/403 branch");
+  pairing = replaceOnce(
+    pairing,
+    '        logger.warn({ userId, sessKey, statusCode, wasEverConnected: cur.wasEverConnected }, "Pairing connection closed");\n',
+    String.raw`        logger.warn({ userId, sessKey, statusCode, wasEverConnected: cur.wasEverConnected }, "Pairing connection closed");
+        if (statusCode === 401 || statusCode === 403) {
+          const _pairRejectStatus = Number(statusCode || 401);
+          const _pairRejectRaw = String(lastDisconnect?.error?.message || "").slice(0, 180);
+          const _pairRejectText = _pairingFailureText(_pairRejectStatus, _pairRejectRaw, "واتساب رفض طلب ربط هذا الرقم");
+          _recordPairingFailure(sessKey, { statusCode: _pairRejectStatus, raw: _pairRejectRaw, reason: "whatsapp-rejected", fallback: "واتساب رفض طلب ربط هذا الرقم", phone: cleanPhone });
+          _writePairDiag({ sessKey, event: "disconnect-rejected", statusCode: _pairRejectStatus, error: _pairRejectText, phone: cleanPhone });
+        }
+`,
+    "pairing disconnect diagnostics"
+  );
+
+  const fallbackStart = pairing.indexOf('          if (!_reg) {\n            // [PAIRING-FALLBACK-QR]');
+  if (fallbackStart < 0) throw new Error("[PAIRING-PATCH] old 515 QR fallback not found");
+  const fallbackEnd = pairing.indexOf('          sessions.set(sessKey, cur);\n          try { logger.info', fallbackStart);
+  if (fallbackEnd < 0) throw new Error("[PAIRING-PATCH] old 515 block end not found");
+  const replacement515 = String.raw`          if (_reg) {
+            // بعد نجاح pairing لا يجوز عرض الكود القديم أو إعادة طلبه.
+            delete cur.pairingCode;
+            delete cur.codeDisplay;
+            delete cur.codeAt;
+            cur.state = "reconnecting";
+          }
+          if (!_reg) {
+            // [PAIRING-515-UNREGISTERED] لا نحوّل جلسة كود ميتة إلى QR فوق creds.me قديمة.
+            const _pair515Raw = String(lastDisconnect?.error?.message || "").slice(0, 180);
+            const _pair515Text = _pairingFailureText(515, _pair515Raw, "لم يثبت واتساب تسجيل الجهاز");
+            _writePairDiag({ sessKey, event: "pairing-not-registered", statusCode: 515, error: _pair515Text });
+            _failPairingSession(sessKey, cur, { statusCode: 515, raw: _pair515Raw, reason: "pairing-515-unregistered", fallback: "لم يثبت واتساب تسجيل الجهاز", phone: cleanPhone });
+            try { logger.error({ userId, sessKey, statusCode: 515, error: _pair515Raw || null }, "[PAIRING-REJECT] 515 بدون تسجيل — أُغلقت الجلسة القديمة"); } catch { }
+            if (botRef) await botRef.sendMessage(Number(chatId), "❌ *لم يكتمل ربط واتساب*\n\n" + _pair515Text + "\n\nاطلب كوداً جديداً لاحقاً؛ لن نعيد استخدام الكود السابق.", { parse_mode: "Markdown", reply_markup: { inline_keyboard: [[{ text: "🔢 كود جديد", callback_data: "connect_pairing" }], [{ text: "📷 ربط QR", callback_data: "connect_qr" }]] } }).catch(() => { });
+            return;
+          }
+`;
+  pairing = pairing.slice(0, fallbackStart) + replacement515 + pairing.slice(fallbackEnd);
+
+  pairing = replaceOnce(
+    pairing,
+    String.raw`      // [FIX-DUP-CODE] لا تطلب كودين في نفس الوقت لنفس الرقم، ولا كوداً جديداً وكود سارٍ لم يمضِ 45ث
+      {
+        const _cur0 = sessions.get(sessKey);
+        if (_pairingCodeInFlight.has(sessKey)) { try { logger.info({ sessKey }, "[PAIRING] طلب كود قيد التنفيذ — تجاهل الطلب المكرر"); } catch { } return; }
+        if (_cur0?.pairingCode && Date.now() - (_cur0.codeAt || 0) < 45e3) { try { logger.info({ sessKey }, "[PAIRING] كود سارٍ موجود — لا نرسل ثانياً"); } catch { } return; }
+        _pairingCodeInFlight.add(sessKey);
+      }`,
+    String.raw`      // [FIX-DUP-CODE] لا تطلب كودين في نفس الوقت لنفس الرقم، ولا كوداً جديداً أثناء TTL.
+      {
+        const _cur0 = sessions.get(sessKey);
+        if (_pairingCodeInFlight.has(sessKey)) { try { logger.info({ sessKey }, "[PAIRING] طلب كود قيد التنفيذ — تجاهل الطلب المكرر"); } catch { } return; }
+        if (_cur0?.pairingCode && !_pairingCodeExpired(_cur0)) { try { logger.info({ sessKey }, "[PAIRING] كود سارٍ موجود — لا نرسل ثانياً"); } catch { } return; }
+        _pairingCodeInFlight.set(sessKey, sock);
+      }`,
+    "pairing request lock"
+  );
+
+  pairing = replaceOnce(
+    pairing,
+    '        const formatted = String(code).replace(/[^A-Za-z0-9]/g, "").toUpperCase();\n        const cur = sessions.get(sessKey);\n        if (cur) {\n          cur.pairingCode = formatted;\n          cur.codeAt = Date.now(); // [FIX-CODE-LOOP] عمر الكود لتفادي حلقة طلب أكواد\n          sessions.set(sessKey, cur);\n          _pairingCodeInFlight.delete(sessKey);',
+    String.raw`        const formatted = _normalizePairingCode(code);
+        const displayCode = _displayPairingCode(formatted);
+        const cur = sessions.get(sessKey);
+        if (!cur || cur.cancelled || cur.sock !== sock || _socketLifecycle.get(sock)?.cleaned) {
+          // [PAIRING-STALE-GUARD] stale socket results never touch a newer pairing session.
+          if (_pairingCodeInFlight.get(sessKey) === sock) _pairingCodeInFlight.delete(sessKey);
+          return;
+        }
+        cur.pairingCode = formatted;
+        cur.codeDisplay = displayCode;
+        cur.codeAt = Date.now(); // [FIX-CODE-LOOP] عمر الكود لتفادي حلقة طلب أكواد
+        sessions.set(sessKey, cur);
+        _pairingCodeInFlight.delete(sessKey);`,
+    "pairing code normalization and ownership"
+  );
+
+  pairing = replaceOnce(
+    pairing,
+    '          try { logger.info({ userId, sessKey }, "[PAIRING] تم تسليم كود الربط"); } catch { }\n        }\n        // [PAIRING-PHONE]',
+    '        try { logger.info({ userId, sessKey }, "[PAIRING] تم تسليم كود الربط"); } catch { }\n        // [PAIRING-PHONE]',
+    "remove old pairing if wrapper"
+  );
+
+  pairing = replaceOnce(pairing, '_writePairDiag({ sessKey, event: "code-issued", code: formatted, jid: _jid, phone: cleanPhone });', '_writePairDiag({ sessKey, event: "code-issued", code: formatted, displayCode, jid: _jid, phone: cleanPhone });', "pairing diagnostic display code");
+  pairing = replaceOnce(pairing, '${formatted}\n\\`\\`\\`', '${displayCode}\n\\`\\`\\`', "pairing Telegram display code");
+
+  const stuckStart = pairing.indexOf('        // [PAIRING-STUCK]');
+  const stuckEnd = pairing.indexOf('        if (botRef) {\n          await botRef.sendMessage(', stuckStart);
+  if (stuckStart < 0 || stuckEnd < 0) throw new Error("[PAIRING-PATCH] pairing stuck timer not found");
+  const expiryTimer = String.raw`        // [PAIRING-EXPIRE] الكود الرسمي صالح 60 ثانية فقط، ثم تُغلق الجلسة وتُحجر.
+        _socketTimeout(sock, async () => {
+          const st = sessions.get(sessKey);
+          if (!st || st.cancelled || st.wasEverConnected || st.connState === "open") return;
+          if (!_pairingCodeExpired(st)) return;
+          _expirePairingSession(sessKey, st);
+          if (botRef) botRef.sendMessage(Number(chatId), "⌛ انتهت صلاحية كود الربط بعد 60 ثانية. اطلب كوداً جديداً.", { reply_markup: { inline_keyboard: [[{ text: "🔢 كود جديد", callback_data: "connect_pairing" }]] } }).catch(() => { });
+        }, _PAIRING_CODE_TTL_MS + _PAIRING_CODE_GRACE_MS);
+`;
+  pairing = pairing.slice(0, stuckStart) + expiryTimer + pairing.slice(stuckEnd);
+
+  const catchStart = pairing.indexOf('      } catch (pairingErr) {');
+  if (catchStart < 0) throw new Error("[PAIRING-PATCH] pairing catch not found");
+  let pBeforeCatch = pairing.slice(0, catchStart);
+  let pCatch = pairing.slice(catchStart);
+  pCatch = replaceOnce(
+    pCatch,
+    '        _pairingCodeInFlight.delete(sessKey);\n        logger.error({ pairingErr, userId, sessKey }, "requestPairingCode failed");\n        const cur = sessions.get(sessKey);\n        if (!cur || cur.cancelled) return;',
+    String.raw`        logger.error({ pairingErr, userId, sessKey }, "requestPairingCode failed");
+        const cur = sessions.get(sessKey);
+        // لا تسمح لخطأ من سوكت قديم بقتل جلسة جديدة لنفس الرقم.
+        if (!cur || cur.cancelled || cur.sock !== sock || _socketLifecycle.get(sock)?.cleaned) {
+          if (_pairingCodeInFlight.get(sessKey) === sock) _pairingCodeInFlight.delete(sessKey);
+          return;
+        }
+        _pairingCodeInFlight.delete(sessKey);`,
+    "pairing catch stale guard"
+  );
+  pCatch = replaceOnce(
+    pCatch,
+    '        const isTimeoutErr = errMsg.includes("timed out") || errMsg.includes("408") || errMsg.includes("timeout")',
+    '        const isTimeoutErr = [408, 428, 500, 503].includes(Number(pairingErr?.output?.statusCode || pairingErr?.statusCode || 0))\n          || errMsg.includes("timed out") || errMsg.includes("408") || errMsg.includes("timeout")',
+    "pairing retry status codes"
+  );
+  pCatch = replaceOnce(pCatch, '              const f2 = String(code2).replace(/[^A-Za-z0-9]/g, "").toUpperCase();', '              const f2 = _normalizePairingCode(code2);\n              const d2 = _displayPairingCode(f2);', "retry normalization");
+  pCatch = replaceOnce(
+    pCatch,
+    '              const c2 = sessions.get(sessKey);\n              if (c2) { c2.pairingCode = f2; c2.codeAt = Date.now(); sessions.set(sessKey, c2); }',
+    String.raw`              const c2 = sessions.get(sessKey);
+              if (!c2 || c2.cancelled || c2.sock !== sock || _socketLifecycle.get(sock)?.cleaned) return;
+              c2.pairingCode = f2;
+              c2.codeDisplay = d2;
+              c2.codeAt = Date.now();
+              sessions.set(sessKey, c2);`,
+    "retry code ownership"
+  );
+  pCatch = replaceOnce(pCatch, ' + f2 + "\\n```\\n\\n" +', ' + d2 + "\\n```\\n\\n" +', "retry Telegram display code");
+  const oldFallback = String.raw`            } catch (e2) {
+              // [PAIRING-FALLBACK-QR] فشل متكرر ⇒ QR (لا يعتمد على النفق)
+              try { logger.warn({ err: String(e2?.message || e2).slice(0, 120) }, "[PAIRING-FALLBACK-QR] تعذر إصدار الكود — تحويل إلى QR"); } catch { }
+              try { const cc = sessions.get(sessKey); if (cc) { delete cc.phoneNumber; sessions.set(sessKey, cc); } } catch { }
+              setTimeout(() => { _connectQr(sessKey, chatId, userId).catch(() => { }); }, 1200);
+            }`;
+  const newFallback = String.raw`            } catch (e2) {
+              // [PAIRING-RETRY-FAILED] لا نحوّل جلسة كود ميتة إلى QR فوق نفس creds.me.
+              const retrySession = sessions.get(sessKey);
+              if (!retrySession || retrySession.cancelled || retrySession.sock !== sock || _socketLifecycle.get(sock)?.cleaned) return;
+              const retryStatus = Number(e2?.output?.statusCode || e2?.statusCode || 0) || null;
+              const retryText = _pairingFailureText(retryStatus, e2, "تعذر إصدار كود ربط واتساب بعد إعادة المحاولة");
+              _writePairDiag({ sessKey, event: "retry-failed", statusCode: retryStatus, error: retryText });
+              _failPairingSession(sessKey, retrySession, { statusCode: retryStatus, raw: e2, reason: "retry-failed", fallback: "تعذر إصدار كود ربط واتساب بعد إعادة المحاولة", phone: cleanPhone });
+              if (botRef) botRef.sendMessage(Number(chatId), "❌ تعذر إصدار كود الربط\n\n" + retryText + "\n\nاطلب كوداً جديداً لاحقاً؛ لن نعيد استخدام الكود السابق.", { reply_markup: { inline_keyboard: [[{ text: "🔢 كود جديد", callback_data: "connect_pairing" }]] } }).catch(() => { });
+            }`;
+  pCatch = replaceOnce(pCatch, oldFallback, newFallback, "remove retry QR fallback");
+  pCatch = replaceOnce(
+    pCatch,
+    '        cur.cancelled = true;\n        sessions.delete(sessKey);\n        clearAuthDir(sessKey);\n        workerManager.setWorkerStatus(userId, "stopped");\n        _teardownSock(sock, { userId, sessKey, reason: "pairing-failure" });',
+    String.raw`        const pairingStatus = Number(pairingErr?.output?.statusCode || pairingErr?.statusCode || 0) || null;
+        const pairingFailureText = _pairingFailureText(pairingStatus, pairingErr, "تعذر إصدار كود ربط واتساب");
+        _recordPairingFailure(sessKey, { statusCode: pairingStatus, raw: pairingErr, reason: "request-code-failed", fallback: "تعذر إصدار كود ربط واتساب", phone: cleanPhone });
+        _writePairDiag({ sessKey, event: "request-failed", statusCode: pairingStatus, error: pairingFailureText, phone: cleanPhone });
+        _failPairingSession(sessKey, cur, { statusCode: pairingStatus, raw: pairingErr, reason: "request-code-failed", fallback: "تعذر إصدار كود ربط واتساب", phone: cleanPhone });
+        workerManager.setWorkerStatus(userId, "stopped");`,
+    "pairing request failure quarantine"
+  );
+  pCatch = replaceOnce(pCatch, '${errMsg}', '${pairingFailureText}', "pairing failure message");
+  pairing = pBeforeCatch + pCatch;
+
+  pairing = replaceOnce(
+    pairing,
+    '      setTimeout(() => _connectPairing(sessKey, chatId, cleanPhone, !cur.pairingCode || (Date.now() - (cur.codeAt || 0) > 45e3), userId), 5e3);',
+    String.raw`      if (_pairingCodeExpired(cur)) {
+        _expirePairingSession(sessKey, cur, "انتهت صلاحية كود الربط بعد خطأ في الجلسة؛ اطلب كوداً جديداً");
+        return;
+      }
+      const keepPairingCode = !!cur.pairingCode;
+      setTimeout(() => _connectPairing(sessKey, chatId, cleanPhone, !keepPairingCode, userId), 5e3);`,
+    "outer pairing retry TTL"
+  );
+
+  out = beforePairing + pairing;
+
+  const supervisorOld = String.raw`    // [PAIRING-GRACE] أثناء إدخال المستخدم لكود الربط لا نلمس السوكت إطلاقاً —
+    // إنهاؤه يلغي الكود ويُظهر «تحقق من صحة الرقم أو الكود خطأ».
+    if (st0.pairingCode && Date.now() - (st0.codeAt || 0) < 150e3) { _waSup.delete(key); continue; }`;
+  const supervisorNew = String.raw`    // [PAIRING-GRACE] أثناء إدخال المستخدم لكود الربط لا نلمس السوكت إطلاقاً.
+    // بعد 60 ثانية + grace ننهيه ونحذف الكود؛ لا يجوز للمشرف إعادة استخدام كود ميت.
+    if (st0.pairingCode && !st0.wasEverConnected) {
+      if (!_pairingCodeExpired(st0) || _pairingCodeAge(st0) < _PAIRING_CODE_TTL_MS + _PAIRING_CODE_GRACE_MS) {
+        _waSup.delete(key);
+        continue;
+      }
+      _expirePairingSession(key, st0);
+      continue;
+    }`;
+  out = replaceOnce(out, supervisorOld, supervisorNew, "supervisor pairing TTL");
+
+  // Web status must expose the same failure map and must never report an expired
+  // code as usable. The exact snippets are intentionally simple for old bundles.
+  out = out.replace('        const failure = _webPairFailures.get(key);', '        const failure = _getPairingFailure(key) || _webPairFailures.get(key);');
+  out = out.replace('return { ok: false, state: "failed", phone, sessKey: key, error: failure.error };', 'return { ok: false, state: "failed", phone, sessKey: key, error: failure.error, statusCode: failure.statusCode || null };');
+  out = out.replace('        const current = sessions.get(key);', '        const current = sessions.get(key);\n        if (current?.state === "failed" || current?.failureReason) return { ok: false, state: "failed", phone, sessKey: key, error: current.failureReason || "فشل ربط واتساب" };');
+  out = out.replace('        if (current.pairingCode) {\n          return { ok: true, state: "code", platform: "android", phone, sessKey: key, code: current.pairingCode, codeAt: current.codeAt || null, connection: current.connState || "connecting" };\n        }', String.raw`        if (_pairingCodeExpired(current)) {
+          _expirePairingSession(key, current);
+          const expired = _getPairingFailure(key);
+          return { ok: false, state: "failed", phone, sessKey: key, error: expired?.error || "انتهت صلاحية كود الربط؛ اطلب كوداً جديداً", statusCode: 408 };
+        }
+        if (current.pairingCode) {
+          return { ok: true, state: "code", platform: "android", phone, sessKey: key, code: _displayPairingCode(current.pairingCode), codeAt: current.codeAt || null, connection: current.connState || "connecting" };
+        }`);
+
+  out = replaceOnce(
+    out,
+    '  const key = userId + "_" + cleanPhone;\n  const existing = _codSessions.get(key);',
+    '  const key = userId + "_" + cleanPhone;\n  _clearCancelledKey(key);\n  const existing = _codSessions.get(key);',
+    "COD tombstone reset"
+  );
+  out = replaceOnce(
+    out,
+    '  const sd = { sock: null, cancelled: false, retries: 0, authDir: authDir2 };',
+    '  const sd = { sock: null, cancelled: false, retries: 0, authDir: authDir2, userId, phone: cleanPhone, wasEverConnected: false };',
+    "COD lifecycle state"
+  );
+  out = replaceOnce(
+    out,
+    '      if (!cur || cur.cancelled) { _teardownSock(tmpSock, { userId, sessKey: key, reason: "stale-cod-event" }); return; }',
+    '      if (!cur || cur.cancelled || cur.sock !== tmpSock || _socketLifecycle.get(tmpSock)?.cleaned) { _teardownSock(tmpSock, { userId, sessKey: key, reason: "stale-cod-event" }); return; }',
+    "COD stale socket guard"
+  );
+  out = replaceOnce(
+    out,
+    '        _codSessions.delete(key);\n        const numFull = "+" + (tmpSock.user?.id?.split(":")[0] || cleanPhone);',
+    '        cur.wasEverConnected = true;\n        delete cur.pairingCode; delete cur.codeAt;\n        _codSessions.delete(key);\n        const numFull = "+" + (tmpSock.user?.id?.split(":")[0] || cleanPhone);',
+    "COD open cleanup"
+  );
+  out = replaceOnce(
+    out,
+    '        const pairCode = await tmpSock.requestPairingCode(cleanPhone);\n        const formatted = String(pairCode).replace(/[^A-Za-z0-9]/g, "").toUpperCase();\n        try { await waSock.sendMessage(waJid, { text: formatted }); } catch {}',
+    '        const pairCode = await _requestPairingCodeSafe(tmpSock, cleanPhone, 8, 3000);\n        const formatted = _normalizePairingCode(pairCode);\n        const displayCode = _displayPairingCode(formatted);\n        const liveCod = _codSessions.get(key);\n        if (!liveCod || liveCod.cancelled || liveCod.sock !== tmpSock || _socketLifecycle.get(tmpSock)?.cleaned) return;\n        liveCod.pairingCode = formatted; liveCod.codeDisplay = displayCode; liveCod.codeAt = Date.now();\n        _writePairDiag({ sessKey: key, event: "code-issued", code: formatted, displayCode, phone: cleanPhone });\n        _socketTimeout(tmpSock, async () => { _expireCodSession(key, liveCod); }, _PAIRING_CODE_TTL_MS + _PAIRING_CODE_GRACE_MS);\n        try { await waSock.sendMessage(waJid, { text: displayCode }); } catch {}',
+    "COD official pairing request"
+  );
+  // Base bundle used the compact code variable in the bot message; update it to displayCode.
+  out = out.replace(' + formatted + "\\n```"', ' + displayCode + "\\n```"');
+  out = out.replace('        if (statusCode === 401 || statusCode === 403) {\n          _codSessions.delete(key);\n          try { fs6.rmSync(sd.authDir, { recursive: true, force: true }); } catch {}', '        if (statusCode === 515 && !cur.wasEverConnected && !authState2?.creds?.registered) {\n          const cod515 = _pairingFailureText(515, ld2?.error, "لم يثبت واتساب تسجيل الجهاز");\n          _writePairDiag({ sessKey: key, event: "pairing-not-registered", statusCode: 515, error: cod515 });\n          _codSessions.delete(key); cur.cancelled = true; _markCancelled(key);\n          try { _quarantineAuth(key, "cod-pairing-515-unregistered"); } catch {}\n          try { await waSock.sendMessage(waJid, { text: "❌ " + cod515 + "\\nاطلب /cod مرة أخرى بكود جديد." }); } catch {}\n          return;\n        }\n        if (statusCode === 401 || statusCode === 403) {\n          _codSessions.delete(key);\n          try { _quarantineAuth(key, String(statusCode)); } catch {}')
+  out = out.replace('        const isTimeout = pe.message?.includes("timed out") || pe.message?.includes("408") || pe.message?.includes("timeout");', '        const codStatus = Number(pe?.output?.statusCode || pe?.statusCode || 0) || null;\n        const codFailure = _pairingFailureText(codStatus, pe, "تعذر إصدار كود ربط واتساب");\n        _writePairDiag({ sessKey: key, event: "request-failed", statusCode: codStatus, error: codFailure, phone: cleanPhone });\n        const isTimeout = ![401, 403, 515].includes(codStatus) && (pe.message?.includes("timed out") || pe.message?.includes("408") || pe.message?.includes("timeout"));')
+  const myMsgsMetaImageHelper = String.raw`  const _myMsgsMetaImage = async ({ uid, phone, prompt, to }) => {
+    const clean = String(phone || '').replace(/\D/g, '');
+    const pick = (value) => {
+      const sock = value?.sock || value;
+      return sock && typeof sock.sendMessage === 'function' ? sock : null;
+    };
+    const sock = pick(inMemoryDB.sessions.get(String(uid) + '_+' + clean))
+      || pick(inMemoryDB.sessions.get(String(uid) + '_' + clean))
+      || _metaAiSock(String(uid));
+    if (!sock) throw Error('لا يوجد رقم واتساب متصل الآن. اربط رقماً أولاً.');
+    const download = async (message) => {
+      try {
+        const { downloadMediaMessage } = await Promise.resolve().then(() => (init_lib6(), lib_exports4));
+        return await downloadMediaMessage(message, 'buffer', {}, { logger: baileysLogger, reuploadRequest: sock.updateMediaMessage });
+      } catch { return null; }
+    };
+    const result = await _metaImagineImage(sock, prompt, download, null, String(uid));
+    if (!result?.buffer?.length) throw Error('لم تُرجع Meta AI bytes صورة فعلية');
+    await sock.sendMessage(to, { image: result.buffer, caption: '🎨 ' + prompt + '\nعبر Meta AI', mimetype: result.mimetype || 'image/jpeg' });
+    return result;
+  };
+`;
+  out = out.replace('  registerWebApp(app, { sessionBridge: {', myMsgsMetaImageHelper + '  registerWebApp(app, { sessionBridge: {');
+  out = out.replace('myMsgsService:createMyMsgsWebService({getUser,inMemoryDB})', 'myMsgsService:createMyMsgsWebService({getUser,inMemoryDB,metaAiImage:_myMsgsMetaImage})');
+  out = out.replace("  app.post('/api/my-msgs/pair',parseJson,guard(async(uid,req)=>myMsgsWeb().pairing(uid,req.body?.phone)));", "  app.post('/api/my-msgs/pair',parseJson,guard(async(uid,req)=>{if(typeof sessionBridge?.pairAndroid!=='function')throw Error('ربط Android غير متاح في هذه النسخة');return await sessionBridge.pairAndroid(uid,req.body?.phone||'')}));");
+  out = out.replace('        _codSessions.delete(key);\n        try { fs6.rmSync(sd.authDir, { recursive: true, force: true }); } catch {}\n        try { await waSock.sendMessage(waJid, { text: "\\u274C \\u062A\\u0639\\u0630\\u0651\\u0631 \\u0627\\u0644\\u062D\\u0635\\u0648\\u0644 \\u0639\\u0644\\u0649 \\u0643\\u0648\\u062F \\u0627\\u0644\\u0631\\u0628\\u0637: " + pe.message }); } catch {}', '        _codSessions.delete(key); cur.cancelled = true; _markCancelled(key);\n        try { _quarantineAuth(key, codStatus ? String(codStatus) : "cod-request-failed"); } catch {}\n        try { await waSock.sendMessage(waJid, { text: "\\u274C " + codFailure }); } catch {}')
+  out = out.replace('  try {\n    const { useMultiFileAuthState: umfa2 } = await Promise.resolve().then(() => (init_lib6(), lib_exports4));', '  try {\n    if (isFirstTime) {\n      try { if (fs6.existsSync(sd.authDir)) fs6.renameSync(sd.authDir, sd.authDir + ".stale-" + Date.now()); } catch { try { fs6.rmSync(sd.authDir, { recursive: true, force: true }); } catch {} }\n    }\n    const { useMultiFileAuthState: umfa2 } = await Promise.resolve().then(() => (init_lib6(), lib_exports4));');
+  out += `\n${MARKER}\n`;
+  return { source: out, changed: true };
+}
+
+function patchMyMsgs(source) {
+  const helper = [
+    "",
+    "// Keep every secondary pairing surface consistent with WhatsApp's official",
+    "// eight-character code. The server stores the compact form; users see XXXX-XXXX.",
+    "export function normalizeWhatsAppPairingCode(raw) {",
+    '  const code = String(raw ?? "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();',
+    '  if (!/^[A-Z0-9]{8}$/.test(code)) throw Error("WhatsApp returned an invalid pairing code");',
+    "  return code;",
+    "}",
+    "export function displayWhatsAppPairingCode(raw) {",
+    "  const code = normalizeWhatsAppPairingCode(raw);",
+    "  return `${code.slice(0, 4)}-${code.slice(4)}`;",
+    "}",
+    ""
+  ].join("\n");
+  if (!source.includes("function normalizeWhatsAppPairingCode")) {
+    source = source.replace('export function setDeps(d) { _deps = d; }', 'export function setDeps(d) { _deps = d; }' + helper);
+  }
+  source = source.replace('const pairCode = await sess5.sock.requestPairingCode(phone);', 'if (typeof _deps.requestPairingCode !== \"function\") throw Error(\"مسار ربط آمن غير متاح حالياً\");\n      const pairCode = displayWhatsAppPairingCode(await _deps.requestPairingCode(sess5.sock, phone));');
+  return source;
+}
+
+function patchMyMsgsWeb(source) {
+  source = source.replace("normalizeMyMsgsCommandCode} from './my-msgs.mjs';", "normalizeMyMsgsCommandCode,displayWhatsAppPairingCode} from './my-msgs.mjs';");
+  source = source.replace('export function createMyMsgsWebService({getUser,inMemoryDB}){', 'export function createMyMsgsWebService({getUser,inMemoryDB,metaAiImage=null,pairingCode=null}){');
+  source = source.replace('export function createMyMsgsWebService({getUser,inMemoryDB,metaAiImage=null}){', 'export function createMyMsgsWebService({getUser,inMemoryDB,metaAiImage=null,pairingCode=null}){');
+  source = source.replace("const sock=inMemoryDB?.sessions?.get(String(uid))?.sock;if(!sock?.requestPairingCode)throw Error('لا توجد جلسة واتساب نشطة لهذا الحساب');", '');
+  const safePair = "if(typeof pairingCode!=='function')throw Error('لا توجد جلسة ربط آمنة متاحة لهذا الحساب');const result=await pairingCode({uid:String(uid),phone:number});return typeof result==='string'?{code:displayWhatsAppPairingCode(result)}:{...(result||{}),...(result?.code?{code:displayWhatsAppPairingCode(result.code)}:{})}";
+  source = source.replace('return {code:await sock.requestPairingCode(number)}', safePair);
+  source = source.replace('return {code:displayWhatsAppPairingCode(await sock.requestPairingCode(number))}', safePair);
+  if (!source.includes('async function aiImage(')) {
+    const aiBlock = [
+      ' async function aiImage(uid,phone,input={}){',
+      "  const number=String(phone||'').trim();",
+      '  settings(uid,number);',
+      "  const prompt=String(input.prompt||'').trim();",
+      "  if(!prompt||prompt.length>2000)throw Error('أدخل وصفاً صالحاً للصورة');",
+      "  const to=String(input.to||number+'@s.whatsapp.net').trim();",
+      "  if(!/^[A-Za-z0-9._:-]{1,128}@(g\\.us|s\\.whatsapp\\.net|c\\.us|lid)$/i.test(to))throw Error('وجهة الإرسال غير صالحة');",
+      "  if(typeof metaAiImage!=='function')throw Error('خدمة Native Bot للصور غير جاهزة');",
+      '  const result=await metaAiImage({uid:String(uid),phone:number,prompt,to});',
+      '  const buffer=result?.buffer;',
+      "  if(!buffer||(!Buffer.isBuffer(buffer)&&!(buffer instanceof Uint8Array))||buffer.length<1)throw Error('لم تصل bytes صورة فعلية من Native Bot');",
+      "  return {ok:true,via:'Meta AI',bytes:buffer.length,to};",
+      ' }'
+    ].join("\n");
+    source = source.replace(' const user=u=>getUser(String(u));', ' const user=u=>getUser(String(u));' + aiBlock);
+    source = source.replace('return {overview,feature,custom,remove,group,pairing,reactCopy,reactCopyDiag,groups};', 'return {overview,feature,custom,remove,group,pairing,reactCopy,reactCopyDiag,groups,aiImage};');
+  }
+  return source;
+}
+
+function patchWebApp(source) {
+  const oldPair = "app.post('/api/my-msgs/pair',parseJson,guard(async(uid,req)=>myMsgsWeb().pairing(uid,req.body?.phone)));";
+  const newPair = "app.post('/api/my-msgs/pair',parseJson,guard(async(uid,req)=>{if(typeof sessionBridge?.pairAndroid!=='function')throw Error('ربط Android غير متاح في هذه النسخة');return await sessionBridge.pairAndroid(uid,req.body?.phone||'')}));";
+  source = source.replace(oldPair, newPair);
+  if (!source.includes("'/api/my-msgs/ai-image'")) {
+    const route = "\n  app.post('/api/my-msgs/ai-image',parseJson,guard(async(uid,req)=>myMsgsWeb().aiImage(uid,req.body?.phone,req.body||{})));";
+    source = source.replace(newPair, newPair + route);
+  }
+  return source;
+}
+
+function patchPublicMyMsgs(source) {
+  if (source.includes('/api/session/pair-android/status?key=')) return source;
+  const old = "el('mm-pair').onclick=()=>act(async()=>{const result=await api('/api/my-msgs/pair',{phone:value('mm-pair-phone')});el('mm-pair-result').textContent='رمز الربط: '+result.code});";
+  const newer = "el('mm-pair').onclick=()=>act(async()=>{const resultEl=el('mm-pair-result');try{const started=await api('/api/my-msgs/pair',{phone:value('mm-pair-phone')});const key=started.sessKey;if(!key)throw Error('لم تُنشأ جلسة ربط آمنة');resultEl.textContent='⏳ جارٍ إنشاء جلسة Android…';const poll=async(attempt=0)=>{try{const state=await api('/api/session/pair-android/status?key='+encodeURIComponent(key));if(state.state==='code')resultEl.textContent='🔑 رمز الربط: '+state.code;else if(state.state==='connected'){resultEl.textContent='✅ تم الربط بنجاح';return}else if(state.state==='failed'||state.state==='cancelled'){resultEl.textContent=(state.state==='failed'?'❌ ':'⛔ ')+(state.error||'انتهت جلسة الربط');return}else if(attempt===0)resultEl.textContent='⏳ انتظر ظهور كود واتساب…';if(attempt<180)setTimeout(()=>poll(attempt+1),1000);else resultEl.textContent='⌛ لم يظهر الكود خلال المهلة؛ أعد المحاولة بجلسة جديدة.'}catch(error){resultEl.textContent='❌ تعذر قراءة حالة الربط: '+error.message}};poll()}catch(error){resultEl.textContent='❌ '+error.message}});";
+  return source.replace(old, newer);
+}
+
+export function applyPairingLifecyclePatch(baseDir) {
+  const indexPath = join(baseDir, "dist", "index.mjs");
+  if (!existsSync(indexPath)) throw new Error("dist/index.mjs غير موجود");
+  const index = readFileSync(indexPath, "utf8");
+  const indexResult = patchIndex(index);
+  if (indexResult.changed) writeFileSync(indexPath, indexResult.source);
+
+  const myMsgsPath = join(baseDir, "dist", "my-msgs.mjs");
+  if (existsSync(myMsgsPath)) writeFileSync(myMsgsPath, patchMyMsgs(readFileSync(myMsgsPath, "utf8")));
+  const myMsgsWebPath = join(baseDir, "dist", "my-msgs-web.mjs");
+  if (existsSync(myMsgsWebPath)) writeFileSync(myMsgsWebPath, patchMyMsgsWeb(readFileSync(myMsgsWebPath, "utf8")));
+  const webAppPath = join(baseDir, "dist", "webapp.mjs");
+  if (existsSync(webAppPath)) writeFileSync(webAppPath, patchWebApp(readFileSync(webAppPath, "utf8")));
+  const publicMyMsgsPath = join(baseDir, "public", "my-msgs-web.js");
+  if (existsSync(publicMyMsgsPath)) writeFileSync(publicMyMsgsPath, patchPublicMyMsgs(readFileSync(publicMyMsgsPath, "utf8")));
+  return { changed: indexResult.changed };
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const baseDir = process.argv[2] || process.cwd();
+  const result = applyPairingLifecyclePatch(baseDir);
+  process.stdout.write(`[PAIRING-PATCH] ${result.changed ? "applied" : "already applied"}\n`);
+}

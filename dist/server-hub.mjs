@@ -427,7 +427,7 @@ export function registerServerHub(app, deps = {}) {
       arrayBuffersMb: Math.round(m.arrayBuffers / 1048576),
       uptimeSec: Math.round(process.uptime()),
       node: process.version,
-      limits: { chatLog: true },
+      limits: { voRam: true, chatLog: true },
       extra: gl,
     });
   });

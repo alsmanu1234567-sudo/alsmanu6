@@ -3,6 +3,14 @@ function setup(){const users={a:{telegramId:'a',whatsappNumbers:[{number:'111111
 test('per-number settings, normalization and ownership',()=>{const {svc}=setup();assert.equal(svc.overview('a').numbers.length,2);svc.feature('a','111111111','pic',{command:'photo',enabled:false});let a=svc.overview('a','111111111'),b=svc.overview('a','222222222');assert.equal(a.features.find(x=>x.id==='pic').command,'/photo');assert.equal(a.features.find(x=>x.id==='pic').enabled,false);assert.equal(b.features.find(x=>x.id==='pic').command,'/mg');assert.throws(()=>svc.feature('a','333333333','pic',{command:'/xx',enabled:true}),/غير مرتبط/);assert.throws(()=>svc.feature('a','111111111','pic',{command:'/gm',enabled:true}),/مستخدم/);});
 test('custom commands CRUD, group and pairing safety',async()=>{const {svc}=setup();let code=svc.custom('a','111111111',{trigger:'!hello',replyContent:'hi',replyType:'text',matchType:'exact',enabled:true});assert.equal(svc.overview('a','111111111').customCodes.length,1);assert.equal(svc.overview('a','222222222').customCodes.length,0);assert.throws(()=>svc.remove('a','222222222',code.id),/غير موجود/);svc.custom('a','111111111',{id:code.id,trigger:'!hi',replyContent:'one||two',replyType:'rotating',matchType:'contains',enabled:false});assert.equal(svc.overview('a','111111111').customCodes[0].enabled,false);svc.remove('a','111111111',code.id);assert.equal(svc.overview('a','111111111').customCodes.length,0);svc.group('a','111111111','12345@g.us');assert.equal(svc.overview('a','111111111').linkVideoGroupJid,'12345@g.us');await assert.rejects(()=>svc.pairing('a','123456789'),/جلسة/)});
 
+test('pairing: يطبّع الكود الرسمي ويعرضه XXXX-XXXX',async()=>{
+ const users={a:{telegramId:'a',whatsappNumbers:[]}};
+ const svc=createMyMsgsWebService({getUser:u=>users[u],pairingCode:async()=> 'ab12-cd34',inMemoryDB:{sessions:new Map()}});
+ assert.deepEqual(await svc.pairing('a','+249 960 506 662'),{code:'AB12-CD34'});
+ const bad=createMyMsgsWebService({getUser:u=>users[u],pairingCode:async()=> 'short',inMemoryDB:{sessions:new Map()}});
+ await assert.rejects(()=>bad.pairing('a','249960506662'),/invalid pairing code/);
+});
+
 test('aiImage: ينتظر bytes من Meta ويرسل الوجهة نفسها ولا يعلن نجاحاً كاذباً',async()=>{
  let call=null;
  const users={a:{telegramId:'a',whatsappNumbers:[{number:'111111111'}]}};

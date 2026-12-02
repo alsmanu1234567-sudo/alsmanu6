@@ -60,7 +60,7 @@
       ${phone ? `<div class="mm-grid">${features.map((f, i) => `<section class="mm-card"><h3>${esc(f.name)}</h3><p class="mut">${esc(f.help)}</p><label>الكود</label><input id="mm-cmd-${i}" value="${esc(f.command)}" dir="auto"><label><input type="checkbox" id="mm-enabled-${i}" ${f.enabled ? 'checked' : ''}> الميزة مفعّلة</label><button data-feature="${i}" type="button">حفظ</button></section>`).join('')}</div>
       <section class="mm-card"><h3>⚡ الأكواد الخاصة</h3><p class="mut">أوامر إضافية تكتبها في واتساب.</p>${(data.customCodes || []).map((c, i) => `<details><summary>${c.enabled === false ? '⛔' : '✅'} ${esc(c.trigger)} · ${esc(c.replyType || 'text')}</summary><label>الكود</label><input id="mm-ct-${i}" value="${esc(c.trigger)}"><label>المطابقة</label><select id="mm-cm-${i}">${opts([['exact','تطابق تام'],['contains','يحتوي'],['starts','يبدأ بـ'],['ends','ينتهي بـ']], c.matchType || 'exact')}</select><label>نوع الرد</label><select id="mm-cr-${i}">${opts([['text','نص'],['rotating','متناوب'],['ai','ذكاء اصطناعي'],['image','بحث صور']], c.replyType || 'text')}</select><label>المحتوى</label><textarea id="mm-cc-${i}">${esc(c.replyContent)}</textarea><label><input id="mm-ce-${i}" type="checkbox" ${c.enabled !== false ? 'checked' : ''}> مفعّل</label><div class="row"><button data-save-code="${i}" type="button">حفظ</button><button class="alt" data-del-code="${i}" type="button">حذف</button></div></details>`).join('')}<details><summary>＋ إضافة كود</summary><label>الكود</label><input id="mm-new-trigger" placeholder="!مرحبا"><label>المطابقة</label><select id="mm-new-match">${opts([['exact','تطابق تام'],['contains','يحتوي'],['starts','يبدأ بـ'],['ends','ينتهي بـ']], 'exact')}</select><label>نوع الرد</label><select id="mm-new-type">${opts([['text','نص'],['rotating','متناوب'],['ai','ذكاء اصطناعي'],['image','بحث صور']], 'text')}</select><label>المحتوى</label><textarea id="mm-new-content"></textarea><button id="mm-add" type="button">إضافة</button></details></section>
       <section class="mm-card"><h3>🔗 مجموعة تنزيل الروابط</h3><p class="mut">اترك المعرف فارغاً لإلغاء التحديد.</p><input id="mm-group" value="${esc(data.linkVideoGroupJid)}" placeholder="…@g.us" dir="ltr"><button id="mm-group-save" type="button">حفظ المجموعة</button></section>` : ''}
-      ${phone ? `<section class="mm-card"><h3>🔑 رمز ربط رقم</h3><p class="mut">يتطلب جلسة واتساب نشطة.</p><input id="mm-pair-phone" placeholder="الرقم مع رمز الدولة" dir="ltr"><button id="mm-pair" type="button">طلب رمز الربط</button><p id="mm-pair-result" class="mut"></p></section>` : ''}
+      ${phone ? `<section class="mm-card"><h3>🔑 رمز ربط رقم</h3><p class="mut">ينشئ جلسة Android مستقلة ويعرض الكود عند جاهزيته.</p><input id="mm-pair-phone" placeholder="الرقم مع رمز الدولة" dir="ltr"><button id="mm-pair" type="button">طلب رمز الربط</button><p id="mm-pair-result" class="mut"></p></section>` : ''}
     </div>`;
     wire();
   }
@@ -103,8 +103,27 @@
       catch (error) { toast('❌ ' + error.message); }
     });
     el('mm-pair')?.addEventListener('click', async () => {
-      try { const result = await api('/api/my-msgs/pair', { phone: value('mm-pair-phone') }); el('mm-pair-result').textContent = 'رمز الربط: ' + result.code; }
-      catch (error) { el('mm-pair-result').textContent = '❌ ' + error.message; }
+      const resultEl = el('mm-pair-result');
+      try {
+        const started = await api('/api/my-msgs/pair', { phone: value('mm-pair-phone') });
+        const key = started.sessKey;
+        if (!key) throw Error('لم تُنشأ جلسة ربط آمنة');
+        resultEl.textContent = '⏳ جارٍ إنشاء جلسة Android…';
+        const poll = async (attempt = 0) => {
+          try {
+            const state = await api('/api/session/pair-android/status?key=' + encodeURIComponent(key));
+            if (state.state === 'code') resultEl.textContent = '🔑 رمز الربط: ' + state.code;
+            else if (state.state === 'connected') { resultEl.textContent = '✅ تم الربط بنجاح'; return; }
+            else if (state.state === 'failed' || state.state === 'cancelled') { resultEl.textContent = (state.state === 'failed' ? '❌ ' : '⛔ ') + (state.error || 'انتهت جلسة الربط'); return; }
+            else if (attempt === 0) resultEl.textContent = '⏳ انتظر ظهور كود واتساب…';
+            if (attempt < 180) setTimeout(() => poll(attempt + 1), 1000);
+            else resultEl.textContent = '⌛ لم يظهر الكود خلال المهلة؛ أعد المحاولة بجلسة جديدة.';
+          } catch (error) {
+            resultEl.textContent = '❌ تعذر قراءة حالة الربط: ' + error.message;
+          }
+        };
+        poll();
+      } catch (error) { resultEl.textContent = '❌ ' + error.message; }
     });
   }
 

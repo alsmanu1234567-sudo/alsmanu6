@@ -14,7 +14,6 @@ import * as MemberCard from "./lib/member-card.mjs";
 import * as TgSend from "./lib/tg-send.mjs";
 import {
   webGetOverview,
-  refreshUserChannelMetadata,
   webToggleGroupPin,
   webPreviewChannel,
   webAddChannel,
@@ -87,34 +86,8 @@ function guard(handler) {
   };
 }
 
-// Member lists contain phone/JID data and long-running actions, so this
-// surface requires the per-user web-app token even though the legacy web app
-// owner fallback remains enabled for the older panels.
-function strictGuard(handler) {
-  return async (req, res) => {
-    const token = req?.query?.token
-      || req?.headers?.["x-webapp-token"]
-      || (req?.headers?.authorization || "").replace(/^Bearer\s+/i, "");
-    if (!token || !userForToken(token)) {
-      return res.status(401).json({ error: "غير مصرح — أرسل رمز الويب آب" });
-    }
-    return guard(handler)(req, res);
-  };
-}
-
-const PERSONS_HTML = String.raw`<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>الأشخاص والانضمام التلقائي</title><style>
-:root{color-scheme:dark;--bg:#0b1020;--card:#151c30;--line:#2b3858;--txt:#edf3ff;--mut:#9eacce;--ok:#34d399;--warn:#fbbf24;--bad:#fb7185}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.6 system-ui,Tahoma,Arial;padding:18px;max-width:1100px;margin-inline:auto}h1{font-size:24px;margin:0 0 4px}.mut{color:var(--mut);font-size:13px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;margin-top:16px}.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:15px}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.row>*{flex:1;min-width:120px}label{display:flex;gap:8px;align-items:center;margin:8px 0}input,select{width:100%;background:#0f172a;color:var(--txt);border:1px solid var(--line);border-radius:9px;padding:9px;font:inherit}input[type=checkbox]{width:auto;accent-color:var(--ok)}button{border:0;border-radius:9px;padding:9px 12px;background:var(--ok);color:#06251a;font-weight:700;cursor:pointer}button.danger{background:var(--bad);color:#360611}button.secondary{background:#293858;color:var(--txt)}button:disabled{opacity:.55;cursor:wait}.person{border-top:1px solid var(--line);padding:11px 0}.person:first-child{border-top:0}.person-head{display:flex;justify-content:space-between;gap:10px;align-items:center}.person small{display:block;color:var(--mut);direction:ltr;text-align:right}.person-tools{display:flex;gap:10px;flex-wrap:wrap;margin-top:7px;font-size:13px}.person-tools label{margin:0}.status{min-height:25px;color:var(--ok);margin-top:8px}.error{color:var(--bad)}a{color:var(--ok)}.pill{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:2px 8px;color:var(--mut);font-size:12px}.list{max-height:520px;overflow:auto}.empty{padding:20px 0;color:var(--mut)}details{margin-top:8px}summary{cursor:pointer;color:var(--ok)}.wide{grid-column:1/-1}</style></head><body><h1>👥 الأشخاص المعروفون</h1><div class="mut">المصدر التلقائي هو جهات اتصال WhatsApp الفعلية فقط. لا يتحول مرسل الرسالة أو عضو المجموعة إلى شخص معروف لمجرد ظهوره، والقائمة المحفوظة هي مصدر الحقيقة لتحديد المجهولين.</div><p><a href="/webapp" onclick="location.href='/webapp'+location.search;return false">← العودة إلى الويب آب</a></p><div class="grid"><section class="card"><div class="row"><h2 style="margin:0;flex:2">القائمة <span id="count" class="pill">0</span></h2><button id="sync" class="secondary">🔄 مزامنة WhatsApp</button></div><div class="row" style="margin-top:8px"><select id="syncPhone"><option value="">الرقم النشط تلقائياً</option></select></div><div class="mut">المزامنة تقرأ جهات الاتصال المعروفة من الرقم المحدد أو الرقم النشط، ولا تقرأ جلسة WhatsApp أو تحفظها.</div><div class="row" style="margin-top:10px"><input id="jid" inputmode="tel" placeholder="رقم مع رمز الدولة، مثال 249912345678"><input id="name" placeholder="الاسم الاختياري"><button id="add">إضافة يدوية</button></div><div id="people" class="list"><div class="empty">جارٍ التحميل…</div></div><div id="peopleStatus" class="status"></div></section><section class="card"><h2>سياسة الشخص المجهول</h2><div class="mut">تؤثر على الهدف «شخص غير معروف» وعلى إجراءات التحويل من شخص غير مسجل.</div><label><input id="blockReply" type="checkbox"> منع الردود الآلية عن الأشخاص غير المعروفين</label><label><input id="blockTg" type="checkbox" checked> منع تحويل رسائل الشخص المجهول إلى Telegram</label><button id="savePolicy">حفظ السياسة</button><div id="policyStatus" class="status"></div><details><summary>طريقة الاستخدام</summary><p class="mut">من محرر الردود اختر «شخص غير معروف». يعمل في الخاص فقط، والكلمة الفارغة تطابق أي رسالة، والتطابق غير حساس لحالة الأحرف. تتم مقارنة المرسل بهذه القائمة قبل تسجيل الرسالة.</p></details></section><section class="card"><h2>الانضمام التلقائي للمجموعات</h2><div class="mut">يعمل فقط عند التفعيل، ويفحص عدد الأعضاء قبل الانضمام. عند تفعيل طلب الانضمام أو وجود موافقة مشرف، تظهر الحالة «معلّق» بدلاً من ادعاء الانضمام.</div><label><input id="ajEnabled" type="checkbox"> تفعيل</label><label>الحد اليومي<input id="ajLimit" type="number" min="0" max="100" value="0"></label><label>تخطي المجموعات الأكبر من<input id="ajThreshold" type="number" min="0" max="100000" value="0"></label><label><input id="ajRequest" type="checkbox"> إرسال طلب انضمام عند الحاجة</label><label><input id="ajNotify" type="checkbox"> إرسال بطاقة المجموعة إلى Telegram</label><button id="saveAj">حفظ إعدادات الانضمام</button><div id="ajStatus" class="status"></div></section><section class="card wide"><h2>جهات الاتصال التي رآها WhatsApp</h2><div class="mut">هذه معاينة للمصدر الفعلي قبل اعتماد الأشخاص. الإضافة اليدوية أو المزامنة هي التي تغيّر مصدر الحقيقة.</div><div id="contacts" class="row"></div></section></div><script>
-const $=id=>document.getElementById(id);const api=async(url,body)=>{const r=await fetch(url+(location.search||''),{method:body?'POST':'GET',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||'فشل الطلب');return d};function show(id,text,ok=true){$(id).textContent=text;$(id).className=ok?'status':'status error'}
-function personRow(p){const row=document.createElement('div');row.className='person';const head=document.createElement('div');head.className='person-head';const info=document.createElement('div');info.textContent=p.name||p.jid;const sub=document.createElement('small');sub.textContent=p.jid;info.appendChild(sub);const del=document.createElement('button');del.className='danger';del.textContent='حذف';del.onclick=async()=>{try{await api('/api/persons/known',{action:'remove',jid:p.jid});await load()}catch(e){show('peopleStatus',e.message,false)}};head.append(info,del);row.appendChild(head);const tools=document.createElement('div');tools.className='person-tools';[['autoReply','رد خاص للشخص'],['blocked','حظر إعدادات الشخص'],['notify','إشعار']].forEach(pair=>{const label=document.createElement('label');const box=document.createElement('input');box.type='checkbox';box.checked=p.settings?.[pair[0]]===true;box.onchange=async()=>{try{await api('/api/persons/settings',{jid:p.jid,[pair[0]]:box.checked});show('peopleStatus','✅ تم حفظ إعدادات '+(p.name||p.jid))}catch(e){box.checked=!box.checked;show('peopleStatus',e.message,false)}};label.append(box,document.createTextNode(pair[1]));tools.appendChild(label)});row.appendChild(tools);return row}
-async function load(){try{const d=await api('/api/persons/overview');const box=$('people');box.innerHTML='';const people=d.people||[];$('count').textContent=String(people.length);people.forEach(p=>box.appendChild(personRow(p)));if(!people.length)box.innerHTML='<div class="empty">لا توجد أسماء معروفة بعد. اضغط مزامنة أو أضف رقماً يدوياً.</div>';const sp=$('syncPhone');const previous=sp.value;sp.innerHTML='<option value="">الرقم النشط تلقائياً</option>';(d.numbers||[]).forEach(n=>{const value=String(n.number||n.phone||'');if(!value)return;const option=document.createElement('option');option.value=value;option.textContent=value+(n.status==='active'?' · نشط':'');sp.appendChild(option)});sp.value=previous||((d.numbers||[]).find(n=>n.status==='active')||{}).number||'';const c=$('contacts');c.innerHTML='';(d.contacts||[]).slice(0,120).forEach(p=>{const span=document.createElement('span');span.className='pill';span.textContent=(p.name||p.jid)+' · '+p.jid;c.appendChild(span)});if(!(d.contacts||[]).length)c.textContent='لا توجد جهات اتصال محلية بعد.';$('blockReply').checked=d.policy?.blockUnknownAutoReplies===true;$('blockTg').checked=d.policy?.blockUnknownWaToTelegram!==false;const a=d.autoJoin||{};$('ajEnabled').checked=a.enabled===true;$('ajLimit').value=a.dailyLimit||0;$('ajThreshold').value=a.memberThreshold||0;$('ajRequest').checked=a.requireJoinRequest===true;$('ajNotify').checked=a.notifyTelegram===true}catch(e){show('peopleStatus',e.message,false)}}
-$('sync').onclick=async()=>{const b=$('sync');b.disabled=true;try{const d=await api('/api/persons/sync',{phoneNumber:$('syncPhone').value});show('peopleStatus','✅ تمت مزامنة '+(d.count||0)+' جهة اتصال · الإجمالي '+(d.available||0)+(d.phoneNumber?' · الرقم '+d.phoneNumber:''));await load()}catch(e){show('peopleStatus',e.message,false)}finally{b.disabled=false}};
-$('add').onclick=async()=>{try{const jid=$('jid').value.trim();if(!jid)throw Error('أدخل الرقم');await api('/api/persons/known',{action:'add',jid,name:$('name').value.trim()||jid});$('jid').value='';$('name').value='';await load()}catch(e){show('peopleStatus',e.message,false)}};
-$('savePolicy').onclick=async()=>{try{await api('/api/persons/policy',{blockUnknownAutoReplies:$('blockReply').checked,blockUnknownWaToTelegram:$('blockTg').checked});show('policyStatus','✅ تم حفظ السياسة')}catch(e){show('policyStatus',e.message,false)}};
-$('saveAj').onclick=async()=>{try{await api('/api/wa/auto-join',{enabled:$('ajEnabled').checked,dailyLimit:Number($('ajLimit').value),memberThreshold:Number($('ajThreshold').value),requireJoinRequest:$('ajRequest').checked,notifyTelegram:$('ajNotify').checked});show('ajStatus','✅ تم حفظ إعدادات الانضمام')}catch(e){show('ajStatus',e.message,false)}};load();
-</script></body></html>`;
-
 // ─── التسجيل في تطبيق Express ──────────────────────────────────────
-export function registerWebApp(app, { replyService, aiService, myMsgsService, siteGenService, messagesService, memberService, statusService, devDiag, sessionBridge, health, personsService } = {}) {
+export function registerWebApp(app, { replyService, aiService, myMsgsService, siteGenService, messagesService, memberService, statusService, devDiag, sessionBridge, health } = {}) {
   // JSON body parsing خاص بمسارات الويب آب فقط (لا يؤثر على بقية البوت)
   const parseJson = (req, res, next) => {
     if (req.headers["content-type"]?.includes("application/json") && !req.body) {
@@ -142,59 +115,9 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   app.get("/webapp", (req, res) => {
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.setHeader("Cache-Control", "no-store");
-    const navigation = '<a class="btn btn-s btn-sm" style="margin-top:10px;text-decoration:none" href="/group-world" onclick="location.href=\'/group-world\'+location.search;return false">🌍 عالم المجموعات</a>\n  <a class="btn btn-s btn-sm" style="margin-top:10px;text-decoration:none" href="/persons" onclick="location.href=\'/persons\'+location.search;return false">👥 الأشخاص والانضمام</a>\n  <a class="btn btn-s btn-sm" style="margin-top:10px;text-decoration:none" href="/dev-diag" onclick="location.href=\'/dev-diag\'+location.search;return false">🩺 تشخيص الرد</a>';
+    const navigation = '<a class="btn btn-s btn-sm" style="margin-top:10px;text-decoration:none" href="/group-world" onclick="location.href=\'/group-world\'+location.search;return false">🌍 عالم المجموعات</a>\n  <a class="btn btn-s btn-sm" style="margin-top:10px;text-decoration:none" href="/dev-diag" onclick="location.href=\'/dev-diag\'+location.search;return false">🩺 تشخيص الرد</a>';
     res.end(HTML_PAGE.replace('<div class="hdr">', `<div class="hdr">\n  ${navigation}`));
   });
-
-  app.get("/persons", (_req, res) => {
-    res.setHeader("Content-Type", "text/html; charset=utf-8");
-    res.setHeader("Cache-Control", "no-store");
-    res.end(PERSONS_HTML);
-  });
-  const personsWeb = () => {
-    if (!personsService) throw new Error("قسم الأشخاص غير جاهز");
-    return personsService;
-  };
-  app.get("/api/persons/overview", guard(async (uid) => ({
-    people: personsWeb().list(uid),
-    contacts: personsWeb().contacts?.(uid) || [],
-    numbers: personsWeb().numbers?.(uid) || [],
-    policy: personsWeb().policy(uid),
-    autoJoin: personsWeb().autoJoin(uid),
-  })));
-  app.post("/api/persons/sync", parseJson, guard(async (uid, req) => {
-    if (typeof personsWeb().sync !== "function") throw new Error("مزامنة جهات الاتصال غير متاحة");
-    return personsWeb().sync(uid, req.body?.phoneNumber || '');
-  }));
-  app.post("/api/persons/known", parseJson, guard(async (uid, req) => {
-    const action = String(req.body?.action || "add");
-    if (action === "remove") return personsWeb().remove(uid, req.body?.jid);
-    return personsWeb().add(uid, { jid: req.body?.jid, name: req.body?.name });
-  }));
-  app.get("/api/persons/settings", guard(async (uid, req) => personsWeb().settings?.(uid, req.query?.jid) || {}));
-  app.post("/api/persons/settings", parseJson, guard(async (uid, req) => {
-    if (typeof personsWeb().saveSettings !== "function") throw new Error("إعدادات الأشخاص غير متاحة");
-    return personsWeb().saveSettings(uid, req.body?.jid, req.body || {});
-  }));
-  app.post("/api/persons/policy", parseJson, guard(async (uid, req) => personsWeb().savePolicy(uid, req.body || {})));
-  app.get("/api/wa/auto-join", guard(async (uid) => personsWeb().autoJoin(uid)));
-  app.post("/api/wa/auto-join", parseJson, guard(async (uid, req) => personsWeb().saveAutoJoin(uid, req.body || {})));
-  app.get("/api/wa/auto-join/history", guard(async (uid, req) => ({
-    history: personsWeb().autoJoinHistory?.(uid, {
-      limit: req.query?.limit,
-      status: req.query?.status || '',
-    }) || [],
-  })));
-  app.post("/api/wa/auto-join/history/clear", parseJson, guard(async (uid) => {
-    if (typeof personsWeb().clearAutoJoinHistory !== "function") throw new Error("سجل الانضمام غير متاح");
-    return personsWeb().clearAutoJoinHistory(uid);
-  }));
-  app.post("/api/wa/auto-join/process", parseJson, guard(async (uid, req) => {
-    if (typeof personsWeb().autoJoinProcess !== "function") throw new Error("معالجة روابط الانضمام غير متاحة");
-    const text = String(req.body?.text || '').trim();
-    if (!text) throw new Error("الصق رابط دعوة WhatsApp أولاً");
-    return personsWeb().autoJoinProcess(uid, text, req.body?.phoneNumber || '');
-  }));
 
   app.get("/steam-games/:name", async (req,res) => {res.setHeader("Cache-Control","no-store");res.setHeader("Referrer-Policy","no-referrer");try{const {loadSteamGame}=await import("../services/steam-games.mjs");res.type("html").send(await loadSteamGame(req.params.name));}catch{res.status(404).send("اللعبة غير موجودة");}});
   app.get("/ludo", async (_req, res) => { res.setHeader("Content-Type", "text/html; charset=utf-8"); res.setHeader("Cache-Control", "no-store"); res.setHeader("Referrer-Policy", "no-referrer"); try {res.end(await loadLudoHtml());} catch {res.status(500).end("تعذر تحميل اللعبة");} });
@@ -230,16 +153,22 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   app.post('/api/sitegen/start',parseJson,guard(async(uid,req)=>siteWeb().start(uid,req.body||{})));
   app.post('/api/sitegen/stop',parseJson,guard(async(uid,req)=>siteWeb().stop(uid,req.body?.code)));
 
+  const statusWeb=()=>{if(!statusService)throw Error('قسم الحالات غير جاهز');return statusService;};
+  app.get('/status-web.js',(_req,res)=>{res.setHeader('Content-Type','application/javascript; charset=utf-8');res.setHeader('Cache-Control','no-store');res.end(readFileSync(fileURLToPath(new URL('../public/status-web.js',import.meta.url))));});
+  app.get('/api/status/overview',guard(async uid=>statusWeb().overview(uid)));
+  app.post('/api/status/audience',parseJson,guard(async(uid,req)=>statusWeb().saveAudience(uid,req.body?.jids)));
+  app.post('/api/status/publish',parseJson,guard(async(uid,req)=>statusWeb().publishWeb(uid,req.body)));
+
   const membersWeb=()=>{if(!memberService)throw Error('مركز الأعضاء غير جاهز');return memberService;};
   app.get('/member-manager.js',(_req,res)=>{res.setHeader('Content-Type','application/javascript; charset=utf-8');res.setHeader('Cache-Control','no-store');res.end(readFileSync(fileURLToPath(new URL('../public/member-manager.js',import.meta.url))));});
-  app.get('/api/member-manager/overview',strictGuard(async uid=>membersWeb().overview(uid)));
-  app.get('/api/member-manager/groups',strictGuard(async uid=>({groups:await membersWeb().groups(uid)})));
-  app.get('/api/member-manager/members',strictGuard(async(uid,req)=>membersWeb().members(uid,req.query?.id,req.query?.q)));
-  app.get('/api/member-manager/job',strictGuard(async(uid,req)=>membersWeb().jobDetail(uid,req.query?.id)));
-  app.post('/api/member-manager/extract',parseJson,strictGuard(async(uid,req)=>membersWeb().extract(uid,req.body)));
-  app.post('/api/member-manager/delete-list',parseJson,strictGuard(async(uid,req)=>membersWeb().removeList(uid,req.body?.id)));
-  app.post('/api/member-manager/start',parseJson,strictGuard(async(uid,req)=>membersWeb().createJob(uid,req.body)));
-  app.post('/api/member-manager/control',parseJson,strictGuard(async(uid,req)=>membersWeb().control(uid,req.body?.id,req.body?.action)));
+  app.get('/api/member-manager/overview',guard(async uid=>membersWeb().overview(uid)));
+  app.get('/api/member-manager/groups',guard(async uid=>({groups:await membersWeb().groups(uid)})));
+  app.get('/api/member-manager/members',guard(async(uid,req)=>membersWeb().members(uid,req.query?.id,req.query?.q)));
+  app.get('/api/member-manager/job',guard(async(uid,req)=>membersWeb().jobDetail(uid,req.query?.id)));
+  app.post('/api/member-manager/extract',parseJson,guard(async(uid,req)=>membersWeb().extract(uid,req.body)));
+  app.post('/api/member-manager/delete-list',parseJson,guard(async(uid,req)=>membersWeb().removeList(uid,req.body?.id)));
+  app.post('/api/member-manager/start',parseJson,guard(async(uid,req)=>membersWeb().createJob(uid,req.body)));
+  app.post('/api/member-manager/control',parseJson,guard(async(uid,req)=>membersWeb().control(uid,req.body?.id,req.body?.action)));
   // ═══ [GROUP-GUARD] حماية المجموعات: تحذيرات تصاعدية، كروت، أوامر النقطة ═══
   const guardGroupId = (req) => {
     const id = String(req.body?.groupId || req.query?.groupId || "").trim();
@@ -608,11 +537,11 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   app.post('/api/my-msgs/custom',parseJson,guard(async(uid,req)=>myMsgsWeb().custom(uid,req.body?.phone,req.body||{})));
   app.post('/api/my-msgs/delete',parseJson,guard(async(uid,req)=>myMsgsWeb().remove(uid,req.body?.phone,req.body?.id)));
   app.post('/api/my-msgs/group',parseJson,guard(async(uid,req)=>myMsgsWeb().group(uid,req.body?.phone,req.body?.jid)));
-  app.post('/api/my-msgs/ai-image',parseJson,guard(async(uid,req)=>myMsgsWeb().aiImage(uid,req.body?.phone,req.body||{})));
   app.post('/api/my-msgs/react-copy',parseJson,guard(async(uid,req)=>myMsgsWeb().reactCopy(uid,req.body?.phone,req.body||{})));
   // [RC-DIAG v8.22.1] تشخيص: لماذا لا تُنسخ التفاعلات
   app.get('/api/my-msgs/react-copy/diag',guard(async(uid,req)=>myMsgsWeb().reactCopyDiag(uid,req.query?.phone)));
-  app.post('/api/my-msgs/pair',parseJson,guard(async(uid,req)=>myMsgsWeb().pairing(uid,req.body?.phone)));
+  app.post('/api/my-msgs/pair',parseJson,guard(async(uid,req)=>{if(typeof sessionBridge?.pairAndroid!=='function')throw Error('ربط Android غير متاح في هذه النسخة');return await sessionBridge.pairAndroid(uid,req.body?.phone||'')}));
+  app.post('/api/my-msgs/ai-image',parseJson,guard(async(uid,req)=>myMsgsWeb().aiImage(uid,req.body?.phone,req.body||{})));
 
   const aiWeb = () => { if (!aiService) throw Error("خدمة الذكاء غير جاهزة"); return aiService; };
   app.get('/ai-web.js', (_req,res)=>{res.setHeader('Content-Type','application/javascript; charset=utf-8');res.setHeader('Cache-Control','no-store');res.end(readFileSync(fileURLToPath(new URL('../public/ai-web.js',import.meta.url))));});
@@ -629,7 +558,6 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   app.post('/api/ai/memory/clear',parseJson,guard(async uid=>aiWeb().clear(uid)));
   app.post('/api/ai/meta',parseJson,guard(async(uid,req)=>aiWeb().metaAi(uid,!!req.body?.enabled)));
   app.post('/api/ai/meta/test',parseJson,guard(async uid=>aiWeb().metaAiTest(uid)));
-  // Native Bot is tested through /api/ai/meta/test after its @bot JID is confirmed.
 
   const reply = () => { if (!replyService) throw new Error('خدمة الردود غير جاهزة'); return replyService; };
   app.get('/auto-replies.js', (_req, res) => { res.setHeader('Content-Type','application/javascript; charset=utf-8'); res.setHeader('Cache-Control','no-store'); res.end(readFileSync(fileURLToPath(new URL('../public/auto-replies.js', import.meta.url)))); });
@@ -667,24 +595,21 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   app.post('/api/replies/typing',parseJson,guard(async(uid,req)=>reply().saveTyping(uid,req.body)));
   app.post('/api/replies/delay', parseJson, guard(async (uid, req) => reply().delay(uid, req.body?.id, req.body?.enabled)));
 
-  app.get("/api/fw/overview", guard(async (uid) => {
-    await refreshUserChannelMetadata(uid);
-    return webGetOverview(uid);
-  }));
+  app.get("/api/fw/overview", guard(async (uid) => webGetOverview(uid)));
 
   // [GROUP-PIN v8.21.0] تثبيت/إزالة تثبيت مجموعة من لوحة الويب
   app.post("/api/fw/groups/pin", parseJson, guard(async (uid, req) => webToggleGroupPin(uid, req.body?.groupId)));
 
   app.post("/api/fw/channel/preview", parseJson, guard(async (uid, req) => {
-    return await webPreviewChannel(uid, req.body?.input, req.body?.phoneNumber || null);
+    return await webPreviewChannel(uid, req.body?.input);
   }));
 
   app.post("/api/fw/channel/add", parseJson, guard(async (uid, req) => {
-    return await webAddChannel(uid, req.body || {});
+    return webAddChannel(uid, req.body || {});
   }));
 
   app.post("/api/fw/channel/delete", parseJson, guard(async (uid, req) => {
-    return webDeleteChannel(uid, req.body?.id, req.body?.phoneNumber);
+    return webDeleteChannel(uid, req.body?.id);
   }));
 
   app.post("/api/fw/groups/refresh", parseJson, guard(async (uid, req) => {
@@ -858,7 +783,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   }));
 
   app.get("/api/fw/pic", guard(async (uid, req, res) => {
-    const url = await webChatPicture(uid, String(req.query.jid || ""), req.query.phoneNumber || null);
+    const url = await webChatPicture(uid, String(req.query.jid || ""));
     res.json({ url: url || null });
   }));
 
@@ -879,10 +804,9 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     if (domain === "newsletter") return `${left}@newsletter`;
     return raw;
   };
-  const overviewGroupFor = async (uid, jid) => {
+  const overviewGroupFor = (uid, jid) => {
     try {
-      const overview = webGetOverview(uid);
-      return (overview.groups || []).find((group) => canonChatJid(group.id) === jid) || null;
+      return (webGetOverview(uid).groups || []).find((group) => canonChatJid(group.id) === jid) || null;
     } catch { return null; }
   };
 
@@ -891,7 +815,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     if (!jid.endsWith("@g.us")) throw new Error("اختر مجموعة أولاً");
     const limit = Math.min(150, Math.max(10, Number(req.query?.limit) || 80));
     const info = CL().groupInfo(uid, jid);
-    const saved = await overviewGroupFor(uid, jid);
+    const saved = overviewGroupFor(uid, jid);
     return {
       group: {
         jid,
@@ -944,13 +868,6 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     const sock = CL().sockFor(uid, jid);
     if (!sock) throw new Error("واتساب غير متصل");
     const guard = _memberGuard();
-    // Gate the Telegram action before building the card: getMemberCard may
-    // fetch the member's profile picture, which must not happen for a blocked
-    // unknown participant. Other member actions remain independent.
-    const memberJid = /@/.test(id) ? id : `${String(id).replace(/\D/g, "")}@s.whatsapp.net`;
-    if (action === "to-telegram" && personsService?.canForwardWaToTelegram && !personsService.canForwardWaToTelegram(uid, memberJid)) {
-      return personsService.unknownForwardResult?.(uid, memberJid, id) || { ok: false, sent: false, disabled: true, reason: "تحويل WA→Telegram للأشخاص غير المعروفين معطّل" };
-    }
     const card = await MemberCard.getMemberCard({ uid, jid, id, sock, guard });
 
     if (action === "kick" || action === "promote" || action === "demote") {
@@ -960,8 +877,6 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     }
 
     if (action === "to-telegram") {
-      // The gate above intentionally runs before fetching the profile picture;
-      // profile-copy actions below remain independent.
       const buf = await MemberCard.pictureBuffer(sock, jid, id);
       const caption =
         `👤 *بطاقة عضو*\n` +
@@ -1044,7 +959,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     if (!jid.endsWith("@g.us")) throw new Error("معرّف المجموعة غير صالح");
     if (!text) throw new Error("اكتب رسالة أولاً");
     const info = CL().groupInfo(uid, jid);
-    const savedGroup = await overviewGroupFor(uid, jid);
+    const savedGroup = overviewGroupFor(uid, jid);
     const quotedEntry = replyTo ? CL().getMessage(uid, jid, replyTo) : null;
     const out = await webSendGroupMessage(
       uid,
@@ -1072,6 +987,77 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
       message: pubSaved ? { ...pubSaved, time: new Date(pubSaved.ts).toLocaleTimeString("ar", { hour: "2-digit", minute: "2-digit", timeZone: "Africa/Khartoum" }) } : null,
     };
   }));
+  // [v8.50.0] مُحلّل جسم خام للوسائط (في الرام فقط — لا قرص، حد 16MB)
+  function expressRaw(req, res, next) {
+    const chunks = [];
+    let size = 0;
+    let aborted = false;
+    req.on("data", (c) => {
+      size += c.length;
+      if (size > 16 * 1024 * 1024) { aborted = true; try { req.destroy(); } catch {} return; }
+      chunks.push(c);
+    });
+    req.on("end", () => { if (aborted) return; req.body = Buffer.concat(chunks); next(); });
+    req.on("error", () => { if (!aborted) next(); });
+  }
+
+  // [v8.54.0] إرسال صورة/فيديو/صوت/ملف من الويب آب (في الرام فقط — لا قرص)
+  app.post("/api/wa/chat/send-media", expressRaw, guard(async (uid, req, res) => {
+    const jid = canonChatJid(req.query?.jid);
+    const kind = String(req.query?.kind || "image").toLowerCase();
+    const caption = String(req.query?.caption || "").slice(0, 900);
+    const replyTo = String(req.query?.replyTo || "").trim();
+    const phoneNumber = String(req.query?.phoneNumber || "").trim();
+    const fileName = String(req.headers["x-file-name"] || "").slice(0, 180);
+    if (!jid.endsWith("@g.us")) throw new Error("معرّف المجموعة غير صالح");
+    const buffer = req.body;
+    if (!buffer?.length) throw new Error("لم يُرسل أي ملف");
+    if (buffer.length > 16 * 1024 * 1024) throw new Error("الحجم أكبر من 16 ميجابايت");
+    const selected = await webResolveGroupSocket(uid, jid, phoneNumber, { preferredSock: CL().sockFor(uid, jid) });
+    const sock = selected.sock;
+    const quotedEntry = replyTo ? CL().getMessage(uid, jid, replyTo) : null;
+    const quoted = quotedEntry?.raw ? { quoted: quotedEntry.raw } : undefined;
+    const mime = String(req.headers["x-mime"] || "").trim();
+    const isVoice = kind === "ptt" || kind === "voice" || mime.startsWith("audio/");
+    const isVideo = kind === "video" || mime.startsWith("video/");
+    const isImage = kind === "image" || mime.startsWith("image/");
+    const isDocument = kind === "document" || (!isVoice && !isVideo && !isImage);
+    const actualKind = isVoice ? (kind === "ptt" ? "ptt" : "audio") : isVideo ? "video" : isDocument ? "document" : "image";
+    const payload = isVoice
+      ? { audio: buffer, mimetype: mime || "audio/ogg; codecs=opus", ptt: kind === "ptt" }
+      : isVideo
+        ? { video: buffer, caption: caption || undefined, mimetype: mime || "video/mp4" }
+        : isDocument
+          ? { document: buffer, fileName: fileName || "ملف", caption: caption || undefined, mimetype: mime || "application/octet-stream" }
+          : { image: buffer, caption: caption || undefined, mimetype: mime || "image/jpeg" };
+    const out = await sock.sendMessage(jid, payload, quoted);
+    const id = out?.key?.id || null;
+    if (id) {
+      try { voRam.setMedia(jid, id, buffer, { kind: actualKind, mimetype: mime || null }); } catch {}
+      try {
+        const message = isVoice
+          ? { audioMessage: { mimetype: mime || "audio/ogg; codecs=opus", ptt: kind === "ptt" } }
+          : isVideo
+            ? { videoMessage: { mimetype: mime || "video/mp4", caption: caption || null, fileLength: buffer.length } }
+            : isDocument
+              ? { documentMessage: { mimetype: mime || "application/octet-stream", fileName: fileName || "ملف", caption: caption || null, fileLength: buffer.length } }
+              : { imageMessage: { mimetype: mime || "image/jpeg", caption: caption || null, fileLength: buffer.length } };
+        CL().recordMessage(uid, jid, {
+          key: out.key,
+          status: 1,
+          message,
+          messageTimestamp: Math.floor(Date.now() / 1000),
+          pushName: "أنت",
+        }, { sock, groupName: selected.group?.name || null });
+      } catch {}
+      const saved = CL().getMessage(uid, jid, id);
+      const pubSaved = saved ? Object.fromEntries(Object.entries(saved).filter(([k]) => k !== "raw")) : null;
+      res.json({ sent: true, jid, id, kind: actualKind, bytes: buffer.length, phoneNumber: selected.phoneNumber, message: pubSaved });
+      return;
+    }
+    res.json({ sent: true, jid, id: null, kind: actualKind, bytes: buffer.length, phoneNumber: selected.phoneNumber, message: null });
+  }));
+
   // [NO-DISK v8.54.0] بثّ الوسائط عند الطلب: من الرام → store قديم → تنزيل لحظي من واتساب
   async function fetchChatMedia(uid, jid, id) {
     jid = canonChatJid(jid);
@@ -1113,18 +1099,22 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     return { buffer, entry };
   }
 
+  app.get("/api/wa/chat/media", guard(async (uid, req, res) => {
+    const jid = canonChatJid(req.query?.jid);
+    const id = String(req.query?.id || "").trim();
+    const out = await fetchChatMedia(uid, jid, id);
+    if (out.error) { res.status(404).json({ error: out.error }); return; }
+    const mime = out.entry?.mimetype || (out.entry?.type === "image" ? "image/jpeg" : out.entry?.type === "video" ? "video/mp4" : out.entry?.type === "audio" || out.entry?.type === "ptt" ? "audio/ogg" : "application/octet-stream");
+    res.setHeader("Content-Type", mime);
+    res.setHeader("Content-Disposition", `${req.query?.dl === "1" ? "attachment" : "inline"}; filename="${encodeURIComponent(out.entry?.fileName || out.entry?.id || "media")}"`);
+    res.setHeader("Cache-Control", "no-store");
+    res.end(out.buffer);
+  }));
+
   // زر «تنزيل» في الويب آب ⇒ يُرسل الوسيط إلى محادثة تيليجرام الخاصة بالمالك
   app.post("/api/wa/chat/to-telegram", parseJson, guard(async (uid, req) => {
     const jid = canonChatJid(req.body?.jid);
     const id = String(req.body?.id || "").trim();
-    // Keep the copy/viewer endpoint available, but apply the unknown-person
-    // policy before downloading media. View-once delivery has its own
-    // capture/audit path and remains independent of this forwarding switch.
-    const entry = CL().getMessage(uid, jid, id);
-    if (!entry) throw new Error("الرسالة غير مسجّلة في سجل الويب آب — أعد فتح المجموعة بعد وصولها");
-    if (!entry.viewOnce && personsService?.canForwardWaToTelegram && !personsService.canForwardWaToTelegram(uid, jid)) {
-      return personsService.unknownForwardResult?.(uid, jid, id) || { ok: false, sent: false, disabled: true, reason: "تحويل WA→Telegram للأشخاص غير المعروفين معطّل" };
-    }
     const out = await fetchChatMedia(uid, jid, id);
     if (out.error) throw new Error(out.error);
     const bridge = globalThis.__ALSMANU_TG__;
@@ -1134,6 +1124,20 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     const res = await bridge.sendMedia(uid, out.buffer, kind === "ptt" ? "audio" : kind, caption, out.entry?.mimetype || null, out.entry?.fileName || null);
     if (!res?.ok) throw new Error((res?.errors || ["فشل الإرسال"]).slice(0, 2).join(" | "));
     return { sent: true, via: res.method, bytes: out.buffer.length };
+  }));
+
+  // 🩺 فحص ذاتي: يُثبت هل الرسائل تُسجَّل فعلاً وهل الصنبور يعمل
+  app.get("/api/wa/chat/selftest", guard(async (uid) => {
+    const store = CL();
+    const chats = store.listChats(uid).slice(0, 10);
+    const first = chats[0];
+    return {
+      sameModule: Boolean(globalThis.__CHATLOG__),
+      chats: chats.map((c) => ({ jid: c.jid, name: c.name, count: c.count, lastTs: c.lastTs })),
+      totalMessages: chats.reduce((n, c) => n + (c.count || 0), 0),
+      sample: first ? store.listMessages(uid, first.jid, 5).map((m) => ({ id: m.id, type: m.type, viewOnce: m.viewOnce, text: (m.text || "").slice(0, 40), ts: m.ts })) : [],
+      tap: typeof globalThis.__WA_TAP_STATS__ === "function" ? globalThis.__WA_TAP_STATS__() : null,
+    };
   }));
 
   // [v8.49.0] تشخيص المصادقة: افتح /api/webapp/whoami?token=… لتعرف السبب بالضبط
@@ -1229,6 +1233,7 @@ const HTML_PAGE = `<!DOCTYPE html>
 <script defer src="/messages-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'messages') render()"></script>
 <script defer src="/my-msgs-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'mymsgs') render()"></script>
 <script defer src="/ai-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'ai') render()"></script>
+<script defer src="/status-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'status') render()"></script>
 <script defer src="/auto-replies.js" onload="if (typeof TAB !== 'undefined' && TAB === 'replies') render()"></script>
 <style>
 :root{
@@ -1256,30 +1261,6 @@ body{padding-bottom:88px;font-size:15px;line-height:1.5}
 .tab.act{background:var(--acc);color:var(--accD)}
 .card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:14px 15px;margin-bottom:10px;transition:border-color .15s}
 .card:active{border-color:#31405f}
-.aj-shell{display:grid;gap:12px;max-width:1080px;margin:0 auto;padding-bottom:28px}
-.aj-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(285px,1fr));gap:12px}
-.aj-card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:15px}
-.aj-card h2,.aj-card h3{margin:0 0 7px}
-.aj-help{color:var(--mut);font-size:12.5px;line-height:1.75}
-.aj-form{display:grid;gap:10px}
-.aj-form label{display:flex;align-items:center;gap:8px;color:var(--txt);font-size:13.5px}
-.aj-form input[type=number],.aj-form textarea,.aj-form select{width:100%;background:var(--card2);border:1px solid var(--line);border-radius:11px;color:var(--txt);padding:10px;font:inherit}
-.aj-form textarea{min-height:84px;resize:vertical;direction:ltr;text-align:left}
-.aj-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:4px}
-.aj-summary{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
-.aj-stat{background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:8px 11px;font-size:12px;color:var(--mut)}
-.aj-stat b{display:block;color:var(--txt);font-size:16px}
-.aj-history{overflow:auto;border:1px solid var(--line);border-radius:12px}
-.aj-table{width:100%;border-collapse:collapse;min-width:760px;font-size:12.5px}
-.aj-table th,.aj-table td{padding:10px 9px;border-bottom:1px solid var(--line);vertical-align:top;text-align:right}
-.aj-table th{color:var(--mut);background:var(--card2);font-weight:700;position:sticky;top:0}
-.aj-table tr:last-child td{border-bottom:0}
-.aj-url{direction:ltr;text-align:left;color:#9ee7c9;word-break:break-all;max-width:220px}
-.aj-sub{color:var(--mut);font-size:11px;margin-top:3px;line-height:1.5}
-.aj-badge{display:inline-block;border-radius:999px;padding:3px 8px;font-size:11px;font-weight:800;white-space:nowrap}
-.aj-joined{background:#064e3b;color:#a7f3d0}.aj-pending{background:#713f12;color:#fde68a}.aj-skipped{background:#334155;color:#cbd5e1}.aj-failed{background:#7f1d1d;color:#fecaca}
-.aj-preview{background:#0f172a;border:1px dashed var(--line);border-radius:11px;padding:9px;color:var(--mut);font-size:12px;line-height:1.7;direction:rtl}
-@media(max-width:650px){.aj-table{min-width:680px}.aj-card{padding:13px}.aj-grid{grid-template-columns:1fr}}
 .row{display:flex;align-items:center;gap:13px}
 .avatar{width:48px;height:48px;border-radius:14px;background:var(--card2);display:flex;align-items:center;justify-content:center;font-size:21px;flex-shrink:0;overflow:hidden;border:1px solid var(--line)}
 .avatar img{width:100%;height:100%;object-fit:cover}
@@ -1394,10 +1375,10 @@ body{background:radial-gradient(ellipse at 5% 0%,rgba(192,141,255,.18),transpare
   <button class="tab" data-tab="dashboard">🏠 الرئيسية</button>
   <button class="tab act" data-tab="rules">📋 القواعد</button>
   <button class="tab" data-tab="channels">📺 القنوات</button>
+  <button class="tab" data-tab="status">📸 الحالات</button>
   <button class="tab" data-tab="members">👥 مركز الأعضاء</button>
   <button class="tab" data-tab="groups">👥 المجموعات</button>
   <button class="tab" data-tab="replies">💬 الردود</button>
-  <button class="tab" data-tab="autoJoin">🔗 الانضمام التلقائي</button>
   <button class="tab" data-tab="ai">✦ الذكاء</button>
   <button class="tab" data-tab="messages">💬 الرسائل</button>
   <button class="tab" data-tab="mymsgs">📨 رسائلي</button>
@@ -1492,7 +1473,7 @@ const TOKEN = qs.get("token") || localStorage.getItem("fw_token") || "";
 if (qs.get("token")) localStorage.setItem("fw_token", qs.get("token"));
 
 let ST = { numbers:[], channels:[], groups:[], rules:[], waConnected:false };
-let TAB = ["dashboard","messages","groups","members","replies","autoJoin","channels","ai","mymsgs","sessions"].includes(qs.get("section")) ? qs.get("section") : "rules";
+let TAB = ["dashboard","messages","groups","members","replies","channels","ai","mymsgs","status","sessions"].includes(qs.get("section")) ? qs.get("section") : "rules";
 let Q = "";
 let GROUP_FILTER = "all";
 let GROUPS_LOADING = false;
@@ -1542,13 +1523,13 @@ async function load(){
       " · " + ST.rules.length + " قاعدة · " + ST.channels.length + " قناة · " + ST.groups.length + " مجموعة";
     // لا نعيد رسم الأقسام التي تحتوي نماذج يحررها المستخدم؛ إعادة الرسم التلقائي
     // كل 30 ثانية كانت تمسح مدخلات «رسائلي» وخصوصاً إعدادات النسخ بالتفاعل.
-    if(!((TAB === "messages" && document.getElementById("messagesForm")) || TAB === "members" || (TAB === "mymsgs" && document.querySelector("#view .mm"))))render();
+    if(!((TAB === "messages" && document.getElementById("messagesForm")) || TAB === "members" || TAB === "status" || (TAB === "mymsgs" && document.querySelector("#view .mm"))))render();
   } catch(e){
     document.getElementById("subTitle").textContent = "⚠️ " + e.message;
     if (TAB === "groups") { GROUPS_ERROR = e.message || "تعذّر تحميل المجموعات"; render(); }
     else if (TAB === "mymsgs" && document.querySelector("#view .mm")) {
       // إبقاء مدخلات «رسائلي» كما هي حتى عند فشل تحديث الملخص العام مؤقتاً.
-    } else if (TAB === "replies" || TAB === "autoJoin" || TAB === "ai" || TAB === "mymsgs" || TAB === "messages" || TAB === "members") render();
+    } else if (TAB === "replies" || TAB === "ai" || TAB === "mymsgs" || TAB === "messages" || TAB === "members" || TAB === "status") render();
     else document.getElementById("view").innerHTML = '<div class="empty"><div class="big">🔒</div>' + esc(e.message) + '<br>افتح الرابط من داخل البوت مجدداً.</div>';
   }
 }
@@ -1558,7 +1539,7 @@ let srchTimer = null;
 document.getElementById("srchIn").addEventListener("input", (e)=>{
   Q = e.target.value.trim();
   clearTimeout(srchTimer);
-  const looksLikeChannel = /(?:https?:\\/\\/)?(?:www\\.)?whatsapp\\.com\\/channel\\//i.test(Q) || /@newsletter$/i.test(Q);
+  const looksLikeChannel = Q.includes("whatsapp.com/channel/") || Q.endsWith("@newsletter");
   if (looksLikeChannel && TAB === "channels") {
     srchTimer = setTimeout(()=>previewChannel(Q), 450);
   } else {
@@ -1569,21 +1550,13 @@ document.getElementById("srchIn").addEventListener("input", (e)=>{
   }
 });
 
-async function previewChannel(input, phoneNumber = ''){
+async function previewChannel(input){
   const box = document.getElementById("chPreview");
   box.classList.remove("hide");
   box.innerHTML = '<div class="card prev"><div class="row"><span class="spin"></span><span style="color:var(--mut);font-size:14px">جارٍ جلب معلومات القناة من واتساب…</span></div></div>';
   try {
-    const p = await api("/api/fw/channel/preview", { input, phoneNumber: phoneNumber || null });
+    const p = await api("/api/fw/channel/preview", { input });
     const subs = p.subscribers ? Number(p.subscribers).toLocaleString("ar") + " مشترك" : "";
-    const phoneOptions = Array.isArray(p.phoneOptions) ? p.phoneOptions : [];
-    const phonePicker = phoneOptions.length > 1
-      ? '<label class="meta" style="display:block;margin-top:10px">📱 المعاينة والمتابعة من الرقم<select id="chPhone" onchange="previewChannel(document.getElementById(\'srchIn\').value,this.value)" style="margin-inline-start:8px">' + phoneOptions.map(n=>'<option value="'+esc(n)+'" '+(p.phoneNumber && String(n).replace(/\\D/g,'')===String(p.phoneNumber).replace(/\\D/g,'')?'selected':'')+'>'+esc(n)+'</option>').join('') + '</select></label>'
-      : '';
-    const channelPayload = JSON.stringify(JSON.stringify({
-      id:p.id, name:p.name, picture:p.picture || null, description:p.description || '',
-      subscribers:p.subscribers || 0, verified:p.verified === true,
-    }));
     box.innerHTML =
       '<div class="card prev"><div class="row">' +
       '<div class="avatar">' + (p.picture ? '<img src="'+esc(p.picture)+'" onerror="this.parentNode.textContent=\\'📺\\'">' : "📺") + '</div>' +
@@ -1591,8 +1564,8 @@ async function previewChannel(input, phoneNumber = ''){
       '<div class="meta">' + esc(subs) + (p.description ? " · " + esc(p.description.slice(0,60)) : "") + '</div></div>' +
       (p.alreadySaved
         ? '<span class="badge on">محفوظة ✓</span>'
-        : '<button class="btn btn-p btn-ic" onclick=\\'addChannel(' + channelPayload + ')\\'>＋ إضافة</button>') +
-      '</div>' + phonePicker + '</div>';
+        : '<button class="btn btn-p btn-ic" onclick=\\'addChannel(' + JSON.stringify(JSON.stringify({id:p.id,name:p.name})) + ')\\'>+</button>') +
+      '</div></div>';
   } catch(e){
     box.innerHTML = '<div class="card prev"><div class="meta">❌ ' + esc(e.message) + '</div></div>';
   }
@@ -1601,8 +1574,6 @@ async function previewChannel(input, phoneNumber = ''){
 async function addChannel(jsonStr){
   try {
     const ch = JSON.parse(jsonStr);
-    const phone = document.getElementById('chPhone')?.value || '';
-    if (phone) ch.phoneNumber = phone;
     await api("/api/fw/channel/add", ch);
     toast("✅ تمت إضافة القناة: " + ch.name);
     document.getElementById("srchIn").value = ""; Q = "";
@@ -1613,14 +1584,14 @@ async function addChannel(jsonStr){
 
 // ─── التبويبات ──────────────────────────────────────────────────
 function selectTab(tab, shouldRender=true){
-  TAB = ["dashboard", "messages", "groups", "members", "channels", "replies", "autoJoin", "ai", "mymsgs", "sessions"].includes(tab) ? tab : "rules";
+  TAB = ["dashboard", "messages", "groups", "members", "channels", "replies", "ai", "mymsgs", "status", "sessions"].includes(tab) ? tab : "rules";
   document.querySelectorAll(".tab").forEach(t=>t.classList.toggle("act", t.dataset.tab===TAB));
   document.getElementById("fab").style.display = TAB==="rules" ? "" : "none";
   document.getElementById("srchIn").placeholder = TAB==="groups"
     ? "ابحث باسم المجموعة أو معرّفها…"
-    : TAB==="channels" ? "ابحث بالاسم… أو الصق رابط قناة واتساب" : TAB==="replies" ? "ابحث عن رد أو مفتاح…" : TAB==="autoJoin" ? "فلترة سجل روابط الدعوة…" : TAB==="ai" ? "ابحث عن نموذج أو رقم…" : TAB==="mymsgs" ? "ابحث عن ميزة…" : "ابحث باسم القاعدة…";
+    : TAB==="channels" ? "ابحث بالاسم… أو الصق رابط قناة واتساب" : TAB==="replies" ? "ابحث عن رد أو مفتاح…" : TAB==="ai" ? "ابحث عن نموذج أو رقم…" : TAB==="mymsgs" ? "ابحث عن ميزة…" : "ابحث باسم القاعدة…";
   const title = document.querySelector(".hdr h1");
-  if (title?.firstChild) title.firstChild.nodeValue = TAB==="groups" ? "👥 إدارة المجموعات " : TAB==="replies" ? "💬 الردود التلقائية " : TAB==="autoJoin" ? "🔗 الانضمام التلقائي " : TAB==="ai" ? "✦ الذكاء الاصطناعي " : TAB==="mymsgs" ? "📨 رسائلي " : "📡 إدارة التحويلات ";
+  if (title?.firstChild) title.firstChild.nodeValue = TAB==="status" ? "📸 الحالات " : TAB==="groups" ? "👥 إدارة المجموعات " : TAB==="replies" ? "💬 الردود التلقائية " : TAB==="ai" ? "✦ الذكاء الاصطناعي " : TAB==="mymsgs" ? "📨 رسائلي " : "📡 إدارة التحويلات ";
   if (shouldRender) render();
 }
 
@@ -1645,10 +1616,10 @@ function nrmSearch(value){
 }
 
 function filt(arr){
-  if (!Q || /whatsapp\\.com\\//i.test(Q) || /@newsletter$/i.test(Q)) return arr;
+  if (!Q || Q.includes("whatsapp.com/") || Q.endsWith("@newsletter")) return arr;
   const q = nrmSearch(Q);
   if (!q) return arr;
-  const compact = q.replace(/\\s+/g,"");
+  const compact = q.replace(/\s+/g,"");
   return arr.filter(x => {
     const name = nrmSearch(x.name);
     const id = nrmSearch(x.id);
@@ -1658,6 +1629,7 @@ function filt(arr){
 
 function render(){
   const v = document.getElementById("view");
+  if (TAB === "status") return window.StatusUI ? window.StatusUI.render(v) : (v.innerHTML='<div class="empty">جارٍ تحميل الحالات…</div>');
   if (TAB === "members") return window.MemberManagerUI ? window.MemberManagerUI.render(v) : (v.innerHTML='<div class="empty">جارٍ تحميل مركز الأعضاء…</div>');
   if (TAB === "dashboard") return renderDashboard(v);
   if (TAB === "rules") return renderRules(v);
@@ -1666,116 +1638,13 @@ function render(){
   if (TAB === "mymsgs") return window.MyMsgsUI ? window.MyMsgsUI.render(v, Q) : (v.innerHTML = '<div class="empty">جارٍ تحميل رسائلي…</div>');
   if (TAB === "ai") return window.AiUI ? window.AiUI.render(v, Q) : (v.innerHTML = '<div class="empty">جارٍ تحميل قسم الذكاء…</div>');
   if (TAB === "replies") return window.RepliesUI ? window.RepliesUI.render(v, Q) : (v.innerHTML = '<div class="empty">جارٍ تحميل قسم الردود…</div>');
-  if (TAB === "autoJoin") return renderAutoJoin(v);
   if (TAB === "sessions") return window.SessionUI ? window.SessionUI.render(v) : (v.innerHTML = '<div class="empty">جارٍ تحميل قسم الجلسات…</div>');
   renderGroups(v);
 }
 
-let AJ = { loaded:false, loading:false, settings:null, history:[], status:'' };
-
-function autoJoinStatusLabel(status){
-  return ({ joined:'تم الانضمام', pending:'معلّق', skipped:'تم التخطي', failed:'فشل' })[status] || status || 'غير معروف';
-}
-function autoJoinDate(value){
-  try { return value ? new Date(value).toLocaleString('ar-SD') : '—'; } catch { return String(value || '—'); }
-}
-function autoJoinPhoneOptions(){
-  const rows = Array.isArray(ST.numbers) ? ST.numbers : [];
-  return '<option value="">الرقم النشط تلقائياً</option>' + rows.map((row) => {
-    const value = String(row?.number || row?.phone || '').trim();
-    if (!value) return '';
-    const label = value + (row?.status === 'active' ? ' · نشط' : '');
-    return '<option value="' + esc(value) + '">' + esc(label) + '</option>';
-  }).join('');
-}
-async function loadAutoJoinData(){
-  if (AJ.loading) return;
-  AJ.loading = true;
-  try {
-    const pair = await Promise.all([api('/api/wa/auto-join'), api('/api/wa/auto-join/history?limit=200')]);
-    AJ.settings = pair[0] || {};
-    AJ.history = Array.isArray(pair[1]?.history) ? pair[1].history : [];
-    AJ.loaded = true;
-  } catch (error) {
-    AJ.loaded = false;
-    const v = document.getElementById('view');
-    if (TAB === 'autoJoin' && v) v.innerHTML = '<div class="empty"><div class="big">⚠️</div>' + esc(error.message) + '<br><button class="btn btn-s" onclick="refreshAutoJoin()">إعادة المحاولة</button></div>';
-  } finally {
-    AJ.loading = false;
-  }
-  if (TAB === 'autoJoin') renderAutoJoin(document.getElementById('view'));
-}
-function refreshAutoJoin(){ AJ.loaded = false; loadAutoJoinData(); }
-function autoJoinHistoryRows(){
-  const filter = AJ.status || '';
-  const query = nrmSearch(Q || '');
-  return (AJ.history || []).filter((row) => {
-    if (filter && row.status !== filter) return false;
-    if (!query) return true;
-    return [row.name,row.jid,row.url,row.reason,row.error,row.code].some((value) => nrmSearch(value).includes(query));
-  });
-}
-function autoJoinHistoryHtml(){
-  const rows = autoJoinHistoryRows();
-  if (!rows.length) return '<div class="empty" style="padding:30px 14px">لا توجد روابط معالجة بهذه الفلترة بعد.</div>';
-  return '<div class="aj-history"><table class="aj-table"><thead><tr><th>الحالة</th><th>المجموعة ومعرّفها</th><th>الأعضاء</th><th>الرابط الموحّد</th><th>السبب</th><th>وقت المعالجة</th></tr></thead><tbody>' + rows.map((row) => {
-    const status = ['joined','pending','skipped','failed'].includes(row.status) ? row.status : 'failed';
-    const group = '<b>' + esc(row.name || 'مجموعة غير معروفة') + '</b>' + (row.jid ? '<div class="aj-sub" dir="ltr">' + esc(row.jid) + '</div>' : '');
-    const reason = row.reason || row.error || (status === 'joined' ? 'تم التنفيذ' : '—');
-    const members = Number(row.members) > 0 ? String(row.members) : '—';
-    return '<tr><td><span class="aj-badge aj-' + status + '">' + status + ' · ' + autoJoinStatusLabel(status) + '</span>' + (row.request ? '<div class="aj-sub">طلب موافقة</div>' : '') + '</td><td>' + group + (row.description ? '<div class="aj-sub">' + esc(row.description) + '</div>' : '') + '</td><td>' + esc(members) + '</td><td class="aj-url"><a href="' + esc(row.url || '#') + '" target="_blank" rel="noopener">' + esc(row.url || '—') + '</a></td><td>' + esc(reason) + '</td><td>' + esc(autoJoinDate(row.processedAt)) + '</td></tr>';
-  }).join('') + '</tbody></table></div>';
-}
-function renderAutoJoin(v){
-  if (!v) return;
-  if (!AJ.loaded) {
-    v.innerHTML = '<div class="empty"><div class="big">🔗</div>جارٍ تحميل إعدادات وسجل الانضمام…</div>';
-    if (!AJ.loading) loadAutoJoinData();
-    return;
-  }
-  const a = AJ.settings || {};
-  const used = Number(a.usedToday) || 0;
-  const limit = Number(a.dailyLimit) || 0;
-  const history = AJ.history || [];
-  v.innerHTML = '<div class="aj-shell">' +
-    '<div class="aj-card"><div class="row" style="justify-content:space-between;align-items:flex-start"><div><h2>🔗 الانضمام التلقائي</h2><div class="aj-help">يعالج النظام روابط دعوة WhatsApp بعد استخراجها وتوحيدها، ثم يقرأ معاينة المجموعة وعدد الأعضاء قبل القرار. لا تظهر حالة نجاح إلا عند تنفيذ الانضمام، أما طلب الموافقة فيظهر «معلّق».</div></div><button class="btn btn-s btn-sm" onclick="refreshAutoJoin()">↻ تحديث البيانات</button></div><div class="aj-summary"><div class="aj-stat"><b>' + (a.enabled ? 'مفعّل' : 'متوقف') + '</b>الحالة</div><div class="aj-stat"><b>' + esc(used + ' / ' + limit) + '</b>المستخدم اليوم</div><div class="aj-stat"><b>' + esc(Number(a.memberThreshold) > 0 ? Number(a.memberThreshold) : 'بدون حد') + '</b>حد الأعضاء</div><div class="aj-stat"><b>' + esc(history.length) + '</b>سجل محفوظ</div></div></div>' +
-    '<div class="aj-grid"><section class="aj-card"><h3>الإعدادات</h3><div class="aj-form"><label><input id="ajEnabledWeb" type="checkbox" ' + (a.enabled ? 'checked' : '') + '> تفعيل المعالجة التلقائية</label><label>الحد اليومي<input id="ajLimitWeb" type="number" min="0" max="100" value="' + esc(a.dailyLimit || 0) + '"></label><label>تخطي المجموعة إذا تجاوزت<input id="ajThresholdWeb" type="number" min="0" max="100000" value="' + esc(a.memberThreshold || 0) + '"> عضواً</label><label><input id="ajRequestWeb" type="checkbox" ' + (a.requireJoinRequest ? 'checked' : '') + '> استخدم طلب الانضمام عند الحاجة</label><label><input id="ajNotifyWeb" type="checkbox" ' + (a.notifyTelegram ? 'checked' : '') + '> أرسل نتيجة العملية إلى Telegram</label><button class="btn btn-p" onclick="saveAutoJoinFromWeb()">💾 حفظ الإعدادات</button><div id="ajSettingsStatus" class="aj-help"></div></div></section>' +
-    '<section class="aj-card"><h3>معالجة رابط من المتصفح</h3><div class="aj-help">يمكنك تجربة رابط واحد أو عدة روابط في النص. سيُحفظ كل قرار في السجل مع اسم المجموعة ومعرّفها وعدد أعضائها وسبب التخطي أو الفشل.</div><div class="aj-form"><textarea id="ajLinkInput" placeholder="https://chat.whatsapp.com/xxxxxxxx">' + esc(window.AJ_DRAFT || '') + '</textarea><label>جلسة WhatsApp<select id="ajPhoneWeb">' + autoJoinPhoneOptions() + '</select></label><div class="aj-actions"><button class="btn btn-p" onclick="processAutoJoinFromWeb()">▶ معالجة الرابط</button><button class="btn btn-s" onclick="clearAutoJoinInput()">مسح</button></div><div id="ajProcessStatus" class="aj-help"></div></div></section></div>' +
-    '<section class="aj-card"><div class="row" style="justify-content:space-between;flex-wrap:wrap"><div><h3>سجل روابط الدعوة</h3><div class="aj-help">السجل مستقل عن إعدادات السياسة ويعرض النتائج الصريحة: joined أو pending أو skipped أو failed.</div></div><div class="aj-actions"><select id="ajStatusFilter" onchange="setAutoJoinStatus(this.value)"><option value="">كل الحالات</option><option value="joined" ' + (AJ.status === 'joined' ? 'selected' : '') + '>joined · تم الانضمام</option><option value="pending" ' + (AJ.status === 'pending' ? 'selected' : '') + '>pending · معلّق</option><option value="skipped" ' + (AJ.status === 'skipped' ? 'selected' : '') + '>skipped · تم التخطي</option><option value="failed" ' + (AJ.status === 'failed' ? 'selected' : '') + '>failed · فشل</option></select><button class="btn btn-d btn-sm" onclick="clearAutoJoinFromWeb()">مسح السجل</button></div></div>' + autoJoinHistoryHtml() + '</section></div>';
-}
-function clearAutoJoinInput(){ const input=document.getElementById('ajLinkInput'); if(input) input.value=''; }
-function setAutoJoinStatus(value){ AJ.status=String(value||''); renderAutoJoin(document.getElementById('view')); }
-async function saveAutoJoinFromWeb(){
-  const status = document.getElementById('ajSettingsStatus');
-  try {
-    const out = await api('/api/wa/auto-join', { enabled:document.getElementById('ajEnabledWeb').checked, dailyLimit:Number(document.getElementById('ajLimitWeb').value), memberThreshold:Number(document.getElementById('ajThresholdWeb').value), requireJoinRequest:document.getElementById('ajRequestWeb').checked, notifyTelegram:document.getElementById('ajNotifyWeb').checked });
-    AJ.settings = out; if (status) status.textContent = '✅ تم حفظ الإعدادات'; renderAutoJoin(document.getElementById('view'));
-  } catch (error) { if (status) status.textContent = '❌ ' + error.message; }
-}
-async function processAutoJoinFromWeb(){
-  const textEl = document.getElementById('ajLinkInput');
-  const status = document.getElementById('ajProcessStatus');
-  const text = textEl?.value?.trim() || '';
-  if (!text) { if (status) status.textContent = '❌ الصق رابط دعوة أولاً'; return; }
-  window.AJ_DRAFT = text;
-  try {
-    const out = await api('/api/wa/auto-join/process', { text, phoneNumber:document.getElementById('ajPhoneWeb')?.value || '' });
-    const results = [...(out.accepted || []), ...(out.skipped || []), ...(out.failed || [])];
-    const summary = results.map((row) => autoJoinStatusLabel(row.status || (out.accepted?.includes(row) ? 'joined' : 'failed'))).join('، ') || 'لا توجد روابط صالحة في النص';
-    if (status) status.textContent = '✅ النتيجة: ' + summary;
-    await loadAutoJoinData();
-    window.AJ_DRAFT = '';
-  } catch (error) { if (status) status.textContent = '❌ ' + error.message; }
-}
-async function clearAutoJoinFromWeb(){
-  if (!confirm('مسح سجل روابط الانضمام لهذا الحساب؟')) return;
-  try { await api('/api/wa/auto-join/history/clear', {}); AJ.history=[]; renderAutoJoin(document.getElementById('view')); }
-  catch (error) { toast('❌ ' + error.message); }
-}
-
 function renderDashboard(v){
  const active=ST.rules.filter(r=>r.isActive!==false && r.enabled!==false).length;
- const entries=[['rules','📋 قواعد التحويل',ST.rules.length+' قاعدة · '+active+' مفعلة تقريباً'],['channels','📺 القنوات',ST.channels.length+' قناة'],['groups','👥 المجموعات','إدارة المجموعات'],['members','👥 مركز الأعضاء','القوائم والمهام'],['replies','💬 الردود التلقائية','إدارة الردود'],['autoJoin','🔗 الانضمام التلقائي','الإعدادات وسجل روابط الدعوة'],['messages','✉️ الرسائل','الإعدادات والإرسال الجماعي'],['mymsgs','📨 رسائلي','ميزات الرقم'],['ai','✦ الذكاء','النماذج والإعدادات']];
+ const entries=[['rules','📋 قواعد التحويل',ST.rules.length+' قاعدة · '+active+' مفعلة تقريباً'],['channels','📺 القنوات',ST.channels.length+' قناة'],['groups','👥 المجموعات',ST.groups.length+' مجموعة'],['members','👥 مركز الأعضاء','القوائم والمهام'],['replies','💬 الردود التلقائية','إدارة الردود'],['messages','✉️ الرسائل','الإعدادات والإرسال الجماعي'],['mymsgs','📨 رسائلي','ميزات الرقم'],['ai','✦ الذكاء','النماذج والإعدادات']];
  const q=Q.trim().toLowerCase(), visible=entries.filter(x=>!q||x.slice(1).join(' ').toLowerCase().includes(q));
  v.innerHTML='<div class="msg-hero"><div><h2>لوحة التحكم</h2><p>حالة واتساب: '+(ST.waConnected?'متصل':'غير متصل')+' · ملخص البيانات المحمّلة</p></div><button class="btn btn-s" onclick="load()">↻ تحديث</button></div><div class="msg-grid">'+visible.map(x=>'<button type="button" class="msg-panel dash-card" data-go="'+x[0]+'"><strong>'+esc(x[1])+'</strong><small>'+esc(x[2])+'</small></button>').join('')+'</div>'+(visible.length?'':'<div class="empty">لا توجد أقسام مطابقة</div>');
  v.querySelectorAll('[data-go]').forEach(button=>button.addEventListener('click',()=>{Q='';document.getElementById('srchIn').value='';selectTab(button.dataset.go)}));
@@ -1792,8 +1661,7 @@ function renderRules(v){
     '<div class="card"><div class="row">' +
     '<div class="grow" onclick="openRuleSheet(\\''+r.id+'\\')" style="cursor:pointer">' +
     '<div class="nm">' + esc(r.name) + '</div>' +
-    '<div class="meta">📥 ' + r.sources.length + ' مصدر ← 📤 ' +
-    esc((r.destinations || (r.destination ? [r.destination] : [])).map(nameOf).join(' + ')) +
+    '<div class="meta">📥 ' + r.sources.length + ' مصدر ← 📤 ' + esc(nameOf(r.destination)) +
     (r.sourceNumber ? ' · 📱 ' + esc(r.sourceNumber) : "") + '</div>' +
     '<div class="chips">' +
     (r.blockLinks?'<span class="chip">🚫 روابط</span>':"") +
@@ -1815,36 +1683,26 @@ async function toggleRule(id, on){
 // ─── القنوات ────────────────────────────────────────────────────
 function renderChannels(v){
   const items = filt(ST.channels);
-  let html = '<div class="sechead"><span class="t">القنوات المحفوظة (' + ST.channels.length + ')</span><button class="btn btn-p" id="addChannelLink">＋ إضافة قناة برابط</button></div>';
+  let html = '<div class="sechead"><span class="t">القنوات المحفوظة (' + ST.channels.length + ')</span></div>';
   if (!items.length) {
     html += '<div class="empty"><div class="big">📺</div>لا توجد قنوات' + (Q?' مطابقة للبحث':'') + '<br>الصق رابط قناة واتساب في البحث بالأعلى لإضافتها</div>';
   } else {
     html += items.map(c =>
       '<div class="card"><div class="row">' +
-      '<div class="avatar" data-jid="'+esc(c.id)+'" data-phone="'+esc(c.phoneNumber||'')+'">📺</div>' +
+      '<div class="avatar" data-jid="'+esc(c.id)+'">📺</div>' +
       '<div class="grow"><div class="nm">' + esc(c.name) + '</div>' +
       '<div class="meta">📺 قناة واتساب</div></div>' +
-      '<button class="btn btn-d btn-ic" onclick="delChannel(\\''+esc(c.id)+'\\',\\''+esc(c.phoneNumber||'')+'\\')">🗑</button>' +
+      '<button class="btn btn-d btn-ic" onclick="delChannel(\\''+esc(c.id)+'\\')">🗑</button>' +
       '</div></div>'
     ).join("");
   }
   v.innerHTML = html;
-  v.querySelector('#addChannelLink')?.addEventListener('click', addChannelFromLink);
   lazyPics();
 }
 
-async function addChannelFromLink(){
-  const input = window.prompt('الصق رابط قناة WhatsApp، ويمكن أن يحتوي على query parameters:', 'https://whatsapp.com/channel/');
-  if (!input?.trim()) return;
-  Q = input.trim();
-  const search = document.getElementById('srchIn');
-  if (search) search.value = Q;
-  await previewChannel(Q);
-}
-
-async function delChannel(id, phoneNumber=''){
+async function delChannel(id){
   if (!confirm("حذف هذه القناة من قائمتك؟")) return;
-  try { await api("/api/fw/channel/delete", { id, phoneNumber: phoneNumber || null }); toast("🗑 تم حذف القناة"); await load(); }
+  try { await api("/api/fw/channel/delete", { id }); toast("🗑 تم حذف القناة"); await load(); }
   catch(e){ toast("❌ "+e.message); }
 }
 
@@ -1852,8 +1710,8 @@ async function delChannel(id, phoneNumber=''){
 function renderGroups(v){
   const all = Array.isArray(ST.groups) ? ST.groups : [];
   const pinned = new Set(Array.isArray(ST.groupsPinned) ? ST.groupsPinned : []);
-  const connectedNumbers = (ST.numbers || []).map(n => String(n).replace(/\\D/g, ""));
-  const isConnected = g => ST.waConnected && (g.phoneNumber ? connectedNumbers.includes(String(g.phoneNumber).replace(/\\D/g, "")) : connectedNumbers.length === 1);
+  const connectedNumbers = (ST.numbers || []).map(n => String(n).replace(/\D/g, ""));
+  const isConnected = g => ST.waConnected && (g.phoneNumber ? connectedNumbers.includes(String(g.phoneNumber).replace(/\D/g, "")) : connectedNumbers.length === 1);
   let items = filt(all);
   if (GROUP_FILTER === "connected") items = items.filter(isConnected);
   if (GROUP_FILTER === "pinned") items = items.filter(g => pinned.has(g.id));
@@ -1878,9 +1736,9 @@ function renderGroups(v){
   } else {
     html += '<div class="gc-list">'+items.map(g=>{
       const live = isConnected(g);
-      const phone = g.phoneNumber ? '+'+String(g.phoneNumber).replace(/\\D/g,'') : 'الرقم يُحدّد عند الاتصال';
+      const phone = g.phoneNumber ? '+'+String(g.phoneNumber).replace(/\D/g,'') : 'الرقم يُحدّد عند الاتصال';
       return '<article class="gc-card" data-card="'+esc(g.id)+'"><div class="gc-head" data-toggle="1" role="button" tabindex="0" aria-expanded="false">' +
-        '<span class="gc-pic avatar" data-jid="'+esc(g.id)+'" data-phone="'+esc(g.phoneNumber||'')+'">👥</span><span class="gc-meta"><span class="gc-name">'+esc(g.name||'مجموعة بلا اسم')+'</span><span class="gc-sub"><span class="gc-count">'+(g.members?esc(g.members)+' عضو':'عدد الأعضاء غير متاح')+'</span><span>·</span><span>'+esc(phone)+'</span></span></span>' +
+        '<span class="gc-pic avatar" data-jid="'+esc(g.id)+'">👥</span><span class="gc-meta"><span class="gc-name">'+esc(g.name||'مجموعة بلا اسم')+'</span><span class="gc-sub"><span class="gc-count">'+(g.members?esc(g.members)+' عضو':'عدد الأعضاء غير متاح')+'</span><span>·</span><span>'+esc(phone)+'</span></span></span>' +
         '<span class="gc-head-actions"><button class="gc-pin '+(pinned.has(g.id)?'on':'')+'" data-pin="1" title="'+(pinned.has(g.id)?'إلغاء التثبيت':'تثبيت المجموعة')+'">'+(pinned.has(g.id)?'★':'☆')+'</button><span class="gc-status '+(live?'':'off')+'"><i></i><span>'+(live?'جاهزة':'غير جاهزة')+'</span></span><span class="gc-caret">⌄</span></span></div>' +
         '<div class="gc-body"><div class="gc-actions"><button class="gc-act chat" data-act="chat"><b>💬</b> فتح الدردشة</button><button class="gc-act manage" data-act="details"><b>⚙️</b> التفاصيل والإدارة</button><button class="gc-act" data-act="guard"><b>🛡️</b> الحماية والتحذيرات</button><button class="gc-act" data-act="docs"><b>📖</b> أوامر المجموعة</button></div></div></article>';
     }).join('')+'</div>';
@@ -1905,16 +1763,7 @@ function renderGroups(v){
 }
 function openGroupChat(groupId){
   const group = (ST.groups || []).find(item => item.id === groupId);
-  // ChatUI.open has an object contract.  Passing positional arguments leaves
-  // jid undefined and makes the chat silently refuse to open.  Prefer the
-  // number stored with the group; a single connected number is a safe legacy
-  // fallback for old rows that predate per-number binding.
-  const phoneNumber = group?.phoneNumber || ((ST.numbers || []).length === 1 ? ST.numbers[0] : "");
-  if (window.ChatUI) window.ChatUI.open({
-    jid: group?.id || groupId,
-    name: group?.name || groupId,
-    phoneNumber,
-  });
+  if (window.ChatUI) window.ChatUI.open(groupId, group?.name || "", group?.phoneNumber || "");
   else toast("❌ واجهة المحادثة لم تُحمَّل — حدّث الصفحة");
 }
 
@@ -2059,7 +1908,7 @@ function renderGroupDetails(){
     '<div class="group-detail-block"><div class="group-detail-title">فلتر الكلمات الممنوعة</div>' +
     '<label class="group-message-toggle"><input id="bannedWordsEnabled" type="checkbox" style="width:18px;height:18px;margin:0" '+
     (detail.groupMessages?.bannedWordsEnabled?"checked":"")+'><span>تفعيل فلتر الكلمات السيئة العربية والإنجليزية</span></label>' +
-    '<div class="fld"><label for="bannedWords">الكلمات والعبارات الممنوعة الإضافية (اختياري)</label><textarea id="bannedWords" maxlength="2000" placeholder="كلمة أو عبارة في كل سطر">'+
+    '<div class="fld"><label for="bannedWords">كلمات إضافية للمجموعة (اختياري)</label><textarea id="bannedWords" maxlength="2000" placeholder="كلمة أو عبارة في كل سطر">'+
     esc((detail.groupMessages?.bannedWords||[]).join("\\n"))+'</textarea><div class="meta">القاعدة العربية والإنجليزية المدمجة تعمل تلقائياً عند التفعيل. أضف حتى 50 كلمة أو عبارة اختيارية، سطراً لكل بند. الفلتر يعتمد على الكلمات لا السياق، وقد يخطئ أو يفوّت بعض الصيغ.</div></div>' +
     '<div class="fld"><label for="bannedWordWarningMessage">رسالة التنبيه عند تعذّر الحذف</label><textarea id="bannedWordWarningMessage" maxlength="1000" placeholder="مثال: الرجاء الالتزام بقواعد المجموعة">'+
     esc(detail.groupMessages?.bannedWordWarningMessage||"")+'</textarea></div>' +
@@ -2621,28 +2470,25 @@ async function sendGroupMessage(){
 function lazyPics(){
   document.querySelectorAll(".avatar[data-jid]").forEach(async el=>{
     const jid = el.dataset.jid;
-    const phone = el.dataset.phone || '';
-    const cacheKey = jid + '|' + phone;
-    if (picCache[cacheKey] === null) return;
-    if (picCache[cacheKey]) { el.innerHTML = '<img src="'+picCache[cacheKey]+'">'; return; }
+    if (picCache[jid] === null) return;
+    if (picCache[jid]) { el.innerHTML = '<img src="'+picCache[jid]+'">'; return; }
     try {
-      const r = await api("/api/fw/pic?jid=" + encodeURIComponent(jid) + "&phoneNumber=" + encodeURIComponent(phone));
-      picCache[cacheKey] = r.url || null;
+      const r = await api("/api/fw/pic?jid=" + encodeURIComponent(jid) + "&token=" + TOKEN);
+      picCache[jid] = r.url || null;
       if (r.url) el.innerHTML = '<img src="'+r.url+'" onerror="this.remove()">';
-    } catch(e){ picCache[cacheKey] = null; }
+    } catch(e){ picCache[jid] = null; }
   });
 }
 
-
 // ─── شاشة إنشاء/تعديل قاعدة ─────────────────────────────────────
-let SHEET = { srcSel:[], dstSel:[], flags:{}, editing:null, num:null };
+let SHEET = { srcSel:[], dst:null, flags:{}, editing:null, num:null };
 
 function openRuleSheet(ruleId){
   const r = ruleId ? ST.rules.find(x=>x.id===ruleId) : null;
   SHEET = {
     editing: r ? r.id : null,
-    srcSel: r ? [...(r.sources || [])] : [],
-    dstSel: r ? [...(r.destinations || (r.destination ? [r.destination] : []))] : [],
+    srcSel: r ? [...r.sources] : [],
+    dst: r ? r.destination : null,
     num: r ? r.sourceNumber : (ST.numbers[0] || null),
     flags: {
       blockLinks: !!r?.blockLinks, blockImages: !!r?.blockImages,
@@ -2684,16 +2530,16 @@ function drawSheet(){
     ).join("") : '<div class="it" style="color:var(--mut)">لا توجد عناصر — أضف قنوات أو حدّث المجموعات أولاً</div>') +
     '</div></div>' +
 
-    '<div class="fld"><label>📤 المستلمون — اختر واحداً أو أكثر بعلامات الصح (' + SHEET.dstSel.length + ' محدد)</label>' +
+    '<div class="fld"><label>📤 الوجهة — اختر واحدة</label>' +
     '<input type="text" placeholder="🔍 فلترة سريعة…" oninput="filterPick(this,\\'dstPick\\')" style="margin-bottom:8px">' +
     '<div class="pick" id="dstPick">' +
     (dstAll.length ? dstAll.map(x =>
-      '<div class="it '+(SHEET.dstSel.includes(x.id)?"sel":"")+'" data-nm="'+esc((x.name||"").toLowerCase())+'" onclick="togDst(\\''+esc(x.id)+'\\')">' +
+      '<div class="it '+(SHEET.dst===x.id?"sel":"")+'" data-nm="'+esc((x.name||"").toLowerCase())+'" onclick="SHEET.dst=\\''+esc(x.id)+'\\';drawSheet()">' +
       '<span class="chk">✓</span>' + (x._t==="ch"?"📺 ":"👥 ") + esc(x.name) + '</div>'
     ).join("") : '<div class="it" style="color:var(--mut)">لا توجد عناصر</div>') +
     '</div>' +
-    '<div style="margin-top:8px"><input type="text" id="dstPhones" placeholder="👤 أرقام أشخاص مباشرة، افصل بينها بفاصلة أو مسافة" value="' +
-    SHEET.dstSel.filter(id=>String(id).endsWith("@s.whatsapp.net")).map(id=>esc(id.split("@")[0])).join(", ") + '" oninput="dstFromPhones(this.value)"></div></div>' +
+    '<div style="margin-top:8px"><input type="text" id="dstPhone" placeholder="👤 أو رقم شخص مباشرة: 9665XXXXXXXX" value="' +
+    (SHEET.dst && SHEET.dst.endsWith("@s.whatsapp.net") ? esc(SHEET.dst.split("@")[0]) : "") + '" oninput="dstFromPhone(this.value)"></div></div>' +
 
     '<div class="fld"><label>⚙️ خيارات التحويل</label><div class="flags">' +
     flagBtn("blockLinks","🚫 حذف الروابط") + flagBtn("noForward","↩️ بدون علامة توجيه") +
@@ -2718,16 +2564,9 @@ function togSrc(id){
   if (i>=0) SHEET.srcSel.splice(i,1); else SHEET.srcSel.push(id);
   drawSheet();
 }
-function togDst(id){
-  const i = SHEET.dstSel.indexOf(id);
-  if (i >= 0) SHEET.dstSel.splice(i, 1); else SHEET.dstSel.push(id);
-  drawSheet();
-}
-function dstFromPhones(value){
-  const phones = String(value || '').split(/[,،\\s]+/).map(x=>x.replace(/\\D/g,''))
-    .filter(x=>x.length >= 7 && x.length <= 15);
-  const nonPrivate = SHEET.dstSel.filter(id=>!String(id).endsWith("@s.whatsapp.net"));
-  SHEET.dstSel = [...new Set([...nonPrivate, ...phones.map(x=>x+"@s.whatsapp.net")])];
+function dstFromPhone(v){
+  const d = v.replace(/\\D/g,"");
+  if (d.length >= 7) SHEET.dst = d + "@s.whatsapp.net";
 }
 function filterPick(inp, pickId){
   const q = inp.value.trim().toLowerCase();
@@ -2739,21 +2578,19 @@ function filterPick(inp, pickId){
 async function saveRule(){
   const name = document.getElementById("ruleName")?.value?.trim() || "";
   if (!SHEET.srcSel.length) return toast("⚠️ اختر مصدراً واحداً على الأقل");
-  if (!SHEET.dstSel.length) return toast("⚠️ اختر مستلماً واحداً على الأقل");
+  if (!SHEET.dst) return toast("⚠️ اختر وجهة");
   try {
-    const route = {
-      sources: SHEET.srcSel,
-      destinations: SHEET.dstSel,
-      // Compatibility for older server processes and imported rules.
-      destination: SHEET.dstSel[0],
-      sourceNumber: SHEET.num,
-      ...SHEET.flags, ...(name ? {name} : {}),
-    };
     if (SHEET.editing) {
-      await api("/api/fw/rule/update", { id: SHEET.editing, patch: route });
+      await api("/api/fw/rule/update", { id: SHEET.editing, patch: {
+        sources: SHEET.srcSel, destination: SHEET.dst, sourceNumber: SHEET.num,
+        ...SHEET.flags, ...(name ? {name} : {}),
+      }});
       toast("✅ تم حفظ التعديلات");
     } else {
-      await api("/api/fw/rule/create", route);
+      await api("/api/fw/rule/create", {
+        sources: SHEET.srcSel, destination: SHEET.dst, sourceNumber: SHEET.num,
+        ...SHEET.flags, ...(name ? {name} : {}),
+      });
       toast("✅ تم إنشاء القاعدة");
     }
     closeSheet(); await load();

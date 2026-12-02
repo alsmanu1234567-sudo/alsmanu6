@@ -24,10 +24,12 @@ test('سوكت واحد فقط أثناء الربط (منع «جاري تسجي
   assert.match(seg, /Date\.now\(\) - s\.sockAt < 120e3/);
 });
 
-test('تنبيه واضح إذا لم يكتمل الربط بعد دقيقتين', () => {
-  assert.match(seg, /\[PAIRING-STUCK\]/);
-  assert.match(seg, /connect_pairing/);
-  assert.match(seg, /\}, 12e4\)/);
+test('الكود المنتهي يُغلق الجلسة ويطلب كوداً جديداً', () => {
+  assert.match(seg, /\[PAIRING-EXPIRE\]/);
+  assert.match(seg, /_PAIRING_CODE_TTL_MS \+ _PAIRING_CODE_GRACE_MS/);
+  assert.match(idx, /event: "code-expired"/);
+  assert.match(idx, /statusCode: 408/);
+  assert.match(seg, /_expirePairingSession\(sessKey, st\)/);
 });
 
 // ── v8.16.6: إصدار WhatsApp Web + ساعة السيرفر + جلسات تالفة ──
@@ -73,11 +75,11 @@ test('الجلسة الميتة 401 تُنقل خارج مجلد الجلسات 
   assert.match(idx, /_quarantineAuth\(sessKey, "401"\)/);
 });
 
-// ── v8.16.8: انتقال تلقائي لـQR + سجل تشخيص على القرص ──
-test('فشل الكود مرتين ⇒ انتقال تلقائي للربط بـQR', () => {
-  assert.match(seg, /\[PAIRING-FALLBACK-QR\]/);
-  assert.match(seg, /cur\.pairFails >= 2/);
-  assert.match(seg, /_connectQr\(sessKey, chatId, userId\)/);
+// ── v8.19.0: 515 غير مسجّل = جلسة ميتة، لا QR فوق نفس المفاتيح ──
+test('515 بلا تسجيل يحجر الجلسة ويطلب محاولة pairing جديدة', () => {
+  assert.match(seg, /\[PAIRING-515-UNREGISTERED\]/);
+  assert.match(seg, /_failPairingSession\(sessKey, cur, \{ statusCode: 515/);
+  assert.doesNotMatch(seg, /\[PAIRING-FALLBACK-QR\]/);
 });
 
 test('سجل تشخيص الربط يُكتب على القرص', () => {
@@ -102,16 +104,17 @@ test('إعادة طلب الكود على نفس السوكت (لا تفكيك �
   assert.doesNotMatch(seg, /retrying with fresh socket/);
 });
 
-test('المشرف لا يلمس سوكت الربط أثناء إدخال الكود', () => {
+test('المشرف يحمي الكود الساري وينهي الكود المنتهي دون إعادة استخدامه', () => {
   assert.match(idx, /\[PAIRING-GRACE\]/);
-  assert.match(idx, /st0\.pairingCode && Date\.now\(\) - \(st0\.codeAt \|\| 0\) < 150e3/);
+  assert.match(idx, /_PAIRING_CODE_TTL_MS = 60e3/);
+  assert.match(idx, /_expirePairingSession\(key, st0\)/);
 });
 
-// ── v8.17.1: الدروس من alsmanu5 (المشروع القديم) ──
-test('لا نلغي كود المستخدم بمرور الوقت (سلوك alsmanu5 الناجح)', () => {
-  assert.match(idx, /\[PAIRING-LEARN-ALSMANU5\]/);
-  assert.match(idx, /return !cur\?\.pairingCode;/);
-  assert.doesNotMatch(idx, /Date\.now\(\) - \(cur\.codeAt \|\| 0\)\) > 45e3/);
+// ── v8.19.0: منع الكود القديم وإظهار سبب الرفض ──
+test('لا يُعاد استخدام كود منتهي أو جلسة pairing قديمة', () => {
+  assert.match(idx, /\[PAIRING-CODE-LIFETIME\]/);
+  assert.match(idx, /return !cur\?\.pairingCode \|\| _pairingCodeExpired\(cur\);/);
+  assert.match(idx, /\[PAIRING-STALE-GUARD\]/);
 });
 
 test('QR يُرسل فقط عند الطلب الصريح (مش تلقائياً عند الإقلاع)', () => {
@@ -120,9 +123,11 @@ test('QR يُرسل فقط عند الطلب الصريح (مش تلقائياً
   assert.match(idx, /qrRequested: true, \/\/ \[QR-ON-DEMAND\]/);
 });
 
-test('الكود المعروض هو نفسه المرسل (كود محلي Crockford)', () => {
-  assert.match(idx, /const _CROCKFORD = "123456789ABCDEFGHJKLMNPQRSTVWXYZ"/);
-  assert.match(idx, /sock\.requestPairingCode\(phone, custom\)/);
+test('الكود الرسمي يُطبَّع ويُعرض بتنسيق واضح دون توليد كود مخصص', () => {
+  assert.match(idx, /function _normalizePairingCode\(raw\)/);
+  assert.match(idx, /function _displayPairingCode\(raw\)/);
+  assert.match(idx, /sock\.requestPairingCode\(phone\)/);
+  assert.doesNotMatch(idx, /sock\.requestPairingCode\(phone, custom\)/);
 });
 
 // ── v8.18.0: دروس بوت STEAM ──

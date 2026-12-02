@@ -32,10 +32,6 @@ function canonicalJid(jid) {
   let user = raw.slice(0, at);
   const server = raw.slice(at + 1).toLowerCase();
   if (server === "bot") return `${user}@bot`;
-  if (server === "c.us" || server === "s.whatsapp.net") {
-    user = user.replace(/:\d+$/, "");
-    return `${user}@s.whatsapp.net`;
-  }
   return `${user}@${server}`;
 }
 

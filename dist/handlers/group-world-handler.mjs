@@ -14,11 +14,6 @@ import {
 } from "../services/groups/group-world-service.mjs";
 
 let _deps = {};
-// This module is a helper used by groups-handler, not an independently
-// registered plugin. Expose the common dependency hook for discovery tools.
-export function setDeps(deps = {}) {
-  _deps = { ..._deps, ...deps };
-}
 const groupWorldService = new Proxy(defaultGroupWorldService, {
   get(target, property) {
     const source = _deps.groupWorldServiceOverride || target;

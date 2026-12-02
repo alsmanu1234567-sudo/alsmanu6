@@ -274,12 +274,7 @@ function entryFor(jid, msg, { sock = null, groupName = null, tsOverride = null }
     replyPreview: ctx?.quotedMessage ? (textOf(ctx.quotedMessage) || classifyMessage(ctx.quotedMessage).type) : null,
     // 0 لا شيء · 1 أُرسلت · 2 وصلت · 3 قُرئت · 4 شُغّلت
     ack: typeof msg?.status === "number" ? msg.status : msg?.key?.fromMe ? 1 : 0,
-    // Text replies are stored in a compact Baileys-compatible shape. The
-    // reply metadata above remains available, while quoted payloads and other
-    // transient context are not retained as part of the text message itself.
-    raw: cls.type === "text"
-      ? { ...msg, message: { conversation: textOf(rawMessage) || "" } }
-      : msg,
+    raw: msg,
   };
 }
 
@@ -295,20 +290,16 @@ export function recordMessage(uid, jid, msg, { sock = null, groupName = null } =
     const map = bucket(uid);
     let chat = map.get(chatJid);
     if (!chat) {
-      chat = { name: groupName || null, number: null, sock, socks: new Map(), msgs: [] };
+      chat = { name: groupName || null, number: null, sock, msgs: [] };
       map.set(chatJid, chat);
     }
     if (groupName) chat.name = groupName;
     if (sock) {
       chat.sock = sock;
       try {
-        if (!(chat.socks instanceof Map)) chat.socks = new Map();
         const sid = sock?.user?.id || "";
-        const num = String(sid).split(":")[0].split("@")[0].replace(/\D/g, "");
-        if (num) {
-          chat.number = num;
-          chat.socks.set(num, sock);
-        }
+        const num = String(sid).split(":")[0].split("@")[0];
+        if (num) chat.number = num;
       } catch { }
     }
     const id = String(msg.key.id);
@@ -351,19 +342,7 @@ export function listMessages(uid, jid, limit = 80) {
   try {
     const chat = bucket(uid).get(canonJid(jid));
     if (!chat) return [];
-    // Incoming media-only rows are not part of the text group-chat history;
-    // keep outgoing media metadata visible for delivery acknowledgements and
-    // the developer audit surface. Rich raw media remains internal.
-    return chat.msgs
-      .filter((entry) => Boolean(String(entry?.text || '').trim()) || entry?.fromMe === true)
-      .slice(-Math.max(1, limit))
-      .map(({ raw, ...rest }) => {
-        if (String(rest.text || '').trim()) {
-          const { hasMedia: _hasMedia, ...textEntry } = rest;
-          return { ...textEntry, time: fmtTime(textEntry.ts) };
-        }
-        return { ...rest, time: fmtTime(rest.ts) };
-      });
+    return chat.msgs.slice(-Math.max(1, limit)).map(({ raw, ...rest }) => ({ ...rest, time: fmtTime(rest.ts) }));
   } catch { return []; }
 }
 
@@ -408,14 +387,8 @@ export function groupInfo(uid, jid) {
 }
 
 /** السوكت الذي استقبل رسائل هذه المجموعة (لتنزيل الوسائط). */
-export function sockFor(uid, jid, phoneNumber = "") {
-  try {
-    const chat = bucket(uid).get(canonJid(jid));
-    if (!chat) return null;
-    const phone = String(phoneNumber || "").replace(/\D/g, "");
-    if (phone && chat.socks instanceof Map) return chat.socks.get(phone) || null;
-    return chat.sock || null;
-  } catch { return null; }
+export function sockFor(uid, jid) {
+  try { return bucket(uid).get(canonJid(jid))?.sock || null; } catch { return null; }
 }
 
 /** كل المحادثات المسجّلة (للاختيار السريع). */

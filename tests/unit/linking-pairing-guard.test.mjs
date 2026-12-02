@@ -52,7 +52,8 @@ test("تأكيد فوري عند طلب الكود + سجل تشخيص", () => {
 test("جلسة الربط بالرقم لا تُرسل QR", () => {
   assert.match(src, /\[FIX-PAIRING-NO-QR\]/);
   assert.match(src, /if \(cur\.phoneNumber \|\| cur\.state === "pairing_pending"\)/);
-  assert.match(src, /ageMs: _codeAge/);
+  assert.match(src, /ageMs: _pairingCodeAge\(cur\)/);
+  assert.match(src, /_pairingCodeExpired\(cur\)/);
 });
 
 test("سقف صور QR = 4 ثم توقف", () => {
@@ -67,9 +68,10 @@ test("المشرف يعيد جلسة الربط بالكود لا بـQR", () =>
   assert.match(src, /if \(_isCancelledKey\(key\)\) \{ sessions\.delete\(key\); continue; \}/);
 });
 
-test("إعادة المحاولة تطلب كوداً جديداً عند انتهاء صلاحيته", () => {
+test("انتهاء الكود يغلق جلسة pairing ولا يعيد استخدام الكود", () => {
   assert.match(src, /cur\.codeAt = Date\.now\(\)/);
-  assert.match(src, /!cur\.pairingCode \|\| \(Date\.now\(\) - \(cur\.codeAt \|\| 0\) > 45e3\)/);
+  assert.match(src, /_PAIRING_CODE_TTL_MS = 60e3/);
+  assert.match(src, /_expirePairingSession\(sessKey, cur\)/);
   assert.match(src, /cur\.codeReq > 5/);
 });
 

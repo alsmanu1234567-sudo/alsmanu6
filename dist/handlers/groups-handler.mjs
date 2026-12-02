@@ -1569,8 +1569,7 @@ export async function webGuardKickOffenders(userId, groupId, phoneNumber = null)
 export async function webResolveActiveSocket(userId, phoneNumber = null) {
   for (const sock of findSockets(String(userId))) {
     if (!socketMatchesPhone(sock, phoneNumber)) continue;
-    const identity = sock?.user?.id || sock?.user?.pn || sock?.user?.phoneNumber || sock?.user?.jid;
-    if (identity && typeof sock.sendMessage === "function") return sock;
+    if (sock?.user?.id && typeof sock.sendMessage === "function") return sock;
   }
   return null;
 }

@@ -1,7 +1,7 @@
 // tunnel.mjs — المصدر الوحيد للرابط العام
 // Cloudflare Quick Tunnel مجاني، HTTPS، بلا حساب وبلا إعداد يدوي.
 // لا نستخدم منافذ الاستضافة أو IP:PORT أو مزوداً احتياطياً آخر كرابط للمستخدم.
-import { chmodSync, copyFileSync, createWriteStream, existsSync, mkdirSync, renameSync, statSync, unlinkSync } from "node:fs";
+import { chmodSync, createWriteStream, existsSync, mkdirSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
@@ -13,12 +13,8 @@ const BIN_DIR = join(HERE, "..", "data", "bin");
 const BIN_PATH = join(BIN_DIR, "cloudflared");
 const PROVIDER = "cloudflare-quick-tunnel";
 const URL_RE = /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/i;
-// Slow/shared hosts can take a while to establish the first edge connection.
-// Retry sooner than the old ten-minute silence, while keeping health checks rare.
-const RETRY_MS = 60 * 1000;
+const RETRY_MS = 10 * 60 * 1000;
 const HEALTH_MS = 3 * 60 * 1000;
-const VERIFY_MS = 75 * 1000;
-const START_TIMEOUT_MS = 120 * 1000;
 const MAX_RECREATES_PER_HOUR = 3;
 
 let currentUrl = null;
@@ -57,14 +53,8 @@ function logOf(logger) {
   return (message) => {
     try {
       if (typeof logger === "function") logger(message);
-      else if (logger?.info) {
-        const text = String(message || "");
-        // The bot defaults to pino's warn level to keep hosting logs small.
-        // Surface tunnel failures at warn so a missing public link is diagnosable
-        // without requiring the owner to change Orihost's LOG_LEVEL setting.
-        if (/تعذر|فشل|لا يوجد|توقف|غير قابل|خطأ|error|failed|exited/i.test(text)) logger.warn?.(text);
-        else logger.info(text);
-      } else console.log(message);
+      else if (logger?.info) logger.info(message);
+      else console.log(message);
     } catch {}
   };
 }
@@ -122,48 +112,15 @@ function markRecreate() {
   return true;
 }
 
-const MIN_BINARY_BYTES = 10_000_000;
-
-function executableCloudflared(candidate, log) {
-  const file = String(candidate || "").trim();
-  if (!file) return null;
-  try {
-    if (!existsSync(file) || !statSync(file).isFile() || statSync(file).size <= MIN_BINARY_BYTES) return null;
-    try { chmodSync(file, 0o755); } catch {}
-    try {
-      if ((statSync(file).mode & 0o111) !== 0) return file;
-    } catch {}
-
-    // Some hosts check out tracked binaries as 0644 or mount the repository
-    // read-only. Copying to /tmp gives spawn a writable executable path without
-    // changing the public-link policy or requiring a package installation.
-    const runtime = join(process.env.TMPDIR || "/tmp", `cloudflared-${process.pid}`);
-    if (runtime !== file) {
-      copyFileSync(file, runtime);
-      chmodSync(runtime, 0o755);
-      if ((statSync(runtime).mode & 0o111) !== 0) return runtime;
-    }
-  } catch (error) {
-    try { log(`[PUBLIC-LINK] تعذر تجهيز cloudflared من ${file}: ${error?.message || error}`); } catch {}
-  }
-  return null;
-}
-
 async function ensureCloudflared(log) {
-  const candidates = [
-    process.env.CLOUDFLARED_PATH,
-    BIN_PATH,
-    process.env.BOT_SERVER_CONTROL_DIR ? join(process.env.BOT_SERVER_CONTROL_DIR, "bin", "cloudflared") : "",
-    process.env.BOT_SERVER_CONTROL_DIR ? join(process.env.BOT_SERVER_CONTROL_DIR, "cloudflared") : "",
-    join(HERE, "..", "bin", "cloudflared"),
-    "/usr/local/bin/cloudflared",
-    "/usr/bin/cloudflared",
-  ].filter(Boolean);
-  for (const candidate of candidates) {
-    const executable = executableCloudflared(candidate, log);
-    if (executable) return executable;
+  if (existsSync(BIN_PATH)) {
+    try {
+      if (statSync(BIN_PATH).size > 10_000_000) {
+        try { chmodSync(BIN_PATH, 0o755); } catch {}
+        return true;
+      }
+    } catch {}
   }
-
   mkdirSync(BIN_DIR, { recursive: true, mode: 0o700 });
   const asset = process.arch === "x64" ? "cloudflared-linux-amd64"
     : process.arch === "arm64" ? "cloudflared-linux-arm64"
@@ -181,10 +138,9 @@ async function ensureCloudflared(log) {
   try {
     await pipeline(Readable.fromWeb(response.body), createWriteStream(temporary, { mode: 0o700 }));
     renameSync(temporary, BIN_PATH);
-    const executable = executableCloudflared(BIN_PATH, log);
-    if (!executable) throw Error("ملف cloudflared الناتج غير قابل للتنفيذ");
+    chmodSync(BIN_PATH, 0o755);
     log(`[PUBLIC-LINK] تم تجهيز ${PROVIDER} مرة واحدة`);
-    return executable;
+    return true;
   } catch (error) {
     try { unlinkSync(temporary); } catch {}
     throw error;
@@ -221,14 +177,8 @@ function spawnCloudflared(port, log) {
   return new Promise(async (resolve) => {
     let proc;
     try {
-      const executable = await ensureCloudflared(log);
-      // Keep the command compatible with current cloudflared builds. The
-      // bundled build no longer accepts the old --protocol flag; its transport
-      // negotiation is automatic. IPv4 avoids a common container IPv6 failure.
-      proc = spawn(executable, [
-        "tunnel", "--no-autoupdate", "--edge-ip-version", "4",
-        "--url", `http://127.0.0.1:${port}`,
-      ], {
+      await ensureCloudflared(log);
+      proc = spawn(BIN_PATH, ["tunnel", "--no-autoupdate", "--url", `http://127.0.0.1:${port}`], {
         stdio: ["ignore", "pipe", "pipe"],
         env: { ...process.env, TUNNEL_ORIGIN_CERT: "" },
       });
@@ -240,9 +190,7 @@ function spawnCloudflared(port, log) {
 
     let done = false;
     let candidate = null;
-    let outputTail = "";
     let verifying = false;
-    let timer;
     const finish = (result) => {
       if (done) return;
       done = true;
@@ -255,7 +203,7 @@ function spawnCloudflared(port, log) {
     const verifyCandidate = async (url) => {
       if (verifying || done) return;
       verifying = true;
-      const ok = await verifyUntilReady(url, Date.now() + VERIFY_MS);
+      const ok = await verifyUntilReady(url, Date.now() + 25_000);
       if (ok) finish(url);
       else {
         verifying = false;
@@ -263,9 +211,7 @@ function spawnCloudflared(port, log) {
       }
     };
     const onData = (chunk) => {
-      const text = chunk.toString();
-      outputTail = `${outputTail}${text}`.slice(-12_000);
-      const match = outputTail.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
+      const match = chunk.toString().match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
       const url = validProviderUrl(match?.[0]);
       if (url && !candidate) {
         candidate = url;
@@ -274,18 +220,9 @@ function spawnCloudflared(port, log) {
     };
     proc.stdout?.on("data", onData);
     proc.stderr?.on("data", onData);
-    proc.once("error", (error) => {
-      log(`[PUBLIC-LINK] تعذر تشغيل cloudflared: ${error?.message || error}`);
-      finish(null);
-    });
-    proc.once("exit", (code, signal) => {
-      if (!done) {
-        const detail = outputTail.trim().split(/\r?\n/).slice(-2).join(" ").slice(0, 500);
-        log(`[PUBLIC-LINK] cloudflared توقف قبل جاهزية الرابط (code=${code ?? "?"}, signal=${signal || "?"})${detail ? `: ${detail}` : ""}`);
-      }
-      finish(null);
-    });
-    timer = setTimeout(() => finish(null), START_TIMEOUT_MS);
+    proc.once("error", () => finish(null));
+    proc.once("exit", () => finish(null));
+    const timer = setTimeout(() => finish(null), 90_000);
     timer.unref?.();
   });
 }

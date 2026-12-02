@@ -13,22 +13,6 @@ const STR = (v,max,name) => { const s=String(v ?? '').trim(); if(s.length>max) t
 const integer = (v,name) => { const n=Number(v || 0); if(!Number.isInteger(n)||n<0||n>100000) throw Error(`${name} غير صالح`);return n; };
 const safeUser = uid => String(uid).replace(/[^a-zA-Z0-9_-]/g,'_');
 const mediaRoot = uid => path.resolve('data/auto-reply-media',safeUser(uid));
-const IMAGE_MIME_EXT = Object.freeze({
-  'image/jpeg': '.jpg',
-  'image/png': '.png',
-  'image/webp': '.webp',
-  'image/gif': '.gif',
-  'image/avif': '.avif',
-  'image/bmp': '.bmp',
-});
-const IMAGE_EXT_MIME = Object.freeze(Object.fromEntries(Object.entries(IMAGE_MIME_EXT).map(([mime, ext]) => [ext, mime])));
-function imageUploadType(name, mime) {
-  const supplied = String(mime || '').trim().toLowerCase();
-  const ext = path.extname(String(name || '')).toLowerCase();
-  if (IMAGE_MIME_EXT[supplied]) return { mime: supplied, ext: IMAGE_MIME_EXT[supplied] };
-  if (IMAGE_EXT_MIME[ext]) return { mime: IMAGE_EXT_MIME[ext], ext };
-  return null;
-}
 function localMedia(uid, content) {
   if (!content.startsWith('local:')) throw Error('ارفع ملف الوسائط من جهازك');
   const full=path.resolve(content.slice(6)), root=mediaRoot(uid);
@@ -58,23 +42,15 @@ function normalizeReplyImage(uid, replyType, input, existing) {
   return normalizeImageRef(uid, raw);
 }
 export function validateWebReply(uid, input, existing = {}) {
-  const requestedTarget=String(input.target||'all').trim().toLowerCase();
-  const unknownTarget = requestedTarget === 'unknown' || requestedTarget === 'unknown-person' || requestedTarget === 'unknown_person';
-  if(!['all','self','specific','multiple'].includes(requestedTarget) && !unknownTarget) throw Error('الهدف غير صالح');
-  // Store one canonical value so the web test, live dispatcher, and older
-  // internal aliases all use the same unknown-person contract.
-  const target = unknownTarget ? 'unknown' : requestedTarget;
-  const trigger=STR(input.trigger,300,'المفتاح');
-  // An empty keyword is intentional for the unknown-person target: it means
-  // every private message from a person absent from the Persons list.
-  if(!trigger && !unknownTarget) throw Error('أدخل المفتاح');
-  const triggerType=unknownTarget ? 'exact' : String(input.triggerType || 'exact');
+  const trigger=STR(input.trigger,300,'المفتاح'); if(!trigger) throw Error('أدخل المفتاح');
+  const triggerType=String(input.triggerType || 'exact');
   if(!['exact','contains','starts','ends','regex'].includes(triggerType)) throw Error('نوع التطابق غير صالح');
-  if(triggerType==='regex' && trigger) { try { new RegExp(trigger); } catch { throw Error('التعبير المنتظم غير صالح'); } }
+  if(triggerType==='regex') { try { new RegExp(trigger); } catch { throw Error('التعبير المنتظم غير صالح'); } }
   const replyType=String(input.replyType||'text'); if(!TYPES.has(replyType)) throw Error('نوع الرد غير مدعوم');
+  const target=String(input.target||'all'); if(!['all','self','specific','multiple'].includes(target)) throw Error('الهدف غير صالح');
   const targetNumbers=(Array.isArray(input.targetNumbers)?input.targetNumbers:String(input.targetNumbers||'').split(/[\s,،]+/)).map(x=>String(x).replace(/\D/g,'')).filter(Boolean);
   if (targetNumbers.length>100 || targetNumbers.some(n=>n.length<7||n.length>15) || (['specific','multiple'].includes(target)&&!targetNumbers.length) || (target==='specific' && targetNumbers.length!==1)) throw Error('أدخل أرقاماً دولية صالحة للهدف');
-  const scope=unknownTarget ? 'private' : String(input.scope||'both'); if(!['both','private','groups'].includes(scope)) throw Error('النطاق غير صالح');
+  const scope=String(input.scope||'both'); if(!['both','private','groups'].includes(scope)) throw Error('النطاق غير صالح');
   // [FOLDERS] تصنيف الردود داخل مجلدات لتسهيل الوصول
   const folder=STR(input.folder ?? existing.folder ?? '',40,'اسم المجلد');
   let replyContent=STR(input.replyContent,50000,'محتوى الرد');
@@ -103,7 +79,7 @@ export function validateWebReply(uid, input, existing = {}) {
   const imageRef = normalizeReplyImage(uid, replyType, input, existing);
   const base = {...existing};
   if (imageRef === '' || (imageRef === undefined && !IMAGE_REPLY_TYPES.has(replyType))) delete base.imageRef;
-  return {...base,trigger,triggerType,caseSensitive:unknownTarget ? false : input.caseSensitive===true,replyType,replyContent,target,targetNumbers,scope,folder,
+  return {...base,trigger,triggerType,caseSensitive:input.caseSensitive===true,replyType,replyContent,target,targetNumbers,scope,folder,
     ...(imageRef ? {imageRef} : {}),
     isActive: input.isActive !== false, dailyLimit:integer(input.dailyLimit,'الحد اليومي'),perUserLimit:integer(input.perUserLimit,'حد الشخص'),
     scheduleFrom:scheduleFrom||null,scheduleTo:scheduleTo||null,langFilter:langFilter||null,rotatingMessages,morphEdits,
@@ -184,6 +160,6 @@ export function createAutoReplyWebService({getUserReplies,inMemoryDB,persistRepl
       }
       throw Error('عملية جماعية غير معروفة');
     },
-    async upload(uid,{name,data,type,mime}) {uid=String(uid);if(!MEDIA.has(type))throw Error('نوع الملف غير مدعوم');const encoded=String(data||'');if(!/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)||encoded.length>5_600_000)throw Error('الملف غير صالح أو أكبر من 4 ميغابايت');const buffer=Buffer.from(encoded,'base64');if(!buffer.length||buffer.length>4*1024*1024)throw Error('الملف غير صالح أو أكبر من 4 ميغابايت');let mt=String(mime||'').trim().toLowerCase(); if (['image','video','audio'].includes(type) && !mt.startsWith(type+'/')) throw Error('نوع الملف لا يطابق نوع الرد'); if(type==='sticker' && !(buffer.length>=12 && buffer.toString('ascii',0,4)==='RIFF' && buffer.toString('ascii',8,12)==='WEBP')) throw Error('الملصق يجب أن يكون ملف WebP صالحاً'); const cleanName=path.basename(String(name||'file')).replace(/[^a-zA-Z0-9._-]/g,'_').slice(-120)||'file';let ext=path.extname(cleanName).toLowerCase().slice(0,12).replace(/[^.a-zA-Z0-9]/g,'');if(type==='image'){const image=imageUploadType(cleanName,mt);if(!image)throw Error('صيغة الصورة غير مدعومة؛ استخدم JPG أو PNG أو WebP أو GIF');mt=image.mime;ext=image.ext;}const dir=mediaRoot(uid);await mkdir(dir,{recursive:true});const file=path.join(dir,randomUUID()+ext);await writeFile(file,buffer,{flag:'wx'});return {replyContent:'local:'+file,_audioMime:STR(mt,120,'نوع الملف'),_fileName:cleanName};}
+    async upload(uid,{name,data,type,mime}) {uid=String(uid);if(!MEDIA.has(type))throw Error('نوع الملف غير مدعوم');const encoded=String(data||'');if(!/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)||encoded.length>5_600_000)throw Error('الملف غير صالح أو أكبر من 4 ميغابايت');const buffer=Buffer.from(encoded,'base64');if(!buffer.length||buffer.length>4*1024*1024)throw Error('الملف غير صالح أو أكبر من 4 ميغابايت');const mt=String(mime||''); if (['image','video','audio'].includes(type) && !mt.startsWith(type+'/')) throw Error('نوع الملف لا يطابق نوع الرد'); if(type==='sticker' && !(buffer.length>=12 && buffer.toString('ascii',0,4)==='RIFF' && buffer.toString('ascii',8,12)==='WEBP')) throw Error('الملصق يجب أن يكون ملف WebP صالحاً'); const cleanName=path.basename(String(name||'file')).replace(/[^a-zA-Z0-9._-]/g,'_').slice(-120)||'file';const ext=path.extname(cleanName).slice(0,12).replace(/[^.a-zA-Z0-9]/g,'');const dir=mediaRoot(uid);await mkdir(dir,{recursive:true});const file=path.join(dir,randomUUID()+ext);await writeFile(file,buffer,{flag:'wx'});return {replyContent:'local:'+file,_audioMime:STR(mime,120,'نوع الملف'),_fileName:cleanName};}
   };
 }

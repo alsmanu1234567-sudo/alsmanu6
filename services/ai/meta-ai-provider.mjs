@@ -28,11 +28,9 @@ export function sameChat(a, b) {
   const x = String(a || "").trim().toLowerCase();
   const y = String(b || "").trim().toLowerCase();
   if (!x || !y) return false;
-  if (x === y) return true;
-  // Normalize the two ordinary WhatsApp spellings only. Native bot JIDs must
-  // remain exact: `123@bot` and `123@lid` are different conversations.
-  const normal = (value) => value.replace(/@c\.us$/, "@s.whatsapp.net").replace(/:\d+@/, "@");
-  return normal(x) === normal(y) && !isNativeBotJid(x) && !isNativeBotJid(y);
+  // Native bot JIDs remain exact: no ordinary phone/LID normalization is
+  // allowed to turn another WhatsApp chat into a Meta target.
+  return x === y;
 }
 
 export function extractReplyText(msg) {

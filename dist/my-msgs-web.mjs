@@ -1,16 +1,16 @@
 import {randomUUID} from 'node:crypto';
-import {COMMAND_CONTROL_FEATURES,getMyMsgsSettingsForNumber,saveMyMsgsSettingsForNumber,normalizeMyMsgsCommandCode} from './my-msgs.mjs';
+import {COMMAND_CONTROL_FEATURES,getMyMsgsSettingsForNumber,saveMyMsgsSettingsForNumber,normalizeMyMsgsCommandCode,displayWhatsAppPairingCode} from './my-msgs.mjs';
 import {sortGroups} from './lib/group-sort.mjs';
 import {listPins} from './lib/group-pins.mjs';
 import {invalidateReactCopySettings,getRecentReactions,viewOnceCacheStats,persistentStoreStats,lastViewOnceMethod} from './react-copy.mjs';
-export function createMyMsgsWebService({getUser,inMemoryDB,metaAiImage=null}){
+export function createMyMsgsWebService({getUser,inMemoryDB,metaAiImage=null,pairingCode=null}){
  const user=u=>getUser(String(u));
  async function aiImage(uid,phone,input={}){
   const number=String(phone||'').trim();
   settings(uid,number);
   const prompt=String(input.prompt||'').trim();
   if(!prompt||prompt.length>2000)throw Error('أدخل وصفاً صالحاً للصورة');
-  const to=String(input.to||`${number}@s.whatsapp.net`).trim();
+  const to=String(input.to||number+'@s.whatsapp.net').trim();
   if(!/^[A-Za-z0-9._:-]{1,128}@(g\.us|s\.whatsapp\.net|c\.us|lid)$/i.test(to))throw Error('وجهة الإرسال غير صالحة');
   if(typeof metaAiImage!=='function')throw Error('خدمة Native Bot للصور غير جاهزة');
   const result=await metaAiImage({uid:String(uid),phone:number,prompt,to});
@@ -25,7 +25,7 @@ export function createMyMsgsWebService({getUser,inMemoryDB,metaAiImage=null}){
  function custom(uid,phone,input){const s=settings(uid,phone),codes=Array.isArray(s.customCodes)?s.customCodes:[];let id=input.id;if(id&&!codes.some(c=>c.id===id))throw Error('الكود غير موجود');const trigger=String(input.trigger||'').trim(),content=String(input.replyContent||'').trim();if(!trigger||trigger.length>100||!content||content.length>4000)throw Error('أدخل كوداً ومحتوى صالحين');if(!['exact','contains','starts','ends'].includes(input.matchType)||!['text','rotating','ai','image'].includes(input.replyType)||typeof input.enabled!=='boolean')throw Error('إعدادات الكود غير صالحة');if(!id&&codes.length>=100)throw Error('الحد الأقصى 100 كود');id ||= randomUUID();const item={id,trigger,replyContent:content,matchType:input.matchType,replyType:input.replyType,enabled:input.enabled};save(uid,phone,{customCodes:codes.some(c=>c.id===id)?codes.map(c=>c.id===id?item:c):[...codes,item]});return {ok:true,id}}
  function remove(uid,phone,id){const s=settings(uid,phone),codes=Array.isArray(s.customCodes)?s.customCodes:[];if(!codes.some(c=>c.id===id))throw Error('الكود غير موجود');save(uid,phone,{customCodes:codes.filter(c=>c.id!==id)});return {ok:true}}
  function group(uid,phone,jid){settings(uid,phone);jid=String(jid||'').trim();if(jid&&!/^[A-Za-z0-9._:-]{3,128}@g\.us$/.test(jid))throw Error('معرف المجموعة غير صالح');save(uid,phone,{linkVideoGroupJid:jid||null});return {ok:true}}
- async function pairing(uid,phone){const number=String(phone||'').replace(/\D/g,'');if(number.length<7||number.length>15)throw Error('أدخل رقم الهاتف مع رمز الدولة');const sock=inMemoryDB?.sessions?.get(String(uid))?.sock;if(!sock?.requestPairingCode)throw Error('لا توجد جلسة واتساب نشطة لهذا الحساب');return {code:await sock.requestPairingCode(number)}}
+ async function pairing(uid,phone){const number=String(phone||'').replace(/\D/g,'');if(number.length<7||number.length>15)throw Error('أدخل رقم الهاتف مع رمز الدولة');if(typeof pairingCode!=='function')throw Error('لا توجد جلسة ربط آمنة متاحة لهذا الحساب');const result=await pairingCode({uid:String(uid),phone:number});if(typeof result==='string')return {code:displayWhatsAppPairingCode(result)};return {...(result||{}),...(result?.code?{code:displayWhatsAppPairingCode(result.code)}:{})}}
  function reactCopy(uid,phone,input){const s=settings(uid,phone);const okJid=v=>!v||/^[A-Za-z0-9._:-]{3,128}@g\.us$/.test(v);const from=String(input.from||'').trim()||null,to=String(input.to||'').trim()||null;if(!okJid(from)||!okJid(to))throw Error('معرف المجموعة غير صالح');if(from&&to&&from===to)throw Error('لا يمكن أن تكون مجموعة المصدر هي نفسها الهدف');const rawEmoji=String(input.emoji||'').trim().slice(0,24);const emoji=rawEmoji;/* [RC-UI v8.22.0] ما تكتبه يُحفظ كما هو؛ الفراغ = 📌 وقت التشغيل فقط */if(input.enabled&&!to)throw Error('حدد مجموعة الهدف أولاً');save(uid,phone,{reactCopyEnabled:!!input.enabled,reactCopyEmoji:emoji,reactCopyFrom:from,reactCopyTo:to,reactCopyViewOnce:input.viewOnce===true,reactCopyAllSenders:!!input.allSenders,reactCopyDeleteOriginal:input.deleteOriginal===true});try{invalidateReactCopySettings(uid)}catch{}return {ok:true,emoji}}
  function reactCopyDiag(uid,phone){const s=settings(uid,phone);return {from:s.reactCopyFrom||'',to:s.reactCopyTo||'',emoji:s.reactCopyEmoji??'📌',allSenders:!!s.reactCopyAllSenders,viewOnce:s.reactCopyViewOnce===true,deleteOriginal:!!s.reactCopyDeleteOriginal,recent:getRecentReactions(5),viewOnceCache:viewOnceCacheStats(),store:persistentStoreStats(uid),lastMethod:lastViewOnceMethod()}}
  async function groups(uid,phone){

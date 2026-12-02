@@ -14,6 +14,7 @@ import { ensure as ensurePackages, missingDeclaredPackages } from "../infrastruc
 import { ensureYtDlp, ensureFfmpegStatic } from "../infrastructure/binary-manager.mjs";
 import { spawnBot } from "../infrastructure/process-manager.mjs";
 import { ensureNodeCompatibility } from "./compat.mjs";
+import { applyPairingLifecyclePatch } from "./pairing-lifecycle.mjs";
 import { startMemoryGuard, readMemoryLimitMb, heapFlagsForLimit } from "./memory-guard.mjs";
 import {
   getExternalDepsDir,
@@ -130,7 +131,7 @@ function ensureBundleUsesInstalledBaileys() {
   if (!existsSync(bundlePath)) throw new Error("dist/index.mjs غير موجود");
   const bundle = readFileSync(bundlePath, "utf8");
   if (bundle.split("\n", 1)[0] === BUNDLE_PATCH_MARKER || bundle.includes(`\n${BUNDLE_PATCH_MARKER}\n`)) {
-    ok("باندل واتساب مضبوط على Baileys الحديثة وكود خام بدون شرطات");
+    ok("باندل واتساب مضبوط على Baileys الحديثة والكود الرسمي بتنسيق XXXX-XXXX");
     return;
   }
 
@@ -157,11 +158,11 @@ ${importAnchor}`)
   }
   patched = patched
     .replace('browser: ["Ubuntu", "Chrome", "124.0.0"],', 'browser: installedBaileys.Browsers.ubuntu("Chrome"),')
-    .replaceAll('const formatted = code.match(/.{1,4}/g)?.join("-") || code;', 'const formatted = String(code).replace(/[^A-Za-z0-9]/g, "").toUpperCase();')
-    .replaceAll('const formatted = pairCode.match(/.{1,4}/g)?.join("-") || pairCode;', 'const formatted = String(pairCode).replace(/[^A-Za-z0-9]/g, "").toUpperCase();')
+    .replaceAll('const formatted = code.match(/.{1,4}/g)?.join("-") || code;', 'const formatted = String(code).replace(/[^A-Za-z0-9]/g, "").toUpperCase().replace(/^(.{4})(.{4})$/, "$1-$2");')
+    .replaceAll('const formatted = pairCode.match(/.{1,4}/g)?.join("-") || pairCode;', 'const formatted = String(pairCode).replace(/[^A-Za-z0-9]/g, "").toUpperCase().replace(/^(.{4})(.{4})$/, "$1-$2");')
     .replaceAll('await new Promise((r) => setTimeout(r, 2e3));', 'await new Promise((r) => setTimeout(r, 5e3));');
   writeFileSync(bundlePath, patched);
-  ok("تم تحديث اتصال واتساب: Baileys الحديثة، المتصفح الرسمي، وكود خام بدون شرطات");
+  ok("تم تحديث اتصال واتساب: Baileys الحديثة، المتصفح الرسمي، وكود رسمي بتنسيق XXXX-XXXX");
 }
 
 function cleanBotTemp() {
@@ -251,6 +252,15 @@ async function main() {
     await ensureDependenciesOnce();
   }
   ensureBundleUsesInstalledBaileys();
+  // [PAIRING-LIFECYCLE] الباندل المولّد قد يعود من نسخة قديمة؛ نطبّق حارس
+  // pairing الرسمي هنا قبل تشغيله، ونترك dist قابلاً لإعادة البناء دون فقد الإصلاح.
+  try {
+    const pairingPatch = applyPairingLifecyclePatch(BASE_DIR);
+    if (pairingPatch.changed) ok("تم تطبيق دورة حياة pairing: الكود الرسمي، TTL 60 ثانية، والحجر عند الفشل");
+    else ok("دورة حياة pairing الرسمية مطبّقة مسبقاً");
+  } catch (error) {
+    throw new Error(`تعذر تطبيق إصلاح دورة حياة pairing: ${error.message}`);
+  }
   // [NODE19-COMPAT] ترقيع توافق الباندل مع Node 18/19 تلقائياً قبل التشغيل
   try {
     const compat = ensureNodeCompatibility(BASE_DIR);

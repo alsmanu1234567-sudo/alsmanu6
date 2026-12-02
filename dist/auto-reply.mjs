@@ -50,10 +50,10 @@ async function handleReplyTypeCallbackInternal(bot2, chatId, userId, data) {
     const aiMgr = await _deps.getAiManager();
     const hasKey = aiMgr.hasNvidiaKey(userId);
     if (!hasKey) {
-      // [NATIVE-ONLY] بلا مفتاح: الرد التلقائي يستخدم محادثة Native Bot المكتشفة فقط.
+      // [KEYLESS-HTTP v8.21.1] بلا مفتاح: الرد التلقائي يعمل بالمزوّد المجاني (ميتا/HTTP) — نُكمل بدل إيقاف المستخدم.
       await bot2.sendMessage(
         chatId,
-        "\u2139\uFE0F *\u0644\u0627 \u064A\u0648\u062C\u062F \u0645\u0641\u062A\u0627\u062D NVIDIA* \u2014 Native Bot المكتشف فقط، ولا يوجد مسار HTTP بديل.",
+        "\u2139\uFE0F *\u0644\u0627 \u064A\u0648\u062C\u062F \u0645\u0641\u062A\u0627\u062D NVIDIA* \u2014 \u0633\u064A\u064F\u0633\u062A\u062E\u062F\u0645 \u0627\u0644\u0645\u0632\u0648\u0651\u062F \u0627\u0644\u0645\u062C\u0627\u0646\u064A \u062A\u0644\u0642\u0627\u0626\u064A\u0627\u064B (\u0645\u064A\u062A\u0627 \u0625\u0646 \u062A\u0648\u0641\u0651\u0631\u060C \u0648\u0625\u0644\u0627 HTTP \u0628\u0644\u0627 \u0645\u0641\u062A\u0627\u062D).",
         { parse_mode: "Markdown" }
       ).catch(() => { });
     }
@@ -195,17 +195,8 @@ async function handleReplyTypeCallbackInternal(bot2, chatId, userId, data) {
 
 async function handleTargetCallbackInternal(bot2, chatId, userId, data) {
   const { setState, cancelKeyboard, replyScopeKeyboard } = _deps;
-  const t = { target_all: "all", target_specific: "specific", target_multiple: "multiple", target_self: "self", target_unknown: "unknown" }[data];
+  const t = { target_all: "all", target_specific: "specific", target_multiple: "multiple", target_self: "self" }[data];
   if (!t) return;
-  if (t === "unknown") {
-    setState(userId, "awaiting_reply_scope", { target: "unknown", caseSensitive: false });
-    await bot2.sendMessage(
-      chatId,
-      "🕵️ *شخص غير معروف*\n\nسيعمل هذا الرد في الخاص فقط مع من لا يظهر في قسم الأشخاص. الكلمة الفارغة تعني أي رسالة، والتطابق غير حساس لحالة الأحرف.",
-      { parse_mode: "Markdown", reply_markup: { inline_keyboard: [[{ text: "✅ الخاص فقط", callback_data: "scope_private" }], [{ text: "❌ إلغاء", callback_data: "cancel" }]] } }
-    );
-    return;
-  }
   if (t === "self") {
     setState(userId, "awaiting_reply_scope", { target: "self" });
     await bot2.sendMessage(
@@ -246,16 +237,15 @@ async function handleScopeCallbackInternal(bot2, chatId, userId, data) {
   const state = getState(userId);
   const { trigger, triggerType, caseSensitive, replyType, replyContent, target, targetNumbers } = state.data;
   setState(userId, "idle");
-  const unknownTarget = target === "unknown" || target === "unknown-person" || target === "unknown_person";
   const newReply = {
-    trigger: unknownTarget ? String(trigger || "") : (trigger || "default"),
-    triggerType: unknownTarget ? "exact" : (triggerType || "exact"),
-    caseSensitive: unknownTarget ? false : (caseSensitive || false),
+    trigger: trigger || "default",
+    triggerType: triggerType || "exact",
+    caseSensitive: caseSensitive || false,
     replyType: replyType || "text",
     replyContent: replyContent || getMergedText(userId) || "",
     target: target || "all",
     targetNumbers: targetNumbers || [],
-    scope: unknownTarget ? "private" : scope,
+    scope,
     ...(["xo_ultra","xo_multi","ludo"].includes(replyType) ? {xoFallbackEnabled:state.data.xoFallbackEnabled !== false,xoFallbackText:state.data.xoFallbackText||""} : {})
   };
   clearTextParts(userId);
