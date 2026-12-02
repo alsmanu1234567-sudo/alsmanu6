@@ -67,13 +67,14 @@ test("تيليجرام والويب يشتركان في startPairingSession", ()
   assert.match(web, /startPairingSession\(String\(uid\),String\(uid\),number\)/);
 });
 
-test("جاهزية WebSocket تحلّ محل انتظار qr المهبِل في الباندل", () => {
+test("إشارة الجاهزية في الباندل هي أول حدث qr مع احتياط WebSocket", () => {
   const index = readFileSync(join(repo, "dist", "index.mjs"), "utf8");
-  assert.ok(index.includes("const socketReady = await _waitSocketOpen(sessKey, sock, 15e3);"));
-  assert.ok(!index.includes("إشارة جاهزية الاقتران"), "بقيت مهلة qr القديمة");
+  assert.ok(index.includes('_pairingTiming(sessKey, "handshake-signal"'));
+  assert.ok(index.includes("PAIRING_QR_TRIGGER_MS"));
+  assert.ok(!index.includes("إشارة جاهزية الاقتران"), "بقيت مهلة qr المهبِلة القديمة");
   assert.ok(index.includes("function waitForOfficialSocketOpen"));
   assert.ok(index.includes("_waitPairingReadyFloor(startedAt, _PAIRING_READY_FLOOR_MS)"));
-  assert.match(index, /const _PAIRING_READY_FLOOR_MS = \(\(\) => \{[\s\S]*?\? raw : 5e3/);
+  assert.match(index, /const _PAIRING_READY_FLOOR_MS = \(\(\) => \{[\s\S]*?\? raw : 0/);
   assert.ok(index.includes('"[PAIRING-TIMING]"'), "لا توجد قياسات زمنية للمراحل");
   assert.ok(index.includes("const requestOfficialPairingCodeSafe = _requestPairingCodeSafe;"));
 });
@@ -92,8 +93,8 @@ test("باندل حيّ يحمل marker لا يُترك ناقصاً بعد ال
   ].join("\n");
   const degraded = index
     .replace(
-      / {6}\/\/ \[PAIRING-READY-FIX\][^\n]*\n {6}const socketReady[\s\S]*?statusCode: 408 \}\);/,
-      legacyReady,
+      / {6}\/\/ \[PAIRING-QR-TRIGGER\][\s\S]*?(?= {6}if \(sessions\.get\(sessKey\)\?\.cancelled\) return;)/,
+      legacyReady + "\n",
     )
     .replace(/_mmMod\.setDeps\(\{ startPairingSession,/, "_mmMod.setDeps({")
     .replace("DEVELOPER_ID, startPairingSession });", "DEVELOPER_ID });");
@@ -103,7 +104,7 @@ test("باندل حيّ يحمل marker لا يُترك ناقصاً بعد ال
     const result = patchModule.applyPairingLifecyclePatch(dir);
     const repaired = readFileSync(join(dir, "dist", "index.mjs"), "utf8");
     assert.equal(result.changed, true, "لم يُبلّغ الترقيع عن أي تغيير");
-    assert.ok(repaired.includes("const socketReady = await _waitSocketOpen(sessKey, sock, 15e3);"));
+    assert.ok(repaired.includes("const socketReady = await _waitSocketOpen(sessKey, sock, 5e3);"));
     assert.match(repaired, /_mmMod\.setDeps\(\{[^}]*startPairingSession/);
     assert.doesNotThrow(() => checkSyntax(join(dir, "dist", "index.mjs")));
   } finally {

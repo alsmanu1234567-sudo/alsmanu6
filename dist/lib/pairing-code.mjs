@@ -61,7 +61,35 @@ async function waitForOfficialTransport(sock, timeoutMs) {
   });
 }
 
-export async function waitForSocketOpen(sock, timeoutMs = 15_000, minimumMs = 5_000) {
+// [PAIRING-QR-TRIGGER] الوثائق الرسمية (baileys.wiki/authentication/pairing-code):
+// حقل qr يُطلق أيضاً في وضع الكود، وهو الإشارة الصحيحة لطلب الكود «لأن السوكت قد
+// لا يكون جاهزاً» قبل ذلك. طلب الكود بعد فتح WebSocket وحده يُغلق الاتصال بـ428.
+export async function waitForHandshakeSignal(sock, options = {}) {
+  const timeoutMs = Number(options.timeoutMs ?? 12_000);
+  const ev = sock?.ev;
+  if (!ev || typeof ev.on !== "function") return null;
+  const alreadyOpen = sock?.ws?.isOpen === true || sock?.ws?.readyState === 1;
+  if (alreadyOpen) return "open";
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      ev.off?.("connection.update", onUpdate);
+      resolve(value);
+    };
+    const onUpdate = (update = {}) => {
+      if (update?.qr) finish("qr");
+      else if (update?.connection === "open") finish("open");
+    };
+    // لا نستخدم unref هنا: المهلة جزء من منطق الانتظار ويجب أن تُحسب دائماً.
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    ev.on("connection.update", onUpdate);
+  });
+}
+
+export async function waitForSocketOpen(sock, timeoutMs = 15_000, minimumMs = 0) {
   if (!sock) return false;
   const startedAt = startedAtFor(sock);
   const ready = await waitForOfficialTransport(sock, timeoutMs);
@@ -72,7 +100,11 @@ export async function waitForSocketOpen(sock, timeoutMs = 15_000, minimumMs = 5_
 }
 
 export async function requestPairingCodeSafe(sock, phone, options = {}) {
-  const tries = Math.max(1, Number(options.tries ?? 8));
+  // [PAIRING-ONE-CODE] كود واحد لكل سوكت: الطلب الثاني على نفس السوكت يُبطل الأول.
+  if (sock?.__pairingCodeRequested) {
+    throw Object.assign(new Error("pairing code already requested on this socket"), { statusCode: 409 });
+  }
+  const tries = Math.max(1, Number(options.tries ?? 1));
   const gapMs = Math.max(0, Number(options.gapMs ?? 3_000));
   const sleep = typeof options.sleep === "function" ? options.sleep : wait;
   let lastError = null;
@@ -89,6 +121,7 @@ export async function requestPairingCodeSafe(sock, phone, options = {}) {
         throw Object.assign(new Error("WhatsApp socket is not open"), { statusCode: 408 });
       }
       const code = await sock.requestPairingCode(phone);
+      sock.__pairingCodeRequested = true;
       return preserveOfficialPairingCode(code);
     } catch (error) {
       lastError = error;

@@ -33,9 +33,14 @@ test('الكود المنتهي يُغلق الجلسة ويطلب كوداً ج
 });
 
 // ── v8.16.6: إصدار WhatsApp Web + ساعة السيرفر + جلسات تالفة ──
-test('يُمرَّر أحدث إصدار WhatsApp Web للسوكت (وإلا تفشل المصافحة بصمت)', () => {
+test('يُمرَّر إصدار WhatsApp Web الحيّ من sw.js (وإلا رفض الخادم الربط بـ405)', () => {
+  // المصدر: WhiskeySockets/Baileys#2679 و#2691 — الإصدار المدمج قديم وواتساب
+  // يرفضه بـ405 (client_too_old) فيمنع إكمال ربط الجهاز.
   assert.match(idx, /\[WA-VERSION\]/);
-  assert.match(idx, /installedBaileys\.fetchLatestWaWebVersion \|\| installedBaileys\.fetchLatestBaileysVersion/);
+  assert.match(idx, /installedBaileys\.fetchLatestWaWebVersion/);
+  assert.match(idx, /web\.whatsapp\.com\/sw\.js/);
+  assert.match(idx, /WA_VERSION_MODE/);
+  assert.match(idx, /_invalidateWaVersion/);
   assert.match(idx, /function makeBaileysSocket\(authState, version\)/);
   assert.match(idx, /\.\.\.\(version \? \{ version \} : \{\}\)/);
   assert.match(idx, /makeBaileysSocket\(authState, _vq\)/);
@@ -90,17 +95,20 @@ test('سجل تشخيص الربط يُكتب على القرص', () => {
 });
 
 // ── v8.16.9: «الكود خطأ» — انتظار فتح السوكت + نفس السوكت + هدوء المشرف ──
-test('لا نطلب الكود قبل فتح WebSocket فعلاً ولا نعد connecting جاهزية', () => {
-  assert.match(idx, /async function _waitSocketOpen\(sessKey, sock, ms = 15e3\)/);
-  assert.match(seg, /const socketReady = await _waitSocketOpen\(sessKey, sock, 15e3\)/);
-  assert.match(seg, /if \(!socketReady\)/);
+test('لا نطلب الكود قبل إشارة الجاهزية (أول حدث qr) ولا نعد connecting جاهزية', () => {
+  // المصدر: baileys.wiki/authentication/pairing-code + WhiskeySockets/Baileys#2590
+  assert.match(idx, /\[PAIRING-QR-TRIGGER\]/);
+  assert.match(seg, /handshake-signal/);
+  assert.match(seg, /_pairReady/);
+  assert.match(seg, /PAIRING_QR_TRIGGER_MS/);
   assert.match(idx, /waitForOfficialSocketOpen/);
   assert.doesNotMatch(seg, /connection === "connecting".*socketReady/);
 });
 
-test('إعادة طلب الكود على نفس السوكت (لا تفكيك ولا سوكت جديد)', () => {
-  assert.match(idx, /async function _requestPairingCodeSafe\(sock, phone, tries = 8, gapMs = 3000\)/);
-  assert.match(seg, /await _requestPairingCodeSafe\(sock, cleanPhone, 8, 3000\)/);
+test('كود واحد لكل سوكت: لا سلّم إعادة محاولة يطيل الزمن', () => {
+  assert.match(idx, /async function _requestPairingCodeSafe\(sock, phone, tries = 1, gapMs = 3000\)/);
+  assert.match(seg, /await _requestPairingCodeSafe\(sock, cleanPhone, 1, 0\)/);
+  assert.match(idx, /__pairingCodeRequested/);
   assert.match(idx, /\[PAIRING-CODE-TRY\]/);
   assert.match(seg, /\[PAIRING-SAME-SOCKET\]/);
   assert.doesNotMatch(seg, /retrying with fresh socket/);
@@ -136,9 +144,9 @@ test('الكود الرسمي يُحفظ ويُعرض كما أعادته WhatsA
 });
 
 // ── v8.18.0: دروس بوت STEAM ──
-test('كود الربط يُطلب بعد جاهزية WebSocket لا بتأخير أعمى', () => {
-  assert.match(idx, /\[PAIRING-READY-FIX\]/);
-  assert.match(seg, /const socketReady = await _waitSocketOpen/);
+test('كود الربط يُطلب بعد إشارة الـqr لا بتأخير أعمى', () => {
+  assert.match(idx, /\[PAIRING-QR-TRIGGER\]/);
+  assert.match(seg, /_qrSignal/);
   assert.match(idx, /waitForSocketOpen/);
 });
 

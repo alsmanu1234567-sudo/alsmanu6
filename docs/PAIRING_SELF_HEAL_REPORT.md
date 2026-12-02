@@ -86,3 +86,61 @@
 | `code-failed` | فشل الطلب؛ معه `error` |
 
 إن كان `openMs` كبيراً (> 2.5 ثانية) فالبطء شبكة/حجب. وإن كان `code-issued` بعيداً عن `ready-to-request` فالبطء في إعادة المحاولات أو في استجابة واتساب.
+
+## الطريقة الصحيحة لربط الكود — مبنية على المصادر الرسمية (2026-11-28)
+
+كل ما يلي مأخوذ من وثائق Baileys وتقارير موثّقة، لا من اجتهاد:
+
+### 1) مُشغّل الطلب هو أول حدث `qr` — لا فتح WebSocket
+
+- الوثائق الرسمية <https://baileys.wiki/authentication/pairing-code>:
+  «حقل `qr` يُطلق أيضاً في وضع الكود؛ استخدمه كمُشغّل لاستدعاء `requestPairingCode`
+  بدل الاستدعاء فور إنشاء السوكت، **لأن السوكت قد لا يكون جاهزاً**».
+- `WhiskeySockets/Baileys#2590`: الطلب قبل اكتمال المصافحة ⇒ دورات QR متجددة
+  ثم إغلاق `408`.
+- `kattakath/ircc-whatsapp-bot#10`: `requestPairingCode()` بعد `waitForSocketOpen()`
+  مباشرة ⇒ إغلاق `428` بعد ~0.1 ثانية، 3/3 محاولات. نقل الطلب إلى أول حدث `qr`
+  ⇒ نجح من المحاولة الأولى (`515` ثم `open`).
+- `kattakath/ircc-whatsapp-bot#22`: نفس النتيجة بعد قياس: `waitForSocketOpen`
+  ينتظر WebSocket فقط، وليس مصافحة الدخول.
+
+**النتيجة في الكود:** `[PAIRING-QR-TRIGGER]` ينتظر `_pairReady` (أول `qr` أو `open`)
+حتى `PAIRING_QR_TRIGGER_MS` (افتراضي 12 ثانية)، ثم يطلب الكود **فوراً**. الاحتياط
+(`_waitSocketOpen` بمهلة 5 ثوانٍ) لا يُستخدم إلا إذا لم يصل أي `qr`.
+
+### 2) كود واحد لكل سوكت — لا سلّم إعادة محاولة
+
+كود Baileys يُولَّد محلياً (`bytesToCrockford`)، فالطلب الثاني على نفس السوكت
+يُبطل الأول. لذلك: `_requestPairingCodeSafe(..., tries = 1, gapMs = 0)`، وحارس
+`sock.__pairingCodeRequested` يرفض الطلب المكرر بـ`409`.
+
+### 3) الإصدار المُعلن يجب أن يكون الحيّ من `web.whatsapp.com/sw.js`
+
+- `WhiskeySockets/Baileys#2679`: الإصدار المدمج/`fetchLatestBaileysVersion`
+  قديم وواتساب يرفضه بـ`405` (client_too_old) فيمنع إكمال الربط، بينما
+  `fetchLatestWaWebVersion()` (يقرأ `client_revision` من `sw.js`) ينجح فوراً.
+- `openclaw/openclaw#209690` (2026-12): نفس السبب مع أرقام مقاسة —
+  `2.3000.1043857760` مرفوض، و`2.3000.1056616254` مقبول.
+
+**النتيجة في الكود:** `[WA-VERSION-LIVE]` يجلب `fetchLatestWaWebVersion()` بمهلة
+`WA_VERSION_TIMEOUT_MS` (8 ثوانٍ)، يخزّنه 6 ساعات، ويسقطه فوراً عند `405`.
+للعودة للسلوك القديم: `WA_VERSION_MODE=bundled`.
+
+### الزمن المتوقع الآن
+
+| المرحلة | الزمن |
+|---|---|
+| فتح WebSocket | 0.3–1.5 ث |
+| حتى أول حدث `qr` (نهاية المصافحة) | 0.2–1.5 ث |
+| `requestPairingCode` | ~10–50 مللي ث |
+| عرض الكود | 0.2–1 ث |
+| **الإجمالي** | **~1–4 ثوانٍ** |
+
+### متغيرات البيئة ذات الصلة
+
+| المتغير | الافتراضي | الأثر |
+|---|---|---|
+| `PAIRING_QR_TRIGGER_MS` | 12000 | أقصى انتظار لإشارة `qr` قبل مسار الاحتياط |
+| `PAIRING_READY_FLOOR_MS` | 0 | أرضية إضافية بعد الجاهزية (0 = بلا تأخير) |
+| `WA_VERSION_MODE` | live | `bundled` يعيد الإصدار المدمج |
+| `WA_VERSION_TIMEOUT_MS` | 8000 | مهلة جلب الإصدار الحيّ |

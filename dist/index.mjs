@@ -294186,27 +294186,45 @@ let _waVersion = null;
 let _waVersionAt = 0;
 let _skewChecked = false;
 async function _getWaVersion() {
-  // [WA-VERSION-MODE] بوت STEAM الناجح لا يمرّر إصداراً إطلاقاً (يستخدم المدمج في المكتبة).
-  // تمرير إصدار من sw.js قد يرفضه الخادم بـ401 بعد companion_hello. الافتراضي الآن:
-  // المدمج (مثل STEAM). لتجربة الأحدث: WA_VERSION_MODE=latest في متغيرات الاستضافة.
-  if (String(process.env.WA_VERSION_MODE || "").toLowerCase() !== "latest") {
-    try { logger.info({ mode: "bundled" }, "[WA-VERSION] استخدام الإصدار المدمج (سلوك STEAM)"); } catch { }
+  // [WA-VERSION-LIVE] إصلاح موثّق في Baileys: الإصدار المدمج/`fetchLatestBaileysVersion`
+  // يصبح قديماً وواتساب يرفضه بـ405 (client_too_old) فيمنع إكمال ربط الجهاز.
+  // الحل الموثّق: `fetchLatestWaWebVersion()` لأنه يقرأ client_revision من
+  // https://web.whatsapp.com/sw.js — نفس ما يتوقعه الخادم فعلاً.
+  // (WhiskeySockets/Baileys#2679 و#2691). للعودة للسلوك القديم: WA_VERSION_MODE=bundled
+  if (String(process.env.WA_VERSION_MODE || "").toLowerCase() === "bundled") {
+    try { logger.info({ mode: "bundled" }, "[WA-VERSION] استخدام الإصدار المدمج (WA_VERSION_MODE=bundled)"); } catch { }
     return null;
   }
   if (_waVersion && Date.now() - _waVersionAt < 6 * 3600e3) return _waVersion;
+  const timeoutMs = Math.max(1e3, Number(process.env.WA_VERSION_TIMEOUT_MS) || 8e3);
+  const withTimeout = (p) => Promise.race([
+    p,
+    new Promise((resolve) => { const t = setTimeout(() => resolve(null), timeoutMs); t.unref?.(); }),
+  ]);
+  const pick = (r) => (Array.isArray(r?.version) && r.version.length === 3 ? r.version : null);
   try {
-    const fn = installedBaileys.fetchLatestWaWebVersion || installedBaileys.fetchLatestBaileysVersion;
-    if (typeof fn === "function") {
-      const r = await fn();
-      if (Array.isArray(r?.version) && r.version.length === 3) {
-        _waVersion = r.version; _waVersionAt = Date.now();
-        try { logger.info({ version: _waVersion }, "[WA-VERSION] استخدام إصدار WhatsApp Web الأحدث"); } catch { }
-      }
+    let version = null;
+    if (typeof installedBaileys.fetchLatestWaWebVersion === "function") {
+      try { version = pick(await withTimeout(installedBaileys.fetchLatestWaWebVersion())); } catch { }
+    }
+    if (!version && typeof installedBaileys.fetchLatestBaileysVersion === "function") {
+      try { version = pick(await withTimeout(installedBaileys.fetchLatestBaileysVersion())); } catch { }
+    }
+    if (version) {
+      _waVersion = version;
+      _waVersionAt = Date.now();
+      try { logger.info({ version: _waVersion, source: "sw.js" }, "[WA-VERSION] استخدام إصدار WhatsApp Web الحيّ"); } catch { }
     }
   } catch (e) {
-    try { logger.warn({ err: e?.message }, "[WA-VERSION] تعذر جلب أحدث إصدار — سنستخدم الافتراضي"); } catch { }
+    try { logger.warn({ err: e?.message }, "[WA-VERSION] تعذر جلب الإصدار الحيّ — سنستخدم المدمج"); } catch { }
   }
   return _waVersion;
+}
+function _invalidateWaVersion(reason) {
+  // 405 = الإصدار قديم؛ نُسقط الكاش ليُعاد الجلب في الاتصال القادم.
+  _waVersion = null;
+  _waVersionAt = 0;
+  try { logger.warn({ reason }, "[WA-VERSION] أُسقط الإصدار المخزّن لإعادة الجلب"); } catch { }
 }
 // [CLOCK-SKEW] فرق ساعة السيرفر عن واتساب يمنع إكمال الربط بصمت
 async function _checkClockSkew() {
@@ -294635,6 +294653,8 @@ async function _connectQr(sessKey, chatId, userId) {
       } catch { }
       try { logger.info({ userId, sessKey, connection: connection || null, statusCode: lastDisconnect?.error?.output?.statusCode ?? null, hasQr: !!qr }, "[WA] connection update"); } catch { }
       _diagPush(_diag.conn, { t: Date.now(), userId, sessKey, connection: connection || null, statusCode: lastDisconnect?.error?.output?.statusCode ?? null, reason: lastDisconnect?.error?.message ? String(lastDisconnect.error.message).slice(0, 160) : null });
+      // [WA-VERSION-LIVE] 405 = client_too_old ⇒ نُسقط الإصدار المخزّن ليُجلب الحيّ.
+      if (Number(lastDisconnect?.error?.output?.statusCode || 0) === 405) _invalidateWaVersion("405-client-too-old");
       let cur = sessions.get(sessKey);
       if (cur?.cancelled) { _teardownSock(sock, { userId, sessKey, reason: "cancelled-event" }); return; }
       if (!cur) {
@@ -295021,7 +295041,7 @@ async function _connectCodSession(userId, waSock, waJid, cleanPhone, key, isFirs
       const cur = _codSessions.get(key);
       if (!cur || cur.cancelled) return;
       try {
-        const pairCode = await _requestPairingCodeSafe(tmpSock, cleanPhone, 8, 3000);
+        const pairCode = await _requestPairingCodeSafe(tmpSock, cleanPhone, 1, 0);
         const formatted = _normalizePairingCode(pairCode);
         const displayCode = _displayPairingCode(formatted);
         const liveCod = _codSessions.get(key);
@@ -295177,9 +295197,14 @@ function _writePairDiag(entry) {
 const _pairingSocketStartedAt = new WeakMap();
 // [PAIRING-TIMING] قياس كل مرحلة بالميلي ثانية حتى يُعرف أين يذهب الوقت.
 // العتبة قابلة للضبط من متغير البيئة بلا إعادة بناء.
+// [PAIRING-QR-TRIGGER] الوثائق الرسمية: اطلب الكود **بعد أول حدث qr** في
+// connection.update، لأن ذلك يثبت انتهاء مصافحة الدخول. طلب الكود بعد فتح
+// WebSocket وحده يجعل واتساب يُغلق الاتصال بـ428 (WhiskeySockets/Baileys#2590،
+// وkattakath/ircc-whatsapp-bot#10). لذلك الأرضية الافتراضية صفر، وتُستخدم فقط
+// في مسار الاحتياط حين لا يصل حدث qr.
 const _PAIRING_READY_FLOOR_MS = (() => {
   const raw = Number(process.env.PAIRING_READY_FLOOR_MS);
-  return Number.isFinite(raw) && raw >= 0 ? raw : 5e3;
+  return Number.isFinite(raw) && raw >= 0 ? raw : 0;
 })();
 const _pairingT0 = new Map();
 function _pairingMarkStart(sessKey) {
@@ -295225,7 +295250,10 @@ async function _waitSocketOpen(sessKey, sock, ms = 15e3) {
 }
 // [PAIRING-SAME-SOCKET] إعادة المحاولة على **نفس** السوكت فقط أثناء مهلة الطلب؛
 // لا نولّد كوداً مخصصاً من التطبيق. Baileys/WhatsApp يولّدان الكود الرسمي معاً.
-async function _requestPairingCodeSafe(sock, phone, tries = 8, gapMs = 3000) {
+async function _requestPairingCodeSafe(sock, phone, tries = 1, gapMs = 3000) {
+  // [PAIRING-ONE-CODE] الوثائق والمنفّذون الناجحون: كود واحد لكل سوكت، مرة واحدة.
+  // كل طلب إضافي على نفس السوكت يبطل الكود السابق وقد يُغلق الاتصال.
+  if (sock?.__pairingCodeRequested) throw Object.assign(new Error("pairing code already requested on this socket"), { statusCode: 409 });
   let lastErr = null;
   for (let i = 0; i < tries; i++) {
     try {
@@ -295235,6 +295263,7 @@ async function _requestPairingCodeSafe(sock, phone, tries = 8, gapMs = 3000) {
       const sessKey = owner?.[0] || codOwner?.[0] || "";
       if (!await _waitSocketOpen(sessKey, sock, 15e3)) throw Object.assign(new Error("WhatsApp socket is not open"), { statusCode: 408 });
       const code = await sock.requestPairingCode(phone);
+      sock.__pairingCodeRequested = true;
       const normalized = _normalizePairingCode(code);
       try { logger.info({ attempt: i + 1, code: normalized }, "[PAIRING-CODE-TRY] تم إصدار كود WhatsApp الرسمي"); } catch { }
       return normalized;
@@ -295519,10 +295548,23 @@ async function _connectPairing(sessKey, chatId, cleanPhone, isFirstTime, userId)
       // [PAIRING-READY-FIX] لا نستخدم connecting أو مهلة عمياء كجاهزية.
       // ننتظر lifecycle الرسمي للـ WebSocket، ثم نحافظ على أرضية 5 ثوانٍ
       // محسوبة من إنشاء هذا السوكت قبل طلب الكود الرسمي.
-      const socketReady = await _waitSocketOpen(sessKey, sock, 15e3);
-      _pairingTiming(sessKey, "ready-to-request", { socketReady });
-      try { logger.info({ socketReady, registered: !!authState?.creds?.registered }, "[PAIRING-READY] جاهزية WebSocket لطلب الكود"); } catch { }
-      if (!socketReady) throw Object.assign(new Error("WhatsApp socket did not become ready before pairing code request"), { statusCode: 408 });
+      // [PAIRING-QR-TRIGGER] الطريقة الموثّقة: أول حدث qr في connection.update هو
+      // إشارة الجاهزية (يأتي بعد انتهاء مصافحة الدخول). نطلب الكود فور وصوله.
+      const _qrTriggerMs = Math.max(2e3, Number(process.env.PAIRING_QR_TRIGGER_MS) || 12e3);
+      const _qrSignal = await Promise.race([
+        _pairReady.then(() => _pairReadySignal || "qr"),
+        new Promise((resolve) => { setTimeout(() => resolve(null), _qrTriggerMs); }),
+      ]);
+      _pairingTiming(sessKey, "handshake-signal", { signal: _qrSignal, waitedMs: Date.now() - _pairReadyAt0 });
+      try { logger.info({ signal: _qrSignal, registered: !!authState?.creds?.registered, floorMs: _PAIRING_READY_FLOOR_MS }, "[PAIRING-READY] إشارة الجاهزية قبل طلب الكود"); } catch { }
+      if (!_qrSignal) {
+        // احتياط فقط: لا حدث qr خلال المهلة ⇒ نتأكد أن السوكت مفتوح فعلاً.
+        const socketReady = await _waitSocketOpen(sessKey, sock, 5e3);
+        _pairingTiming(sessKey, "ready-to-request", { socketReady, fallback: true });
+        if (!socketReady) throw Object.assign(new Error("WhatsApp handshake did not finish before pairing code request"), { statusCode: 408 });
+      } else {
+        _pairingTiming(sessKey, "ready-to-request", { signal: _qrSignal });
+      }
       if (sessions.get(sessKey)?.cancelled) return;
       // [FIX-DUP-CODE] لا تطلب كودين في نفس الوقت لنفس الرقم، ولا كوداً جديداً أثناء TTL.
       {
@@ -295541,7 +295583,7 @@ async function _connectPairing(sessKey, chatId, cleanPhone, isFirstTime, userId)
         }
       }
       try {
-        const code = await _requestPairingCodeSafe(sock, cleanPhone, 8, 3000);
+        const code = await _requestPairingCodeSafe(sock, cleanPhone, 1, 0);
         const formatted = _normalizePairingCode(code);
         const displayCode = _displayPairingCode(formatted);
         const cur = sessions.get(sessKey);
@@ -295622,7 +295664,7 @@ ${displayCode}
           // [PAIRING-SAME-SOCKET] لا تفكيك ولا سوكت جديد — نفس مفتاح الاقتران
           _socketTimeout(sock, async () => {
             try {
-              const code2 = await _requestPairingCodeSafe(sock, cleanPhone, 6, 2500);
+              const code2 = await _requestPairingCodeSafe(sock, cleanPhone, 1, 0);
               const f2 = _normalizePairingCode(code2);
               const d2 = _displayPairingCode(f2);
               const c2 = sessions.get(sessKey);

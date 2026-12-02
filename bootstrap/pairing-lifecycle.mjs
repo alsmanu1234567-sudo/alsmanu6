@@ -139,7 +139,7 @@ function applyOwnershipFixes(source) {
     String.raw`      // [PAIRING-READY-FIX] لا نستخدم connecting أو مهلة عمياء كجاهزية.
       // ننتظر lifecycle الرسمي للـ WebSocket، ثم نحافظ على أرضية 5 ثوانٍ
       // محسوبة من إنشاء هذا السوكت قبل طلب الكود الرسمي.
-      const socketReady = await _waitSocketOpen(sessKey, sock, 15e3);
+      const socketReady = await _waitSocketOpen(sessKey, sock, 5e3);
       try { logger.info({ socketReady, registered: !!authState?.creds?.registered }, "[PAIRING-READY] جاهزية WebSocket لطلب الكود"); } catch { }
       if (!socketReady) throw Object.assign(new Error("WhatsApp socket did not become ready before pairing code request"), { statusCode: 408 });`,
   );

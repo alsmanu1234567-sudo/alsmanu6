@@ -26,18 +26,21 @@ test('تهدئة محاولات الربط بعد فشلين 401 في 15 دقي�
   assert.match(idx, /واتساب يقيّد محاولات الربط الآن/);
 });
 
-// ── v8.19.1: الافتراضي = الإصدار المدمج (سلوك بوت STEAM) وقابل للتبديل بمتغير بيئة ──
-test('الإصدار المدمج افتراضياً مع إمكانية WA_VERSION_MODE=latest', () => {
-  assert.match(idx, /\[WA-VERSION-MODE\]/);
-  assert.match(idx, /WA_VERSION_MODE \|\| ""\)\.toLowerCase\(\) !== "latest"/);
+// ── الافتراضي = إصدار WhatsApp Web الحيّ (إصلاح 405)، والمدمج متاح بمتغير بيئة ──
+// المصدر: WhiskeySockets/Baileys#2679 — الإصدار المدمج يُرفض بـ405 فيمنع الربط.
+test('الافتراضي إصدار حيّ من sw.js مع إمكانية WA_VERSION_MODE=bundled', () => {
+  assert.match(idx, /\[WA-VERSION-LIVE\]/);
+  assert.match(idx, /WA_VERSION_MODE \|\| ""\)\.toLowerCase\(\) === "bundled"/);
+  assert.match(idx, /installedBaileys\.fetchLatestWaWebVersion/);
+  assert.match(idx, /WA_VERSION_TIMEOUT_MS/);
 });
 
-// ── v8.19.2: سبب 401 الحقيقي — طلب الكود قبل اكتمال WebSocket ──
-test('لا طلب كود أثناء connecting؛ ننتظر WebSocket الفعلي', () => {
-  assert.match(idx, /\[PAIRING-READY-FIX\]/);
+// ── طلب الكود لا يحدث أثناء connecting؛ الإشارة هي أول حدث qr ──
+test('لا طلب كود أثناء connecting؛ الإشارة أول حدث qr ثم احتياط WebSocket', () => {
+  assert.match(idx, /\[PAIRING-QR-TRIGGER\]/);
   assert.match(idx, /waitForOfficialSocketOpen/);
-  assert.match(idx, /const socketReady = await _waitSocketOpen\(sessKey, sock, 15e3\)/);
-  assert.match(idx, /if \(!socketReady\)/);
+  assert.match(idx, /const _qrSignal = await Promise\.race\(\[/);
+  assert.match(idx, /if \(!_qrSignal\) \{[\s\S]*?_waitSocketOpen\(sessKey, sock, 5e3\)/);
   assert.ok(!/connection === "connecting" \|\| update\?\.qr \) && !authState/.test(idx));
   assert.doesNotMatch(idx, /connection === "connecting".*socketReady/);
 });
