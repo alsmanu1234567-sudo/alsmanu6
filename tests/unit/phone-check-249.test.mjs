@@ -32,14 +32,14 @@ test('الإصدار المدمج افتراضياً مع إمكانية WA_VERS
   assert.match(idx, /WA_VERSION_MODE \|\| ""\)\.toLowerCase\(\) !== "latest"/);
 });
 
-// ── v8.19.2: سبب 401 الحقيقي — طلب الكود قبل اكتمال المصافحة ──
-test('لا طلب كود قبل إشارة qr + أرضية 5 ثوانٍ (مثل alsmanu5)', () => {
-  assert.match(idx, /\[PAIRING-READY-FIX v8\.19\.2\]/);
-  assert.match(idx, /\.\.\.\(version \? \{ version \} : \{\}\)/);
-  // إشارة الجاهزية لم تعد تشمل "connecting"
+// ── v8.19.2: سبب 401 الحقيقي — طلب الكود قبل اكتمال WebSocket ──
+test('لا طلب كود أثناء connecting؛ ننتظر WebSocket الفعلي', () => {
+  assert.match(idx, /\[PAIRING-READY-FIX\]/);
+  assert.match(idx, /waitForOfficialSocketOpen/);
+  assert.match(idx, /const socketReady = await _waitSocketOpen\(sessKey, sock, 15e3\)/);
+  assert.match(idx, /if \(!socketReady\)/);
   assert.ok(!/connection === "connecting" \|\| update\?\.qr \) && !authState/.test(idx));
-  assert.match(idx, /_pairReadySignal = update\?\.qr \? "qr" : "open"/);
-  assert.match(idx, /const _floor = 5e3 - \(Date\.now\(\) - _pairReadyAt0\)/);
+  assert.doesNotMatch(idx, /connection === "connecting".*socketReady/);
 });
 
 test('حرس تسمّم creds.me بلا تسجيل', () => {

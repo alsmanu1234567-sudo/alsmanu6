@@ -66,7 +66,8 @@ test('515 يُفكِّك السوكت الميت حتى لا يمنع الحرس
 });
 
 test('حرس السوكت المكرر لا يمنع إعادة الاتصال بسوكت مغلق', () => {
-  assert.match(seg, /s\.sock\?\.ws\?\.readyState === 0 \|\| s\.sock\?\.ws\?\.readyState === 1/);
+  assert.match(seg, /s\.sockAt && Date\.now\(\) - s\.sockAt < 120e3/);
+  assert.match(seg, /!_socketLifecycle\.get\(s\.sock\)\?\.cleaned/);
 });
 
 test('الجلسة الميتة 401 تُنقل خارج مجلد الجلسات (لا حلقة في كل إقلاع)', () => {
@@ -89,11 +90,12 @@ test('سجل تشخيص الربط يُكتب على القرص', () => {
 });
 
 // ── v8.16.9: «الكود خطأ» — انتظار فتح السوكت + نفس السوكت + هدوء المشرف ──
-test('لا نطلب الكود قبل فتح السوكت فعلاً', () => {
+test('لا نطلب الكود قبل فتح WebSocket فعلاً ولا نعد connecting جاهزية', () => {
   assert.match(idx, /async function _waitSocketOpen\(sessKey, sock, ms = 15e3\)/);
-  assert.match(seg, /await Promise\.race\(\[_pairReady/);
-  // لا نعتمد على readyState الرقمي (null على سيرفر المستخدم)
-  assert.match(idx, /\[PAIRING-READY-EVENT\]/);
+  assert.match(seg, /const socketReady = await _waitSocketOpen\(sessKey, sock, 15e3\)/);
+  assert.match(seg, /if \(!socketReady\)/);
+  assert.match(idx, /waitForOfficialSocketOpen/);
+  assert.doesNotMatch(seg, /connection === "connecting".*socketReady/);
 });
 
 test('إعادة طلب الكود على نفس السوكت (لا تفكيك ولا سوكت جديد)', () => {
@@ -123,18 +125,21 @@ test('QR يُرسل فقط عند الطلب الصريح (مش تلقائياً
   assert.match(idx, /qrRequested: true, \/\/ \[QR-ON-DEMAND\]/);
 });
 
-test('الكود الرسمي يُطبَّع ويُعرض بتنسيق واضح دون توليد كود مخصص', () => {
+test('الكود الرسمي يُحفظ ويُعرض كما أعادته WhatsApp دون توليد أو تنسيق من التطبيق', () => {
   assert.match(idx, /function _normalizePairingCode\(raw\)/);
   assert.match(idx, /function _displayPairingCode\(raw\)/);
-  assert.match(idx, /sock\.requestPairingCode\(phone\)/);
-  assert.doesNotMatch(idx, /sock\.requestPairingCode\(phone, custom\)/);
+  assert.match(idx, /preserveOfficialPairingCode/);
+  assert.match(idx, /displayOfficialPairingCode/);
+  assert.match(idx, /requestOfficialPairingCodeSafe/);
+  assert.match(idx, /preserveOfficialPairingCode/);
+  assert.doesNotMatch(idx, /requestPairingCode\(phone, custom\)/);
 });
 
 // ── v8.18.0: دروس بوت STEAM ──
-test('كود الربط يُطلب بعد حدث الاتصال (connecting/QR) لا بتأخير أعمى', () => {
-  assert.match(idx, /\[STEAM-LEARN\]/);
-  assert.match(seg, /const _pairReady = new Promise/);
-  assert.ok(seg.includes('_pairReady, new Promise((r) => setTimeout(r, 20e3))'));
+test('كود الربط يُطلب بعد جاهزية WebSocket لا بتأخير أعمى', () => {
+  assert.match(idx, /\[PAIRING-READY-FIX\]/);
+  assert.match(seg, /const socketReady = await _waitSocketOpen/);
+  assert.match(idx, /waitForSocketOpen/);
 });
 
 test('مخزن مفاتيح قابل للتخزين المؤقت (makeCacheableSignalKeyStore)', () => {
