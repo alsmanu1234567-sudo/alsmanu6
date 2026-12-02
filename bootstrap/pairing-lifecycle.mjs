@@ -148,6 +148,18 @@ function applyOwnershipFixes(source) {
   // لا نشترط شكلاً محدداً لبقية الخصائص: نضيف startPairingSession إن غابت فقط.
   out = out.replace(/_mmMod\.setDeps\(\{(?![^}]*\bstartPairingSession\b)/, "_mmMod.setDeps({ startPairingSession,");
 
+  // [PAIRING-READY-FLOOR] عتبة الجاهزية تُقرأ من البيئة (PAIRING_READY_FLOOR_MS)
+  // بدل رقم مدفون في الكود، والافتراضي يبقى 5 ثوانٍ كما في النسخة الناجحة.
+  if (out.includes("function _waitPairingReadyFloor(startedAt, minimumMs = 5e3) {")) {
+    out = out.replace(
+      "function _waitPairingReadyFloor(startedAt, minimumMs = 5e3) {",
+      "const _PAIRING_READY_FLOOR_MS = (() => {\n  const raw = Number(process.env.PAIRING_READY_FLOOR_MS);\n  return Number.isFinite(raw) && raw >= 0 ? raw : 5e3;\n})();\nfunction _waitPairingReadyFloor(startedAt, minimumMs = _PAIRING_READY_FLOOR_MS) {",
+    );
+  }
+  if (out.includes("_waitPairingReadyFloor(startedAt, 5e3)")) {
+    out = out.replaceAll("_waitPairingReadyFloor(startedAt, 5e3)", "_waitPairingReadyFloor(startedAt, _PAIRING_READY_FLOOR_MS)");
+  }
+
   // [PAIRING-UNIFIED-BOT] تيليجرام والويب يستخدمان نفس دالة الجلسة الموحدة.
   if (out.includes("myMsgsService:createMyMsgsWebService({getUser,inMemoryDB})")) {
     out = out.replace(

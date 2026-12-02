@@ -294877,7 +294877,9 @@ async function _startPairingSessionOnce(userId, chatId, phoneNumber) {
   // [FIX-NO-CODE] تأكيد فوري للمستخدم + سجل واضح: كان أي فشل صامت هنا يعني «لا شيء يصل»
   try { logger.info({ userId, sessKey, phone: `+${cleanPhone}` }, "[PAIRING] بدء طلب كود الربط"); } catch { }
   if (botRef) {
-    await botRef.sendMessage(chatId, `\u23F3 \u062C\u0627\u0631\u064D \u0637\u0644\u0628 \u0643\u0648\u062F \u0627\u0644\u0631\u0628\u0637 \u0644\u0644\u0631\u0642\u0645 +${cleanPhone}...\n\u064A\u0638\u0647\u0631 \u0627\u0644\u0643\u0648\u062F \u0647\u0646\u0627 \u062E\u0644\u0627\u0644 \u062B\u0648\u0627\u0646\u064D. \u0625\u0646 \u0644\u0645 \u064A\u0638\u0647\u0631 \u062E\u0644\u0627\u0644 \u062F\u0642\u064A\u0642\u0629\u060C \u0623\u0639\u062F \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629 \u0648\u0623\u0631\u0633\u0644 \u0627\u0644\u0631\u0642\u0645 \u0645\u062C\u062F\u062F\u0627\u064B.`, {}).catch(() => { });
+    // [PAIRING-NO-BLOCK] رسالة الحالة لا تُعطّل المسار: تأخير Telegram كان يضيف
+    // ثواني قبل إنشاء السوكت أصلاً.
+    void botRef.sendMessage(chatId, `\u23F3 \u062C\u0627\u0631\u064D \u0637\u0644\u0628 \u0643\u0648\u062F \u0627\u0644\u0631\u0628\u0637 \u0644\u0644\u0631\u0642\u0645 +${cleanPhone}...\n\u064A\u0638\u0647\u0631 \u0627\u0644\u0643\u0648\u062F \u0647\u0646\u0627 \u062E\u0644\u0627\u0644 \u062B\u0648\u0627\u0646\u064D. \u0625\u0646 \u0644\u0645 \u064A\u0638\u0647\u0631 \u062E\u0644\u0627\u0644 \u062F\u0642\u064A\u0642\u0629\u060C \u0623\u0639\u062F \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629 \u0648\u0623\u0631\u0633\u0644 \u0627\u0644\u0631\u0642\u0645 \u0645\u062C\u062F\u062F\u0627\u064B.`, {}).catch(() => { });
   }
   await _connectPairing(sessKey, chatId, cleanPhone, true, userId);
 }
@@ -295173,12 +295175,28 @@ function _writePairDiag(entry) {
 // لا نعتبر connection="connecting" أو readyState مفقوداً دليلاً على الجاهزية؛
 // نستخدم lifecycle الرسمي الذي تعرضه Baileys: waitForSocketOpen/isOpen.
 const _pairingSocketStartedAt = new WeakMap();
+// [PAIRING-TIMING] قياس كل مرحلة بالميلي ثانية حتى يُعرف أين يذهب الوقت.
+// العتبة قابلة للضبط من متغير البيئة بلا إعادة بناء.
+const _PAIRING_READY_FLOOR_MS = (() => {
+  const raw = Number(process.env.PAIRING_READY_FLOOR_MS);
+  return Number.isFinite(raw) && raw >= 0 ? raw : 5e3;
+})();
+const _pairingT0 = new Map();
+function _pairingMarkStart(sessKey) {
+  try { if (!_pairingT0.has(String(sessKey))) _pairingT0.set(String(sessKey), Date.now()); } catch { }
+}
+function _pairingTiming(sessKey, stage, extra) {
+  try {
+    const startedAt = _pairingT0.get(String(sessKey));
+    logger.info({ sessKey, stage, elapsedMs: startedAt ? Date.now() - startedAt : null, ...(extra || {}) }, "[PAIRING-TIMING]");
+  } catch { }
+}
 function _pairingSocketStartTime(sock) {
   let startedAt = _pairingSocketStartedAt.get(sock);
   if (!startedAt) { startedAt = Date.now(); _pairingSocketStartedAt.set(sock, startedAt); }
   return startedAt;
 }
-function _waitPairingReadyFloor(startedAt, minimumMs = 5e3) {
+function _waitPairingReadyFloor(startedAt, minimumMs = _PAIRING_READY_FLOOR_MS) {
   const remaining = Math.max(0, (Number(minimumMs) || 0) - (Date.now() - startedAt));
   if (!remaining) return Promise.resolve();
   return new Promise((resolve) => setTimeout(resolve, remaining));
@@ -295201,7 +295219,8 @@ async function _waitSocketOpen(sessKey, sock, ms = 15e3) {
   const ready = await waitForOfficialSocketOpen(sock, ms);
   if (!ready) return false;
   if (sessions.get(sessKey)?.cancelled || _socketLifecycle.get(sock)?.cleaned) return false;
-  await _waitPairingReadyFloor(startedAt, 5e3);
+  _pairingTiming(sessKey, "ws-ready", { openMs: Date.now() - startedAt, floorMs: _PAIRING_READY_FLOOR_MS });
+  await _waitPairingReadyFloor(startedAt, _PAIRING_READY_FLOOR_MS);
   return true;
 }
 // [PAIRING-SAME-SOCKET] إعادة المحاولة على **نفس** السوكت فقط أثناء مهلة الطلب؛
@@ -295224,7 +295243,9 @@ async function _requestPairingCodeSafe(sock, phone, tries = 8, gapMs = 3000) {
       const statusCode = Number(e?.output?.statusCode || e?.statusCode || 0) || null;
       try { logger.warn({ attempt: i + 1, statusCode, err: String(e?.message || e).slice(0, 160) }, "[PAIRING-CODE-TRY] فشل — إعادة المحاولة على نفس السوكت"); } catch { }
       if ([401, 403, 515].includes(statusCode)) break;
-      if (i + 1 < tries) await new Promise((r) => setTimeout(r, gapMs));
+      // [PAIRING-FAST-FIRST] أول محاولتين بفاصل قصير: معظم حالات «السوكت لم يفتح بعد»
+      // تُحل خلال أقل من ثانية، وكان الفاصل الثابت 3 ثوانٍ يضاعف زمن ظهور الكود.
+      if (i + 1 < tries) await new Promise((r) => setTimeout(r, i < 2 ? Math.min(800, gapMs) : gapMs));
     }
   }
   throw lastErr || new Error("requestPairingCode failed");
@@ -295320,6 +295341,8 @@ async function _connectPairing(sessKey, chatId, cleanPhone, isFirstTime, userId)
     s.sock = sock;
     _socketLife(sock, userId, sessKey);
     s.sockAt = Date.now(); // [PAIRING-SINGLE] عمر السوكت لمنع الازدواج
+    _pairingMarkStart(sessKey);
+    _pairingTiming(sessKey, "socket-created");
     sessions.set(sessKey, s);
     _waConnecting.delete(sessKey);
     sock.ev.on("creds.update", saveCreds);
@@ -295497,6 +295520,7 @@ async function _connectPairing(sessKey, chatId, cleanPhone, isFirstTime, userId)
       // ننتظر lifecycle الرسمي للـ WebSocket، ثم نحافظ على أرضية 5 ثوانٍ
       // محسوبة من إنشاء هذا السوكت قبل طلب الكود الرسمي.
       const socketReady = await _waitSocketOpen(sessKey, sock, 15e3);
+      _pairingTiming(sessKey, "ready-to-request", { socketReady });
       try { logger.info({ socketReady, registered: !!authState?.creds?.registered }, "[PAIRING-READY] جاهزية WebSocket لطلب الكود"); } catch { }
       if (!socketReady) throw Object.assign(new Error("WhatsApp socket did not become ready before pairing code request"), { statusCode: 408 });
       if (sessions.get(sessKey)?.cancelled) return;
@@ -295531,6 +295555,7 @@ async function _connectPairing(sessKey, chatId, cleanPhone, isFirstTime, userId)
         cur.codeAt = Date.now(); // [FIX-CODE-LOOP] عمر الكود لتفادي حلقة طلب أكواد
         sessions.set(sessKey, cur);
         _pairingCodeInFlight.delete(sessKey);
+        _pairingTiming(sessKey, "code-issued");
         try { logger.info({ userId, sessKey }, "[PAIRING] تم تسليم كود الربط"); } catch { }
         // [PAIRING-PHONE] توثيق الرقم **حرفياً** كما أُرسل لواتساب (jid) — لقطع الشك
         // في أي تغيير على الرقم: المعروض في تيليجرام = المُرسل لواتساب = نفس jid.
@@ -295573,8 +295598,10 @@ ${displayCode}
               }
             }
           );
+          _pairingTiming(sessKey, "code-delivered");
         }
       } catch (pairingErr) {
+        _pairingTiming(sessKey, "code-failed", { error: String(pairingErr?.message || pairingErr).slice(0, 120) });
         logger.error({ pairingErr, userId, sessKey }, "requestPairingCode failed");
         const cur = sessions.get(sessKey);
         // لا تسمح لخطأ من سوكت قديم بقتل جلسة جديدة لنفس الرقم.

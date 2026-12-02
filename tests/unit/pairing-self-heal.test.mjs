@@ -72,7 +72,9 @@ test("جاهزية WebSocket تحلّ محل انتظار qr المهبِل في
   assert.ok(index.includes("const socketReady = await _waitSocketOpen(sessKey, sock, 15e3);"));
   assert.ok(!index.includes("إشارة جاهزية الاقتران"), "بقيت مهلة qr القديمة");
   assert.ok(index.includes("function waitForOfficialSocketOpen"));
-  assert.ok(index.includes("_waitPairingReadyFloor(startedAt, 5e3)"));
+  assert.ok(index.includes("_waitPairingReadyFloor(startedAt, _PAIRING_READY_FLOOR_MS)"));
+  assert.match(index, /const _PAIRING_READY_FLOOR_MS = \(\(\) => \{[\s\S]*?\? raw : 5e3/);
+  assert.ok(index.includes('"[PAIRING-TIMING]"'), "لا توجد قياسات زمنية للمراحل");
   assert.ok(index.includes("const requestOfficialPairingCodeSafe = _requestPairingCodeSafe;"));
 });
 
