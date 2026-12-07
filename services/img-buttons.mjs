@@ -159,9 +159,48 @@ export function _sessionCount() {
  * الأسماء ثابتة ويستعملها المُوجّه في index.mjs.
  */
 export const IMG_BTN = {
-  more: "img_more",
+  more: "img_more",      // 3 صور جديدة من نفس نوع الاستعلام
+  similar: "img_similar", // بحث Google عن صورة شبيهة (Lens) ⇒ 3 نتائج
   stop: "img_stop",
 };
+
+/** كم صورة يجيب زر «صورة شبيهة» */
+export const SIMILAR_COUNT = 3;
+
+/**
+ * [v8.90.0] ماذا يفعل زر «صورة شبيهة»؟
+ * يحتاج رابط الصورة التي ضُغط زرها — يُخزَّن في الجلسة لكل صورة.
+ */
+export function planSimilar(session, senderJid, imageUrl) {
+  if (!session) return { action: "unknown", reason: "لا توجد جلسة — أرسل الأمر من جديد", count: 0 };
+  if (session.stopped) return { action: "stopped", reason: "أوقفت جلب الصور لهذه الجلسة", count: 0 };
+  if (!isOwnerOf(session, senderJid)) {
+    return { action: "not-owner", reason: "الأزرار لصاحب الأمر فقط — أرسل الأمر بنفسك", count: 0 };
+  }
+  if (!imageUrl) return { action: "no-image", reason: "لم أجد رابط الصورة لبحث مشابه", count: 0 };
+  return { action: "send", reason: "", count: SIMILAR_COUNT };
+}
+
+/**
+ * [v8.90.0] يسجّل رابط كل صورة أُرسلت مع رقمها، ليستطيع زر «صورة شبيهة»
+ * معرفة أي صورة ضُغطت. المفتاح: `رفع الزر` = معرّف الصورة داخل الجلسة.
+ */
+export function registerImage(session, imageUrl) {
+  if (!session || !imageUrl) return null;
+  if (!session.images) session.images = new Map();
+  const id = "img_" + (session.images.size + 1) + "_" + Math.random().toString(36).slice(2, 6);
+  session.images.set(id, String(imageUrl));
+  session.updatedAt = Date.now();
+  return id;
+}
+
+/** يقرأ رابط الصورة من معرّف الزر. */
+export function imageUrlOf(session, buttonId) {
+  if (!session || !buttonId) return "";
+  const raw = String(buttonId);
+  const id = raw.startsWith("img_similar__") ? raw.slice("img_similar__".length) : "";
+  return (session.images && session.images.get(id)) || "";
+}
 
 /**
  * يقرأ معرّف الزر من رسالة ضغط (quick reply) أو من نص مرسل.

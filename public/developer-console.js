@@ -159,7 +159,15 @@
    const payload={enabled:el('sc-enabled').checked,repo:v('sc-repo'),branch:v('sc-branch'),kind:v('sc-kind'),hour:Number(v('sc-hour')),weekday:Number(v('sc-weekday')),keep:Number(v('sc-keep')),dir:v('sc-dir'),areas:scAreas()};
    const saved=await api('backup/schedule',payload);backupState.schedule=saved;backupState.loaded=false;showResult({محفوظ:true,الحالة:saved.description,القادم:saved.nextRunAt?new Date(saved.nextRunAt).toLocaleString('ar'):'—'});await backupPage()});
   el('sc-run').onclick=e=>action(e.currentTarget,async()=>{if(!v('sc-repo'))throw Error('اختر المستودع واحفظ الجدولة أولاً');if(!confirm('تشغيل نسخة احتياطية الآن ورفعها إلى GitHub؟'))return;showResult('جارٍ الرفع…');const r=await api('backup/schedule/run',{});backupState.loaded=false;showResult(r);await backupPage()});
-  el('bk-list').onclick=e=>action(e.currentTarget,async()=>{const r=await api('backup/github/list?repo='+encodeURIComponent(needRepo())+'&branch='+encodeURIComponent(v('bk-branch'))+'&dir='+encodeURIComponent('backups'));const box=el('bk-files');box.innerHTML=(r.files&&r.files.length)?r.files.map(f=>`<div class="item"><div>${esc(f.name)}</div><div class="note">${(f.size/1024).toFixed(1)}KB</div><button class="secondary" data-pick="${esc(f.path)}">اختيار</button></div>`).join(''):'<div class="note">لا توجد نسخ محفوظة بعد.</div>';box.querySelectorAll('[data-pick]').forEach(b=>b.onclick=()=>{el('bk-path').value=b.dataset.pick;showResult('تم اختيار: '+b.dataset.pick)})});
+  el('bk-list').onclick=e=>action(e.currentTarget,async()=>{const r=await api('backup/github/list?repo='+encodeURIComponent(needRepo())+'&branch='+encodeURIComponent(v('bk-branch'))+'&dir='+encodeURIComponent('backups'));const box=el('bk-files');box.innerHTML=(r.files&&r.files.length)?r.files.map(f=>`<div class="item"><div>${esc(f.name)}</div><div class="note">${(f.size/1024).toFixed(1)}KB</div><button class="secondary" data-pick="${esc(f.path)}">اختيار</button><button class="secondary" data-del="${esc(f.path)}" data-sha="${esc(f.sha||'')}" title="حذف هذه النسخة من GitHub">🗑 حذف</button></div>`).join(''):'<div class="note">لا توجد نسخ محفوظة بعد.</div>';box.querySelectorAll('[data-pick]').forEach(b=>b.onclick=()=>{el('bk-path').value=b.dataset.pick;showResult('تم اختيار: '+b.dataset.pick)});
+  // [v8.90.0] 🗑️ حذف نسخة مرفوعة — بلا رجعة، لذلك تأكيد صريح
+  box.querySelectorAll('[data-del]').forEach(b=>b.onclick=e=>action(e.currentTarget,async()=>{
+    const p=b.dataset.del;
+    if(!confirm('⚠️ حذف النسخة نهائياً من GitHub؟\n\n'+p+'\n\nلا يمكن التراجع.'))return;
+    const r=await api('backup/github/delete',{repo:needRepo(),path:p,branch:v('bk-branch'),sha:b.dataset.sha});
+    showResult({محذوف:true,المسار:p,المستودع:r.repo});
+    b.closest('.item')?.remove();
+  }));});
  }
 
 })();

@@ -50,6 +50,8 @@ export function createDeveloperWeb({developerId,github,ai,texts,stats,sites,admi
    app.get('/api/developer/backup/overview',auth,guarded(async()=>backup.overview()));
    app.post('/api/developer/backup/snapshot',auth,guarded(async req=>backup.snapshot(developerId,{areas:req.body?.areas})));
    app.post('/api/developer/backup/restore',auth,guarded(async req=>backup.restore(developerId,{snapshot:req.body?.snapshot,mode:req.body?.mode,areas:req.body?.areas,onlyExistingUsers:req.body?.onlyExistingUsers!==false})));
+   // [v8.90.0] 🗑️ حذف نسخة مرفوعة على GitHub
+   app.post('/api/developer/backup/github/delete',auth,guarded(async req=>backup.githubDelete(developerId,{repo:req.body?.repo,path:req.body?.path,branch:req.body?.branch,sha:req.body?.sha})));
    app.get('/api/developer/backup/github/list',auth,guarded(async req=>backup.githubList(developerId,{repo:req.query?.repo,dir:req.query?.dir,branch:req.query?.branch})));
    app.post('/api/developer/backup/github/push',auth,guarded(async req=>backup.githubPush(developerId,{repo:req.body?.repo,path:req.body?.path,branch:req.body?.branch,areas:req.body?.areas,message:req.body?.message})));
    app.post('/api/developer/backup/github/pull',auth,guarded(async req=>backup.githubPull(developerId,{repo:req.body?.repo,path:req.body?.path,branch:req.body?.branch,mode:req.body?.mode,areas:req.body?.areas,restore:req.body?.restore!==false})));

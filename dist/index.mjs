@@ -294976,28 +294976,48 @@ const _codSessions = new Map();
 // طلب المستخدم: زر يجيب 3 صور مختلفة من نفس النوع، وزر الإيقاف لا يغلقه
 // إلا صاحب الأمر نفسه. الجلسة تحمل هوية المُرسل وتُقارن في كل ضغطة.
 // ═══════════════════════════════════════════════════════════════════
-async function _sendImgButtons(sock, jid, { query, label, senderJid, phone, urls }) {
-  try {
-    const IB = await import("../services/img-buttons.mjs");
-    const { quickReply, sendInteractive } = await import("../services/interactive.js");
-    const session = IB.openSession({ jid, senderJid, phone, query, seenUrls: urls || [], label });
-    const more = quickReply("🖼️ المزيد (" + IB.MORE_COUNT + " صور)", IB.IMG_BTN.more);
-    const stop = quickReply("✋ إيقاف", IB.IMG_BTN.stop);
-    const text = query
-      ? "🖼️ *" + query + "*\nاضغط «المزيد» لجلب " + IB.MORE_COUNT + " صور أخرى من نفس النوع، أو «إيقاف» لإنهاء الجلب."
-      : "🖼️ اضغط «المزيد» لجلب صور أخرى، أو «إيقاف» لإنهاء الجلب.";
-    await sendInteractive(sock, jid, {
-      headerTitle: "بحث الصور",
-      text,
-      footer: "الأزرار لصاحب الأمر فقط",
-      buttons: [more, stop],
-    });
-    return session;
-  } catch (e) {
-    // فشل الأزرار لا يُفسد إرسال الصور — نسجّل فقط
-    logger.warn({ error: e?.message }, "[img-buttons] تعذّر إرسال الأزرار");
-    return null;
+/**
+ * [v8.90.0] 🖼️ كل صورة تُرسل **بأزرارها داخلها** — رسالة تفاعلية واحدة:
+ * الصورة في الرأس والأزرار تحتها مباشرة.
+ * أزرار كل صورة:
+ *   • 🖼️ المزيد (3 صور) — من نفس نوع الاستعلام
+ *   • 🔍 صورة شبيهة   — بحث Google Lens عن هذه الصورة تحديداً ⇒ 3 نتائج
+ *   • ✋ إيقاف          — لصاحب الأمر فقط
+ */
+async function _sendImageCard(sock, jid, { session, imageUrl, index, total, query }) {
+  const IB = await import("../services/img-buttons.mjs");
+  const { quickReply, sendInteractive } = await import("../services/interactive.js");
+  const tools = await import("../services/image-tools.mjs");
+  const buf = await tools.safeImageDownload(imageUrl).catch(() => null);
+  if (!buf) return false;
+  const imgId = IB.registerImage(session, imageUrl);
+  const similarBtn = quickReply("🔍 صورة شبيهة", IB.IMG_BTN.similar + "__" + imgId);
+  const more = quickReply("🖼️ المزيد (3 صور)", IB.IMG_BTN.more);
+  const stop = quickReply("✋ إيقاف", IB.IMG_BTN.stop);
+  const text = "🖼️ *" + (query || "صورة") + "*" + (total ? " — " + index + "/" + total : "") +
+    "\n«صورة شبيهة» تبحث عن هذه الصورة نفسها وترجع " + IB.SIMILAR_COUNT + " نتائج.";
+  await sendInteractive(sock, jid, {
+    headerTitle: "نتيجة بحث",
+    text,
+    footer: "الأزرار لصاحب الأمر فقط",
+    image: buf,
+    buttons: [similarBtn, more, stop],
+  });
+  return true;
+}
+
+/** يرسل قائمة روابط كصور، كل واحدة بأزرارها. */
+async function _sendImageCards(sock, jid, { session, urls, query, limit }) {
+  let sent = 0;
+  const usable = (urls || []).slice(0, limit || 20);
+  for (let i = 0; i < usable.length; i++) {
+    const ok = await _sendImageCard(sock, jid, {
+      session, imageUrl: usable[i], index: i + 1, total: usable.length, query,
+    }).catch(() => false);
+    if (ok) { sent++; session.seen.add(usable[i]); }
   }
+  session.sent = session.seen.size;
+  return sent;
 }
 
 /** يعالج ضغطة زر صورة. يعيد true إن استُهلكت الرسالة. */
@@ -295007,6 +295027,30 @@ async function _handleImgButton(sock, msg, jid, buttonId, userId) {
   const session = IB.getSession({ jid, senderJid });
   const reply = (t) => sock.sendMessage(jid, { text: t }, { quoted: msg }).catch(() => {});
 
+  // ═══ 🔍 صورة شبيهة — بحث Google Lens عن الصورة التي ضُغط زرها ═══
+  if (buttonId.startsWith(IB.IMG_BTN.similar)) {
+    const imageUrl = IB.imageUrlOf(session, buttonId);
+    const plan = IB.planSimilar(session, senderJid, imageUrl);
+    if (plan.action !== "send") { await reply("ℹ️ " + plan.reason); return true; }
+    try {
+      await reply("🔍 أبحث عن صور شبيهة لهذه الصورة (" + plan.count + " نتائج)…");
+      const tools = await import("../services/image-tools.mjs");
+      const buf = await tools.safeImageDownload(imageUrl);
+      if (!buf) { await reply("⚠️ تعذّر تنزيل الصورة لبحث مشابه — جرّب «المزيد» بدلاً منها."); return true; }
+      const urls = await tools.searchSimilarImages(buf);
+      const fresh = (urls || []).filter((u) => !session.seen.has(u));
+      if (!fresh.length) { await reply("⚠️ لم أجد صوراً شبيهة جديدة."); return true; }
+      const sent = await _sendImageCards(sock, jid, {
+        session, urls: fresh, query: "صور شبيهة", limit: plan.count,
+      });
+      if (!sent) await reply("⚠️ تعذّر إرسال نتائج البحث المشابه.");
+    } catch (e) {
+      await reply("⚠️ تعذّر البحث عن صورة شبيهة: " + String(e?.message || e).slice(0, 140));
+    }
+    return true;
+  }
+
+  // ═══ 🖼️ المزيد — 3 صور من نفس نوع الاستعلام ═══
   if (buttonId === IB.IMG_BTN.more) {
     const plan = IB.planMore(session, senderJid);
     if (plan.action !== "send") { await reply("ℹ️ " + plan.reason); return true; }
@@ -295015,36 +295059,29 @@ async function _handleImgButton(sock, msg, jid, buttonId, userId) {
       const tools = await import("../services/image-tools.mjs");
       const found = await tools.searchImageCandidates(session.query, { target: 120 });
       const fresh = found.filter((u) => !session.seen.has(u));
-      if (!fresh.length) {
-        await reply("⚠️ لم أجد صوراً جديدة لهذا النوع — جرّب كلمة أخرى.");
-        return true;
-      }
-      const sent = await tools.sendImageCandidates({ sock, jid, urls: fresh, count: plan.count, seen: session.seen });
-      IB.registerMorePress(session);
-      if (!sent.sent) await reply("⚠️ تعذّر تنزيل صور جديدة الآن — حاول بعد قليل.");
-      // أزرار جديدة حتى لو نفدت الصور، كي يبقى «إيقاف» متاحاً
-      await _sendImgButtons(sock, jid, {
-        query: session.query, label: session.label,
-        senderJid: session.senderJid, phone: session.phone, urls: [...session.seen],
+      if (!fresh.length) { await reply("⚠️ لم أجد صوراً جديدة لهذا النوع — جرّب كلمة أخرى."); return true; }
+      const sent = await _sendImageCards(sock, jid, {
+        session, urls: fresh, query: session.query, limit: plan.count,
       });
+      IB.registerMorePress(session);
+      if (!sent) await reply("⚠️ تعذّر تنزيل صور جديدة الآن — حاول بعد قليل.");
     } catch (e) {
       await reply("⚠️ تعذّر جلب المزيد: " + String(e?.message || e).slice(0, 120));
     }
     return true;
   }
 
+  // ═══ ✋ إيقاف — لصاحب الأمر فقط ═══
   if (buttonId === IB.IMG_BTN.stop) {
     const plan = IB.planStop(session, senderJid);
     if (plan.action === "not-owner") { await reply("🔒 " + plan.reason); return true; }
-    if (plan.action === "already") { await reply("ℹ️ " + plan.reason); return true; }
-    if (plan.action === "unknown") { await reply("ℹ️ " + plan.reason); return true; }
+    if (plan.action !== "stop") { await reply("ℹ️ " + plan.reason); return true; }
     IB.stopSession(session);
-    await reply("✋ أوقفت جلب المزيد. أرسل الأمر من جديد لبدء بحث جديد.");
+    await reply("✋ أوقفت جلب الصور لهذه الجلسة. أرسل الأمر من جديد لبدء بحث جديد.");
     return true;
   }
   return false;
 }
-
 
 async function startCodSession(userId, waSock, waJid, phone) {
   const cleanPhone = phone.replace(/\D/g, "");
@@ -298364,27 +298401,20 @@ ${fullText}${warnSuffix}` }, { quoted: msg });
               urls=await tools.searchSimilarImages(buffer);
             }else if(query){
               await activeSock.sendMessage(jid,{text:`🔍 أبحث عن "${query}" (${count} صورة)...`});
-              const result=await tools.searchAndSendTextImages({query,count,sock:activeSock,jid,onBroaden:async(q)=>{await activeSock.sendMessage(jid,{text:`🔎 لم تكفِ النتائج الدقيقة؛ أبحث بصورة أوسع عن «${q}». قد لا تكون الصور مطابقة تماماً.`});}});
-              _sentCount = result.sent || 0;
-              _shownUrls = Array.isArray(result.urls) ? result.urls : [];
-              if(result.sent<count)await activeSock.sendMessage(jid,{text:`⚠️ تم إرسال ${result.sent} من ${count} صور مطلوبة بعد البحث عن نتائج أوسع؛ لم تتوفر صور صالحة كافية.`});
-              // [v8.89.0] 🎛️ أزرار تحت كل صور /img — «المزيد» و«إيقاف» لصاحب الأمر فقط
-              if (_sentCount > 0) {
-                await _sendImgButtons(activeSock, jid, {
-                  query, label: query, senderJid: _sender, phone: _phone,
-                  urls: _shownUrls.length ? _shownUrls : result.urls || [],
-                });
-              }
+              // [v8.90.0] كل صورة تُرسل بأزرارها داخلها (المزيد · صورة شبيهة · إيقاف)
+              const found = await tools.searchImageCandidates(query, { target: Math.min(120, Math.max(40, count * 8)) });
+              if (!found.length) { await activeSock.sendMessage(jid, { text: `⚠️ لم أجد صوراً لـ«${query}».` }); return; }
+              const IBm = await import("../services/img-buttons.mjs");
+              const _sess = IBm.openSession({ jid, senderJid: _sender, phone: _phone, query, label: query });
+              _sentCount = await _sendImageCards(activeSock, jid, { session: _sess, urls: found, query, limit: count });
+              if (_sentCount < count) await activeSock.sendMessage(jid, { text: `⚠️ أرسلت ${_sentCount} من ${count} — لم أجد صوراً صالحة أكثر.` });
               return;
             }else{await activeSock.sendMessage(jid,{text:`⚠️ مثال: ${myS.imgCmd} قطة 5، أو رد على صورة بـ ${myS.imgCmd} 5 للبحث عن صور مشابهة.`});return;}
-            const result=await tools.sendImageCandidates({sock:activeSock,jid,urls,count});
-            if(result.sent<count)await activeSock.sendMessage(jid,{text:`⚠️ تم إرسال ${result.sent} من ${count} صور مطلوبة؛ تعذّر الحصول على عدد كافٍ من النتائج الصالحة.`});
-            if (result.sent > 0) {
-              await _sendImgButtons(activeSock, jid, {
-                query: query || 'صور مشابهة', label: query || 'صور مشابهة',
-                senderJid: _sender, phone: _phone, urls,
-              });
-            }
+            // [v8.90.0] صور مشابهة — كل صورة بأزرارها
+            const IBm2 = await import("../services/img-buttons.mjs");
+            const _sess2 = IBm2.openSession({ jid, senderJid: _sender, phone: _phone, query: query || "صور مشابهة", label: query || "صور مشابهة" });
+            const _sent2 = await _sendImageCards(activeSock, jid, { session: _sess2, urls, query: query || "صور مشابهة", limit: count });
+            if (_sent2 < count) await activeSock.sendMessage(jid, { text: `⚠️ أرسلت ${_sent2} من ${count} — تعذّر الحصول على عدد كافٍ.` });
           }catch(e){logger.warn({error:e?.message},'[/img] failed');await activeSock.sendMessage(jid,{text:'⚠️ تعذر البحث عن الصور: '+String(e?.message||'خطأ في الخدمة').slice(0,200)}).catch(()=>{});}
           return;
         }

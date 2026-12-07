@@ -170,8 +170,18 @@ export function createBackupService({
         saveOperational,
         areas: (areas && areas.length ? areas : pulled.areas),
         mode: mode === "replace" ? "replace" : "merge",
-        onlyExistingUsers: true,
+        // [FIX-RESTORE v8.90.0] 🐞 كان `true` ⇒ أي مستخدم غير موجود في البوت
+        // (سيرفر جديد، أو بعد حذف المستخدم) يُتخطّى **بصمت** فيبدو الأمر
+        // «خطأً» بلا سبب. الآن يُنشأ المستخدم ويُستعاد، ونقول له بصراحة.
+        onlyExistingUsers: false,
       });
+      // [FIX-RESTORE v8.90.0] رسالة صريحة بدل الصمت
+      if (report.users === 0 && report.skippedUsers.length) {
+        throw new Error(
+          `لم يُستعد أي مستخدم: ${report.skippedUsers.length} مستخدم غير موجود في هذا البوت ` +
+          `(${report.skippedUsers.slice(0, 3).join(" · ")}). أعد المحاولة بعد إضافة المستخدمين، أو استخدم الاستعادة الكاملة.`
+        );
+      }
       return { ...pulled, restored: report };
     },
 

@@ -88,12 +88,14 @@ test("⑩ لا توجد جلسة ⇒ رسالة واضحة لا انفجار", (
 
 test("⑪ الأزرار مربوطة في /img فعلياً", () => {
   const src = fs.readFileSync(new URL("../../dist/index.mjs", import.meta.url), "utf8");
-  assert.match(src, /_sendImgButtons\(activeSock, jid/, "تُرسل بعد الصور");
+  // [v8.90.0] تغيّر: البطاقة الواحدة تحمل الصورة والأزرار معاً
+  assert.match(src, /_sendImageCards\(activeSock/, "تُرسل مع الصور");
   assert.match(src, /_handleImgButton\(activeSock, msg, jid, _bid, userId\)/, "الضغطات تُعالج");
   assert.match(src, /_bid === "img_more" \|\| _bid === "img_stop"/, "الموجّه");
-  const at = src.indexOf("async function _sendImgButtons");
-  const block = src.slice(at, at + 1400);
+  const at = src.indexOf("async function _sendImageCard(");
+  const block = src.slice(at, at + 2200);
   assert.match(block, /quickReply\(/, "أزرار واتساب حقيقية");
+  assert.match(block, /image: buf/, "الصورة في نفس الرسالة");
 });
 
 test("⑫ sendImageCandidates تُعيد ما أُرسل فعلاً (لتتبّع المزيد)", async () => {
