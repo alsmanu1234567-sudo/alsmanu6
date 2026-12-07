@@ -70,7 +70,7 @@ test('مسارات النسخ محمية وتعمل للمطوّر', async () =>
   assert.equal(ov.code, 200);
   assert.equal(ov.data.users, 1);
   assert.equal(ov.data.counts.groups, 1);
-  assert.equal(ov.data.areas.length, 8);
+  assert.equal(ov.data.areas.length, 16);  // [v8.87.0] توسيع التغطية 8 ⇒ 16
   assert.equal(ov.data.githubConfigured, true);
 });
 

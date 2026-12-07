@@ -17,6 +17,9 @@ export const BACKUP_FORMAT = "fw-settings-backup";
 export const BACKUP_VERSION = 1;
 export const MAX_SNAPSHOT_BYTES = 800 * 1024;
 
+// [v8.87.0] توسيع التغطية: 8 أقسام ⇒ 16 (انظر backup-areas.mjs)
+import { EXTRA_AREAS, buildExtraRow, countExtraRow } from "./backup-areas.mjs";
+
 export const AREAS = Object.freeze({
   replies: "الردود التلقائية",
   messages: "قسم الرسائل",
@@ -26,6 +29,7 @@ export const AREAS = Object.freeze({
   forwarding: "قواعد ومصادر التحويل بين واتساب",
   autoJoin: "إعدادات الانضمام التلقائي للمجموعات",
   persons: "الأشخاص المعروفون وسياسة الأشخاص والتشغيلية",
+  ...EXTRA_AREAS,
 });
 
 export const ALL_AREAS = Object.freeze(Object.keys(AREAS));
@@ -380,6 +384,16 @@ export function buildSnapshot({ userIds = [], getUser, getReplies, getGuard, get
       const portable = portablePersons({ ...configured, operational });
       if (portable) row.persons = portable;
     }
+    // [v8.87.0] الأقسام الجديدة: مجدولة · أسعار · جهات اتصال · منشورات
+    // تلقائية · صور · بحث · كلمات محظورة · قوائم حماية
+    const _extraWanted = ["scheduled", "prices", "contacts", "autopost", "imageTools", "search", "profanity", "guardLists"]
+      .filter((a) => selected.has(a));
+    if (_extraWanted.length) {
+      const extra = buildExtraRow(user);
+      for (const area of _extraWanted) {
+        if (extra[area] != null) row[area] = extra[area];
+      }
+    }
     if (Object.keys(row).length) users[userId] = row;
   }
   const snapshot = {
@@ -435,6 +449,12 @@ export function filterAreas(snapshot, areas) {
     if (wanted.has("forwarding") && row?.forwarding) picked.forwarding = row.forwarding;
     if (wanted.has("autoJoin") && row?.autoJoin) picked.autoJoin = row.autoJoin;
     if (wanted.has("persons") && row?.persons) picked.persons = row.persons;
+    // [v8.87.0] الأقسام الجديدة — لا تُسقَط عند اختيار أقسام محددة.
+    // قبلها كانت filterAreas تحتفظ بثمانية أقسام فقط، فأي قسم جديد يُمحى
+    // بصمت بين الرفع والاستعادة (النسخة تُنشأ كاملة ثم تُفرَّغ).
+    for (const area of ["scheduled", "prices", "contacts", "autopost", "imageTools", "search", "profanity", "guardLists"]) {
+      if (wanted.has(area) && row?.[area]) picked[area] = row[area];
+    }
     if (Object.keys(picked).length) users[userId] = picked;
   }
   return { ...snapshot, areas: [...wanted], users };
@@ -560,6 +580,51 @@ export function restoreSnapshot(snapshot, {
           });
           report.operational += Object.keys(portable.personSettings || {}).length;
         }
+      }
+      // [v8.87.0] استعادة الأقسام الجديدة — نفس نمط الدمج/الاستبدال
+      // لا تُكتب أرقام ولا مستلمون: الاستعادة تحفظ الإعداد فقط.
+      if (typeof saveUser === "function") {
+        const _extraPatch = {};
+        // [v8.87.0] الدمج: **الموجود يفوز** — لا نفقد إعداداً حالياً.
+        // كان الترتيب معكوساً فتغلب قيمة النسخة على قيمة المستخدم.
+        const _mergeMap = (cur, inc) => ({ ...inc, ...(cur && typeof cur === "object" ? cur : {}) });
+        const _mergeArr = (cur, inc) => {
+          const base = Array.isArray(cur) ? cur : [];
+          const key = (x) => JSON.stringify(x);
+          const seen = new Set(base.map(key));
+          return [...base, ...inc.filter((x) => !seen.has(key(x)))];
+        };
+        if (Array.isArray(row.scheduled)) {
+          _extraPatch.scheduledMessages = mode === "replace"
+            ? row.scheduled
+            : _mergeArr(user?.scheduledMessages, row.scheduled);
+          report.scheduled = (report.scheduled || 0) + row.scheduled.length;
+        }
+        if (row.prices && typeof row.prices === "object") {
+          _extraPatch.dynamicPrices = mode === "replace"
+            ? { ...row.prices }
+            : _mergeMap(user?.dynamicPrices, row.prices);
+          report.prices = (report.prices || 0) + Object.keys(row.prices).length;
+        }
+        if (row.contacts && typeof row.contacts === "object") {
+          _extraPatch.customContactLists = mode === "replace"
+            ? row.contacts
+            : _mergeMap(user?.customContactLists, row.contacts);
+          report.contacts = (report.contacts || 0) + Object.keys(row.contacts).length;
+        }
+        if (Array.isArray(row.autopost)) {
+          _extraPatch.autopost = mode === "replace"
+            ? row.autopost
+            : _mergeArr(user?.autopost, row.autopost);
+          report.autopost = (report.autopost || 0) + row.autopost.length;
+        }
+        for (const area of ["imageTools", "search", "profanity", "guardLists"]) {
+          if (row[area] && typeof row[area] === "object") {
+            Object.assign(_extraPatch, row[area]);
+            report[area] = (report[area] || 0) + Object.keys(row[area]).length;
+          }
+        }
+        if (Object.keys(_extraPatch).length) saveUser(userId, _extraPatch);
       }
       report.users++;
     } catch (error) {

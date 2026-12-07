@@ -75,7 +75,7 @@
 
  // ═══ [SETTINGS-BACKUP] صفحة نسخ إعدادات المستخدمين (بدون بيانات شخصية) ═══
  let backupState={loaded:false,areas:['replies','messages','ai','myMsgs','groupGuard','forwarding','autoJoin','persons'],repos:[],result:''};
- const AREA_LABELS={replies:'الردود التلقائية',messages:'قسم الرسائل',ai:'الذكاء الاصطناعي',myMsgs:'قسم رسائلي',groupGuard:'حماية وإعدادات المجموعات',forwarding:'قواعد ومصادر التحويل بين واتساب',autoJoin:'الانضمام التلقائي للمجموعات',persons:'الأشخاص المعروفون وسياسة الأشخاص والتشغيلية'};
+ const AREA_LABELS={replies:'الردود التلقائية',messages:'قسم الرسائل',ai:'الذكاء الاصطناعي',myMsgs:'قسم رسائلي',groupGuard:'حماية وإعدادات المجموعات',forwarding:'قواعد ومصادر التحويل بين واتساب',autoJoin:'الانضمام التلقائي للمجموعات',persons:'الأشخاص المعروفون وسياسة الأشخاص والتشغيلية',scheduled:'الرسائل المجدولة',prices:'الأسعار وقوائم الأسعار',contacts:'قوائم جهات الاتصال المخصّصة',autopost:'المنشورات التلقائية في المجموعات',imageTools:'أدوات الصور والفلاتر',search:'البحث العام وإعداداته',profanity:'كلمات الحماية والفلترة',guardLists:'قوائم المجموعات المحمية والمحظورة'};
  async function backupPage(){
   if(!backupState.loaded){
    view.innerHTML='<section class="card">جارٍ تحميل بيانات النسخ…</section>';
