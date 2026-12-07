@@ -30,6 +30,7 @@ import {
   webRefreshGroups,
   webResolveGroupSocket,
   webSendGroupMessage,
+  webForwardStats,
   webCreateRule,
   webUpdateRule,
   webDeleteRule,
@@ -649,6 +650,9 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   app.post('/api/replies/delay', parseJson, guard(async (uid, req) => reply().delay(uid, req.body?.id, req.body?.enabled)));
 
   app.get("/api/fw/overview", guard(async (uid) => webGetOverview(uid)));
+
+  // [FORWARD-V2 v8.81.0] 📊 إحصاءات كل قاعدة + سجل النشاط الحيّ
+  app.get("/api/fw/stats", guard(async (uid) => webForwardStats(uid)));
 
   // [GROUP-PIN v8.21.0] تثبيت/إزالة تثبيت مجموعة من لوحة الويب
   app.post("/api/fw/groups/pin", parseJson, guard(async (uid, req) => webToggleGroupPin(uid, req.body?.groupId)));
@@ -1995,11 +1999,11 @@ const HTML_PAGE = `<!DOCTYPE html>
 <script defer src="/sitegen-web.js"></script>
 <script defer src="/member-manager.js" onload="if (typeof TAB !== 'undefined' && TAB === 'members') render()"></script>
 <script defer src="/messages-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'messages') render()"></script>
-<script defer src="/number-info-web.js?v=8.80.0"></script>
-<script defer src="/my-msgs-web.js?v=8.80.0" onload="if (typeof TAB !== 'undefined' && TAB === 'mymsgs') render()"></script>
+<script defer src="/number-info-web.js?v=8.81.0"></script>
+<script defer src="/my-msgs-web.js?v=8.81.0" onload="if (typeof TAB !== 'undefined' && TAB === 'mymsgs') render()"></script>
 <script defer src="/ai-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'ai') render()"></script>
 <script defer src="/status-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'status') render()"></script>
-<script defer src="/auto-join-web.js?v=8.80.0" onload="if (typeof TAB !== 'undefined' && TAB === 'autoJoin') render()"></script>
+<script defer src="/auto-join-web.js?v=8.81.0" onload="if (typeof TAB !== 'undefined' && TAB === 'autoJoin') render()"></script>
 <script defer src="/auto-replies.js" onload="if (typeof TAB !== 'undefined' && TAB === 'replies') render()"></script>
 <style>
 :root{
@@ -2334,25 +2338,64 @@ async function previewChannel(input){
     const subs = p.subscribers ? Number(p.subscribers).toLocaleString("ar") + " مشترك" : "";
     box.innerHTML =
       '<div class="card prev"><div class="row">' +
-      '<div class="avatar">' + (p.picture ? '<img src="'+esc(p.picture)+'" onerror="this.parentNode.textContent=\\'📺\\'">' : "📺") + '</div>' +
+      '<div class="avatar">' + (p.picture ? '<img src="'+esc(p.picture)+'" alt="">' : "📺") + '</div>' +
       '<div class="grow"><div class="nm">' + esc(p.name) + (p.verified ? " ✅" : "") + '</div>' +
       '<div class="meta">' + esc(subs) + (p.description ? " · " + esc(p.description.slice(0,60)) : "") + '</div></div>' +
       (p.alreadySaved
         ? '<span class="badge on">محفوظة ✓</span>'
-        : '<button class="btn btn-p btn-ic" onclick=\\'addChannel(' + JSON.stringify(JSON.stringify({id:p.id,name:p.name})) + ')\\'>+</button>') +
+        : '<button class="btn btn-p btn-ic" onclick=\'addChannel(' + JSON.stringify(JSON.stringify({id:p.id,name:p.name})) + ')\'>+</button>') +
       '</div></div>';
   } catch(e){
     box.innerHTML = '<div class="card prev"><div class="meta">❌ ' + esc(e.message) + '</div></div>';
   }
 }
 
+// [FORWARD-V2 v8.81.0] فحص رابط قناة من صندوق الإضافة
+async function previewChannelUrl(){
+  const box = document.getElementById("chPreview");
+  const input = (document.getElementById("chUrl")?.value || "").trim();
+  if (!input) return toast("⚠️ الصق رابط القناة أولاً");
+  box.classList.remove("hide");
+  box.innerHTML = '<div class="card prev"><div class="row"><span class="spin"></span>' +
+    '<span style="color:var(--mut);font-size:14px">جارٍ فحص القناة…</span></div></div>';
+  try {
+    const p = await api("/api/fw/channel/preview", { input });
+    const subs = p.subscribers ? Number(p.subscribers).toLocaleString("ar") + " مشترك" : "";
+    box.innerHTML =
+      '<div class="card prev"><div class="row">' +
+      '<div class="avatar">' + (p.picture ? '<img src="'+esc(p.picture)+'" alt="">' : "📺") + '</div>' +
+      '<div class="grow"><div class="nm">' + esc(p.name) + (p.verified ? " ✅" : "") + '</div>' +
+      '<div class="meta">' + esc(subs) + (p.description ? " · " + esc(String(p.description).slice(0,60)) : "") + '</div></div>' +
+      (p.alreadySaved
+        ? '<span class="badge on">محفوظة ✓</span>'
+        : '<button class="btn btn-p" onclick="addChannelNow()">➕ إضافة</button>') +
+      '</div></div>';
+    window.__chPending = input;
+  } catch(e){
+    box.innerHTML = '<div class="card prev"><div class="meta">❌ ' + esc(e.message) + '</div></div>';
+  }
+}
+async function addChannelNow(){
+  const input = window.__chPending || (document.getElementById("chUrl")?.value || "").trim();
+  if (!input) return toast("⚠️ لا يوجد رابط");
+  try {
+    const r = await api("/api/fw/channel/add", { input });
+    toast(r.already ? "ℹ️ القناة محفوظة بالفعل" : "✅ تمت إضافة القناة: " + (r.name || ""));
+    const el = document.getElementById("chUrl"); if (el) el.value = "";
+    const pv = document.getElementById("chPreview"); if (pv) pv.classList.add("hide");
+    Q = ""; const si = document.getElementById("srchIn"); if (si) si.value = "";
+    await load();
+  } catch(e){ toast("❌ " + e.message); }
+}
+
 async function addChannel(jsonStr){
   try {
     const ch = JSON.parse(jsonStr);
     await api("/api/fw/channel/add", ch);
-    toast("✅ تمت إضافة القناة: " + ch.name);
-    document.getElementById("srchIn").value = ""; Q = "";
-    document.getElementById("chPreview").classList.add("hide");
+    toast("✅ تمت إضافة القناة: " + (ch.name || ""));
+    const si = document.getElementById("srchIn"); if (si) si.value = "";
+    Q = "";
+    const pv = document.getElementById("chPreview"); if (pv) pv.classList.add("hide");
     await load();
   } catch(e){ toast("❌ " + e.message); }
 }
@@ -2430,26 +2473,92 @@ function renderDashboard(v){
 // ─── القواعد ────────────────────────────────────────────────────
 function renderRules(v){
   const rules = !Q ? ST.rules : ST.rules.filter(r => (r.name||"").toLowerCase().includes(Q.toLowerCase()));
-  if (!rules.length) {
-    v.innerHTML = '<div class="empty"><div class="big">📋</div>لا توجد قواعد تحويل بعد<br>اضغط "قاعدة تحويل جديدة" للبدء</div>';
+  // [FORWARD-V2 v8.81.0] ملخص حيّ أعلى القائمة
+  const st = window.__fwStats || { rules: [], total: { sent: 0, skipped: 0, failed: 0 }, active: 0 };
+  const statOf = (id) => (st.rules || []).find(x => x.id === id) || {};
+  const active = ST.rules.filter(r => r.isActive !== false && r.enabled !== false).length;
+
+  if (!ST.rules.length) {
+    v.innerHTML =
+      '<div class="empty"><div class="big">📋</div>' +
+      'لا توجد قواعد تحويل بعد<br><br>' +
+      '<button class="btn btn-p" onclick="openRuleSheet()">➕ أنشئ أول قاعدة</button>' +
+      '<div class="meta" style="margin-top:14px;line-height:1.8">' +
+      'القاعدة = مصدر (مجموعة أو قناة) ← وجهة.<br>' +
+      'يمكنك اختيار <b>عدة مصادر</b> في نفس القاعدة، وعدة قواعد في نفس الوقت.</div></div>';
     return;
   }
-  v.innerHTML = rules.map(r =>
-    '<div class="card"><div class="row">' +
-    '<div class="grow" onclick="openRuleSheet(\\''+r.id+'\\')" style="cursor:pointer">' +
-    '<div class="nm">' + esc(r.name) + '</div>' +
-    '<div class="meta">📥 ' + r.sources.length + ' مصدر ← 📤 ' + esc(nameOf(r.destination)) +
-    (r.sourceNumber ? ' · 📱 ' + esc(r.sourceNumber) : "") + '</div>' +
-    '<div class="chips">' +
-    (r.blockLinks?'<span class="chip">🚫 روابط</span>':"") +
-    (r.blockImages?'<span class="chip">🚫 صور</span>':"") +
-    (r.blockVideos?'<span class="chip">🚫 فيديو</span>':"") +
-    (r.blockAudios?'<span class="chip">🚫 صوت</span>':"") +
-    (r.noForward?'<span class="chip">↩️ بدون علامة</span>':"") +
-    '</div></div>' +
-    '<label class="sw"><input type="checkbox" '+(r.enabled?"checked":"")+' onchange="toggleRule(\\''+r.id+'\\',this.checked)"><span class="sl"></span></label>' +
-    '</div></div>'
-  ).join("");
+
+  v.innerHTML =
+    // ملخص
+    '<div class="card" style="margin-bottom:12px">' +
+      '<div class="row" style="gap:14px;flex-wrap:wrap">' +
+        '<div class="grow"><div class="nm">📊 ' + active + ' قاعدة مفعّلة من ' + ST.rules.length + '</div>' +
+        '<div class="meta">✅ ' + (st.total?.sent || 0) + ' محوَّلة · ⏭️ ' + (st.total?.skipped || 0) + ' متخطّاة · ❌ ' + (st.total?.failed || 0) + ' فاشلة</div></div>' +
+        '<button class="btn btn-p" onclick="openRuleSheet()">➕ قاعدة جديدة</button>' +
+      '</div>' +
+    '</div>' +
+
+    rules.map(r => {
+      const s = statOf(r.id);
+      const on = (r.isActive !== false && r.enabled !== false);
+      const last = s.lastAt ? new Date(s.lastAt).toLocaleString("ar", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" }) : "لم تُنفَّذ بعد";
+      return '<div class="card"><div class="row">' +
+        '<div class="grow" onclick="openRuleSheet(\''+r.id+'\')" style="cursor:pointer">' +
+        '<div class="nm">' + esc(r.name) + (on ? "" : ' <span class="chip">⏸ موقوفة</span>') + '</div>' +
+        '<div class="meta">📥 ' + r.sources.length + ' مصدر ← 📤 ' + esc(nameOf(r.destination)) +
+        (r.sourceNumber ? ' · 📱 ' + esc(r.sourceNumber) : "") + '</div>' +
+        '<div class="meta" style="margin-top:4px">' +
+          '✅ ' + (s.sent||0) + ' · ⏭️ ' + (s.skipped||0) + ' · ❌ ' + (s.failed||0) +
+          ' · 🕒 ' + esc(last) +
+        '</div>' +
+        (s.lastError ? '<div class="meta" style="color:#f87171;margin-top:2px">⚠️ ' + esc(String(s.lastError).slice(0,70)) + '</div>' : "") +
+        '<div class="chips">' +
+        (r.blockLinks?'<span class="chip">🚫 روابط</span>':"") +
+        (r.blockImages?'<span class="chip">🚫 صور</span>':"") +
+        (r.blockVideos?'<span class="chip">🚫 فيديو</span>':"") +
+        (r.blockAudios?'<span class="chip">🚫 صوت</span>':"") +
+        (r.noForward?'<span class="chip">↩️ بدون علامة</span>':"") +
+        '</div></div>' +
+        '<div style="display:flex;flex-direction:column;gap:6px;align-items:center">' +
+          '<label class="sw"><input type="checkbox" ' + (on ? "checked" : "") +
+            ' onchange="toggleRule(\''+r.id+'\',this.checked)"><span class="sl"></span></label>' +
+          '<button class="btn btn-ic" onclick="cloneRule(\''+r.id+'\')" title="نسخ القاعدة">📄</button>' +
+        '</div>' +
+        '</div></div>';
+    }).join("");
+
+  // جلب الإحصاءات في الخلفية (لا يعطّل الواجهة)
+  loadFwStats();
+}
+
+// [FORWARD-V2] جلب الإحصاءات وتحديث العرض
+async function loadFwStats(){
+  try {
+    const r = await api("/api/fw/stats", {});
+    if (!r) return;
+    window.__fwStats = r;
+    if (typeof TAB !== "undefined" && TAB === "rules") {
+      const v = document.getElementById("view") || document.querySelector(".view");
+      if (v) { const sc = v.scrollTop; renderRules(v); v.scrollTop = sc; }
+    }
+  } catch { }
+}
+
+// [FORWARD-V2] نسخ قاعدة سريعاً (نفس المصادر بخيارات مختلفة)
+async function cloneRule(id){
+  const r = ST.rules.find(x => x.id === id);
+  if (!r) return;
+  openRuleSheet();
+  SHEET.srcSel = [...(r.sources || [])];
+  SHEET.dst = r.destination;
+  SHEET.num = r.sourceNumber || SHEET.num;
+  SHEET.flags = {
+    blockLinks: !!r.blockLinks, blockImages: !!r.blockImages,
+    blockVideos: !!r.blockVideos, blockAudios: !!r.blockAudios, noForward: !!r.noForward,
+  };
+  SHEET.name = (r.name || "") + " (نسخة)";
+  drawSheet();
 }
 
 async function toggleRule(id, on){
@@ -2460,7 +2569,19 @@ async function toggleRule(id, on){
 // ─── القنوات ────────────────────────────────────────────────────
 function renderChannels(v){
   const items = filt(ST.channels);
-  let html = '<div class="sechead"><span class="t">القنوات المحفوظة (' + ST.channels.length + ')</span></div>';
+  // [FORWARD-V2 v8.81.0] ➕ إضافة قناة بالرابط — صندوق دائم في الأعلى
+  let html =
+    '<div class="card addbox">' +
+      '<div class="nm" style="margin-bottom:8px">➕ إضافة قناة برابطها</div>' +
+      '<div class="meta" style="margin-bottom:10px">الصق رابط القناة من واتساب — أتحقق منها وأشترك بها فوراً</div>' +
+      '<div style="display:flex;gap:8px">' +
+        '<input type="text" id="chUrl" placeholder="https://whatsapp.com/channel/0029Va..." ' +
+          'style="flex:1" onkeydown="if(event.key===\'Enter\')previewChannelUrl()">' +
+        '<button class="btn btn-p" onclick="previewChannelUrl()">🔍 فحص</button>' +
+      '</div>' +
+      '<div id="chPreview" class="hide" style="margin-top:10px"></div>' +
+    '</div>' +
+    '<div class="sechead"><span class="t">القنوات المحفوظة (' + ST.channels.length + ')</span></div>';
   if (!items.length) {
     html += '<div class="empty"><div class="big">📺</div>لا توجد قنوات' + (Q?' مطابقة للبحث':'') + '<br>الصق رابط قناة واتساب في البحث بالأعلى لإضافتها</div>';
   } else {
@@ -2469,7 +2590,7 @@ function renderChannels(v){
       '<div class="avatar" data-jid="'+esc(c.id)+'">📺</div>' +
       '<div class="grow"><div class="nm">' + esc(c.name) + '</div>' +
       '<div class="meta">📺 قناة واتساب</div></div>' +
-      '<button class="btn btn-d btn-ic" onclick="delChannel(\\''+esc(c.id)+'\\')">🗑</button>' +
+      '<button class="btn btn-d btn-ic" onclick="delChannel(\''+esc(c.id)+'\')">🗑</button>' +
       '</div></div>'
     ).join("");
   }
@@ -3297,24 +3418,30 @@ function drawSheet(){
     (ST.numbers.length > 1 ?
       '<div class="fld"><label>📱 رقم الواتساب</label><div class="pick" style="max-height:130px">' +
       ST.numbers.map(n =>
-        '<div class="it '+(SHEET.num===n?"sel":"")+'" onclick="SHEET.num=\\''+n+'\\';drawSheet()"><span class="chk">✓</span>'+esc(n)+'</div>'
+        '<div class="it '+(SHEET.num===n?"sel":"")+'" onclick="SHEET.num=\''+n+'\';drawSheet()"><span class="chk">✓</span>'+esc(n)+'</div>'
       ).join("") + '</div></div>'
     : "") +
 
-    '<div class="fld"><label>📥 المصادر — اختر واحداً أو أكثر (' + SHEET.srcSel.length + ' محدد)</label>' +
-    '<input type="text" id="srcFilter" placeholder="🔍 فلترة سريعة…" oninput="filterPick(this,\\'srcPick\\')" style="margin-bottom:8px">' +
+    '<div class="fld"><label>📥 المصادر — اختر واحداً أو أكثر ' +
+      '<span class="chip" style="margin-inline-start:6px">' + SHEET.srcSel.length + ' محدد</span></label>' +
+    '<div style="display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap">' +
+      '<button class="btn btn-sm" onclick="pickAll(\'src\',true)">✓ الكل</button>' +
+      '<button class="btn btn-sm" onclick="pickAll(\'src\',false)">✕ لا شيء</button>' +
+      '<button class="btn btn-sm" onclick="pickInvert(\'src\')">⇄ عكس</button>' +
+    '</div>' +
+    '<input type="text" id="srcFilter" placeholder="🔍 ابحث بالاسم…" oninput="filterPick(this,\'srcPick\')" style="margin-bottom:8px">' +
     '<div class="pick" id="srcPick">' +
     (all.length ? all.map(x =>
-      '<div class="it '+(SHEET.srcSel.includes(x.id)?"sel":"")+'" data-nm="'+esc((x.name||"").toLowerCase())+'" onclick="togSrc(\\''+esc(x.id)+'\\')">' +
+      '<div class="it '+(SHEET.srcSel.includes(x.id)?"sel":"")+'" data-nm="'+esc((x.name||"").toLowerCase())+'" onclick="togSrc(\''+esc(x.id)+'\')">' +
       '<span class="chk">✓</span>' + (x._t==="ch"?"📺 ":"👥 ") + esc(x.name) + '</div>'
     ).join("") : '<div class="it" style="color:var(--mut)">لا توجد عناصر — أضف قنوات أو حدّث المجموعات أولاً</div>') +
     '</div></div>' +
 
     '<div class="fld"><label>📤 الوجهة — اختر واحدة</label>' +
-    '<input type="text" placeholder="🔍 فلترة سريعة…" oninput="filterPick(this,\\'dstPick\\')" style="margin-bottom:8px">' +
+    '<input type="text" placeholder="🔍 فلترة سريعة…" oninput="filterPick(this,\'dstPick\')" style="margin-bottom:8px">' +
     '<div class="pick" id="dstPick">' +
     (dstAll.length ? dstAll.map(x =>
-      '<div class="it '+(SHEET.dst===x.id?"sel":"")+'" data-nm="'+esc((x.name||"").toLowerCase())+'" onclick="SHEET.dst=\\''+esc(x.id)+'\\';drawSheet()">' +
+      '<div class="it '+(SHEET.dst===x.id?"sel":"")+'" data-nm="'+esc((x.name||"").toLowerCase())+'" onclick="SHEET.dst=\''+esc(x.id)+'\';drawSheet()">' +
       '<span class="chk">✓</span>' + (x._t==="ch"?"📺 ":"👥 ") + esc(x.name) + '</div>'
     ).join("") : '<div class="it" style="color:var(--mut)">لا توجد عناصر</div>') +
     '</div>' +
@@ -3339,6 +3466,19 @@ function flagBtn(k, label){
   return '<div class="flag '+(SHEET.flags[k]?"on":"")+'" onclick="SHEET.flags.'+k+'=!SHEET.flags.'+k+';drawSheet()">' +
     '<span>'+(SHEET.flags[k]?"✅":"⬜")+'</span> '+label+'</div>';
 }
+// [FORWARD-V2 v8.81.0] اختيار جماعي للمصادر
+function pickAll(kind, on){
+  const all = [...ST.channels.map(c=>c.id), ...ST.groups.map(g=>g.id)];
+  if (kind === "src") { SHEET.srcSel = on ? [...all] : []; drawSheet(); }
+}
+function pickInvert(kind){
+  if (kind === "src") {
+    const all = [...ST.channels.map(c=>c.id), ...ST.groups.map(g=>g.id)];
+    SHEET.srcSel = all.filter(id => !SHEET.srcSel.includes(id));
+    drawSheet();
+  }
+}
+
 function togSrc(id){
   const i = SHEET.srcSel.indexOf(id);
   if (i>=0) SHEET.srcSel.splice(i,1); else SHEET.srcSel.push(id);
@@ -3357,8 +3497,17 @@ function filterPick(inp, pickId){
 
 async function saveRule(){
   const name = document.getElementById("ruleName")?.value?.trim() || "";
-  if (!SHEET.srcSel.length) return toast("⚠️ اختر مصدراً واحداً على الأقل");
-  if (!SHEET.dst) return toast("⚠️ اختر وجهة");
+  // [FORWARD-V2 v8.81.0] تحقق محلي قبل أي طلب — رسائل واضحة بلا أخطاء غامضة
+  if (!SHEET.srcSel.length) return toast("⚠️ اختر مصدراً واحداً على الأقل (مجموعة أو قناة)");
+  if (!SHEET.dst) return toast("⚠️ اختر وجهة للتحويل");
+  if (SHEET.srcSel.includes(SHEET.dst)) return toast("⚠️ الوجهة لا يمكن أن تكون نفس المصدر");
+  if (!SHEET.num && ST.numbers.length > 1) return toast("⚠️ اختر رقم الواتساب الناقل");
+  // منع التكرار: نفس المصادر ونفس الوجهة
+  const dup = ST.rules.find(r => r.id !== SHEET.editing &&
+    Array.isArray(r.sources) && r.sources.length === SHEET.srcSel.length &&
+    SHEET.srcSel.every(x => r.sources.includes(x)) && r.destination === SHEET.dst);
+  if (dup) return toast("⚠️ توجد قاعدة مطابقة: " + (dup.name || ""));
+  const btn = event?.target; if (btn) { btn.disabled = true; btn.textContent = "⏳ جارٍ الحفظ…"; }
   try {
     if (SHEET.editing) {
       await api("/api/fw/rule/update", { id: SHEET.editing, patch: {
@@ -3386,7 +3535,7 @@ async function delRule(){
 load();
 setInterval(()=>{if(!document.hidden)load()}, 30000);
 </script>
-<script defer src="/chats-web.js?v=8.80.0" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=8.80.0"></script>
+<script defer src="/chats-web.js?v=8.81.0" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
+<script defer src="/group-chat-web.js?v=8.81.0"></script>
 </body>
 </html>`;

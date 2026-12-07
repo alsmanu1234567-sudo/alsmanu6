@@ -480,6 +480,49 @@ function extractMsgText(msg) {
 // ═══════════════════════════════════════════════════════════════════
 // معالجة رسائل واتساب — تطبيق قواعد التحويل
 // ═══════════════════════════════════════════════════════════════════
+/**
+ * [FORWARD-V2 v8.81.0] 📊 إحصاءات كل قاعدة + سجل نشاط حيّ.
+ * سبب الحاجة: الواجهة كانت تعرض «مفعلة تقريباً» بلا أي دليل أن التحويل يعمل.
+ * الآن: عدد المحوَّل، المتخطّى، الفاشل، وآخر وقت لكل قاعدة.
+ */
+const _fwStats = new Map(); // ruleId -> { sent, skipped, failed, lastAt, lastError }
+const _FW_STATS_MAX = 500;
+const _fwActivity = [];     // آخر 60 حدثاً { at, ruleId, jid, ok, reason }
+const _FW_ACTIVITY_MAX = 60;
+
+function _fwStatOf(ruleId) {
+  if (!_fwStats.has(ruleId)) _fwStats.set(ruleId, { sent: 0, skipped: 0, failed: 0, lastAt: 0, lastError: null });
+  return _fwStats.get(ruleId);
+}
+function _fwTrack(ruleId, kind, extra = {}) {
+  try {
+    const st = _fwStatOf(ruleId);
+    if (kind === "sent") st.sent++; else if (kind === "skipped") st.skipped++; else st.failed++;
+    st.lastAt = Date.now();
+    if (extra.error) st.lastError = String(extra.error).slice(0, 160);
+    _fwActivity.unshift({ at: Date.now(), ruleId, kind, ...extra });
+    if (_fwActivity.length > _FW_ACTIVITY_MAX) _fwActivity.length = _FW_ACTIVITY_MAX;
+    if (_fwStats.size > _FW_STATS_MAX) {
+      const oldest = [..._fwStats.entries()].sort((a, b) => (a[1].lastAt || 0) - (b[1].lastAt || 0))[0];
+      if (oldest) _fwStats.delete(oldest[0]);
+    }
+  } catch { }
+}
+
+/** يُعيد إحصاءات قواعد مستخدم + آخر النشاط (للواجهة). */
+export function forwardStatsFor(uid) {
+  uid = String(uid);
+  const ids = new Set(userRules(uid).map((r) => r.id));
+  const stats = {};
+  for (const [id, st] of _fwStats) if (ids.has(id)) stats[id] = st;
+  return { stats, activity: _fwActivity.filter((a) => ids.has(a.ruleId)).slice(0, 30) };
+}
+
+/** يصفّي إحصاءات قاعدة محذوفة. */
+export function forwardStatsForget(ruleId) {
+  _fwStats.delete(ruleId);
+}
+
 export async function applyForwardRules(sock, msg) {
   try {
     // [PIPELINE-FIX] O(1) من الكاش ��� لا disk read لكل رسالة
@@ -587,12 +630,17 @@ export async function applyForwardRules(sock, msg) {
         const chats = _cacheGetChats();
         const srcName = chats.channels.find((c) => c.id === fromJid)?.name || fromJid;
         const dstName = chats.groups.find((g) => g.id === destJid)?.name || destJid;
+        // [FORWARD-V2] قياس فعلي لكل قاعدة — دليل أن التحويل يعمل
+        if (sent) _fwTrack(rule.id, "sent", { from: fromJid, to: destJid });
+        else if (skipReason) _fwTrack(rule.id, "skipped", { from: fromJid, to: destJid, reason: skipReason });
+        else _fwTrack(rule.id, "failed", { from: fromJid, to: destJid, reason: "لم يُرسل" });
         if (sent) {
           _fwLog(`✅ *تم التحويل بنجاح*\n📺 من: ${srcName}\n👥 إلى: ${dstName}`);
         } else if (skipReason) {
           _fwLog(`⏭️ *تم تخطي رسالة*\n📺 من: ${srcName}\n👥 إلى: ${dstName}\n⚠️ السبب: ${skipReason}`);
         }
       } catch (ruleErr) {
+        _fwTrack(rule.id, "failed", { from: fromJid, to: destJid, error: ruleErr?.message || String(ruleErr) });
         console.error(`[FW-ERR] فشل التحويل | من: ${fromJid} | إلى: ${destJid} | خطأ: ${ruleErr?.message || String(ruleErr)}`);
       }
     }
@@ -1416,6 +1464,7 @@ export async function handleForwardCallback(query) {
     const rule = rules.find((r) => r.id === ruleId && String(r.ownerUid) === uid);
     if (!rule) return true;
     rules = rules.filter((r) => r.id !== ruleId);
+  try { forwardStatsForget(ruleId); } catch { }
     saveRules(rules);
     await edit(`🗑️ *تم حذف القاعدة*\n\n${rule.name}`, fwMenuKb(uid, userRules(uid).length));
     return true;
@@ -1736,6 +1785,27 @@ export function isForwardSession(uid) {
 // ═══════════════════════════════════════════════════════════════════
 // [WEBAPP-API] واجهات للويب آب — كلها معزولة لكل مستخدم
 // ═══════════════════════════════════════════════════════════════════
+/** [FORWARD-V2 v8.81.0] إحصاءات جاهزة للواجهة: لكل قاعدة + آخر النشاط. */
+export function webForwardStats(uid) {
+  uid = String(uid);
+  const rules = userRules(uid);
+  const { stats, activity } = forwardStatsFor(uid);
+  const ruleRows = rules.map((r) => ({
+    id: r.id,
+    name: r.name,
+    enabled: r.enabled !== false && r.isActive !== false,
+    sources: Array.isArray(r.sources) ? r.sources.length : 0,
+    destination: r.destination,
+    sent: Number(stats[r.id]?.sent || 0),
+    skipped: Number(stats[r.id]?.skipped || 0),
+    failed: Number(stats[r.id]?.failed || 0),
+    lastAt: Number(stats[r.id]?.lastAt || 0),
+    lastError: stats[r.id]?.lastError || null,
+  }));
+  const total = ruleRows.reduce((a, r) => ({ sent: a.sent + r.sent, skipped: a.skipped + r.skipped, failed: a.failed + r.failed }), { sent: 0, skipped: 0, failed: 0 });
+  return { rules: ruleRows, activity, total, active: ruleRows.filter((r) => r.enabled).length };
+}
+
 export function webGetOverview(uid) {
   uid = String(uid);
   // [GROUP-SORT v8.21.0] ترتيب موحّد: المثبَّتة أولاً ثم لاتيني/عربي/رموز آخراً
@@ -1812,20 +1882,56 @@ export async function webPreviewChannel(uid, input) {
   };
 }
 
-export function webAddChannel(uid, ch) {
+/**
+ * [FORWARD-V2 v8.81.0] ➕ إضافة قناة — تقبل رابطاً أو معرّفاً أو رقماً.
+ *
+ * ما كان ناقصاً: الدالة كانت تطلب `id` جاهزاً فقط، فالمستخدم في الويب آب
+ * لا يستطيع إضافة قناة برابطها إطلاقاً. الآن تحلّ الرابط بنفسها وتتحقق
+ * من أن القناة موجودة فعلاً قبل الحفظ (لا قنوات وهمية).
+ */
+export async function webAddChannel(uid, ch) {
   uid = String(uid);
-  if (!ch?.id) throw new Error("بيانات قناة ناقصة");
+  const input = String(ch?.input || ch?.id || "").trim();
+  if (!input) throw new Error("الصق رابط القناة أو معرّفها");
+
+  // ① حلّ المدخل إلى معرّف قناة (يستخدم نفس منطق المعاينة ⇒ اتساق)
+  const preview = await webPreviewChannel(uid, input);
+  const id = preview?.id;
+  if (!id || !id.endsWith("@newsletter")) throw new Error("لم أتعرّف على قناة صالحة — تأكد من الرابط");
+
+  // ② القناة موجودة في حسابك؟
+  const already = userChannels(uid).some((c) => String(c.id) === String(id));
+  if (already && !ch?.allowDuplicate) {
+    return { added: false, already: true, id, name: preview.name, message: "هذه القناة محفوظة بالفعل" };
+  }
+
+  // ③ رقم ناقل صالح (وإلا لا اشتراك ولا تحويل)
   const numbers = getConnectedForwardNumbers(uid);
-  const phoneNumber = ch.phoneNumber || numbers[0];
-  if (!phoneNumber || !numbers.some((n) => _samePhone(n, phoneNumber))) {
+  const phoneNumber = ch?.phoneNumber || numbers[0] || null;
+  if (phoneNumber && numbers.length && !numbers.some((n) => _samePhone(n, phoneNumber))) {
     throw new Error("اختر رقم واتساب تابعاً لك");
   }
-  const added = addUserChannel(uid, { id: ch.id, name: ch.name || ch.id, phoneNumber: _normalizePhone(phoneNumber) });
-  const sock = _sockForNumber(phoneNumber);
-  if (ch.id.endsWith("@newsletter") && sock?.subscribeNewsletterUpdates) {
-    sock.subscribeNewsletterUpdates(ch.id).catch(() => {});
-  }
-  return { added };
+
+  const added = addUserChannel(uid, {
+    id,
+    name: String(preview.name || ch?.name || id.split("@")[0]).trim(),
+    phoneNumber: phoneNumber ? _normalizePhone(phoneNumber) : null,
+  });
+
+  // ④ اشتراك حقيقي حتى تصل رسائل القناة (بدونه لا تحويل)
+  let subscribed = false;
+  try {
+    const sock = phoneNumber ? _sockForNumber(phoneNumber) : _sockForUser(uid);
+    if (sock?.subscribeNewsletterUpdates) {
+      await sock.subscribeNewsletterUpdates(id).catch(() => { });
+      subscribed = true;
+    }
+  } catch { }
+
+  return {
+    added, already: false, id, name: preview.name || id, subscribed,
+    message: added ? "تمت إضافة القناة" : "القناة موجودة",
+  };
 }
 
 export function webDeleteChannel(uid, chId) {
@@ -1961,7 +2067,14 @@ export function webCreateRule(uid, payload) {
   if (!sourceNumber || !numbers.some((n) => _samePhone(n, sourceNumber))) throw new Error("اختر رقم واتساب تابعاً لك");
   const allItems = [...userGroups(uid, sourceNumber), ...userChannels(uid).filter((c) => !c.phoneNumber || _samePhone(c.phoneNumber, sourceNumber))];
   const allowedIds = new Set(allItems.map((x) => x.id));
-  if (sources.some((id) => !allowedIds.has(id)) || !allowedIds.has(destination)) throw new Error("تم رفض مجموعة أو قناة لا تخص رقمك");
+  // [FORWARD-V2] الوجهة قد تكون رقماً شخصياً (@s.whatsapp.net) لا مجموعة/قناة
+  const dstIsPerson = String(destination).endsWith("@s.whatsapp.net");
+  if (!dstIsPerson && !allowedIds.has(destination)) {
+    throw new Error("الوجهة غير موجودة في قنواتك/مجموعاتك — حدّث القائمة أو اختر غيرها");
+  }
+  const _badSrc = sources.filter((id) => !allowedIds.has(id));
+  if (_badSrc.length) throw new Error(`هذه المصادر غير متاحة لك: ${_badSrc.slice(0, 3).join(" · ")}`);
+  if (sources.includes(destination)) throw new Error("لا يمكن التحويل إلى نفس المصدر — اختر وجهة مختلفة");
   const nm = (id) => allItems.find((x) => x.id === id)?.name || id.split("@")[0];
   const rule = {
     id: randomUUID(),
@@ -2018,6 +2131,7 @@ export function webDeleteRule(uid, ruleId) {
   const rule = rules.find((r) => r.id === ruleId && String(r.ownerUid) === uid);
   if (!rule) throw new Error("القاعدة غير موجودة");
   rules = rules.filter((r) => r.id !== ruleId);
+  try { forwardStatsForget(ruleId); } catch { }
   saveRules(rules);
   return { removed: true };
 }
