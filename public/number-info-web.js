@@ -11,8 +11,18 @@
   let phone = '';
   let state = { tc: null, loading: false, report: null, step: 'search', error: '' };
 
+  // [TOKEN-FIX v8.83.0] x-webapp-token إلزامي لـ guard()
+  function tokenOf() {
+    try { const q = new URLSearchParams(location.search).get('token'); if (q) return q; } catch { }
+    try { const h = new URLSearchParams(String(location.hash || '').replace(/^#/, '')); const t = h.get('token'); if (t) return t; } catch { }
+    try { return localStorage.getItem('fw_token') || localStorage.getItem('wa_token') || window.TOKEN || window.WEB_TOKEN || ''; }
+    catch { return window.TOKEN || window.WEB_TOKEN || ''; }
+  }
+
   async function api(path, body) {
-    const res = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+    const res = await fetch(path, body
+      ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-webapp-token': tokenOf() }, body: JSON.stringify(body) }
+      : { headers: { 'x-webapp-token': tokenOf() } });
     const json = await res.json().catch(() => ({}));
     if (!res.ok || json.error) throw Error(json.error || ('HTTP ' + res.status));
     return json;

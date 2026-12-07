@@ -394,5 +394,7 @@ test('send paths attach images to text and interactive replies', () => {
   assert.match(index, /sendInteractiveAutoReply\(sock, jid, reply, \{ image: _btnImage, footer: _gsFooter \}\)/);
   assert.match(index, /_recordGroupMemberMessage/);
   const interactive = readFileSync(new URL('../../services/auto-reply-interactive.mjs', import.meta.url), 'utf8');
-  assert.match(interactive, /sendInteractiveAutoReply\(sock, chatId, rule, \{ image = null, stepKey = null, footer = '' \} = \{\}\)/);
+  // [v8.83.0] التوقيع صار يقبل resolveImage لصور الخطوات المتعددة
+  assert.match(interactive, /sendInteractiveAutoReply\(sock, chatId, rule, \{ image = null, stepKey = null, footer = ''/);
+  assert.match(interactive, /resolveImage = null/, 'يجب قبول أداة حلّ صور الخطوات');
 });

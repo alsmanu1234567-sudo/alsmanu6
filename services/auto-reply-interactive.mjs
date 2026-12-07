@@ -65,11 +65,15 @@ function normalizeEntry(entry, index, fallbackType, stepKeys, label) {
 
 function normalizeBlock(raw, fallbackType, stepKeys, label, { textRequired = true } = {}) {
   const text = asText(raw?.text, MAX_TEXT, `${label}: نص الرسالة`, textRequired);
+  // [STEP-IMAGE v8.83.0] 🖼️ لكل خطوة صورتها الخاصة — اختيارية، بلا كسر للقديم.
+  // الصيغة: "local:/مسار" (من معرض المستخدم) أو رابط https.
+  const imageRef = String(raw?.imageRef ?? raw?.image ?? '').trim().slice(0, 512);
   const entries = Array.isArray(raw?.entries) ? raw.entries.filter(Boolean) : [];
   if (!entries.length) throw new Error(`${label}: أضف خياراً واحداً على الأقل`);
   if (entries.length > MAX_ENTRIES) throw new Error(`${label}: الحد ${MAX_ENTRIES} خيارات`);
   return {
     text,
+    ...(imageRef ? { imageRef } : {}),
     entries: entries.map((entry, index) => normalizeEntry(entry, index, fallbackType, stepKeys, `${label} — الخيار`)),
   };
 }
@@ -102,7 +106,12 @@ export function validateInteractiveConfig(type, raw) {
       ...normalizeBlock(rawSteps[key], fallbackType, stepKeys, `الخطوة ${key}`),
     };
   }
-  return { text: block.text, entries: block.entries, ...(Object.keys(steps).length ? { steps } : {}) };
+  return {
+    text: block.text,
+    ...(block.imageRef ? { imageRef: block.imageRef } : {}),
+    entries: block.entries,
+    ...(Object.keys(steps).length ? { steps } : {}),
+  };
 }
 
 /** الصيغة النصية القديمة (تليجرام): نص + سطر لكل زر «عنوان|قيمة». */
@@ -147,12 +156,24 @@ export function makeInteractiveMessage(rule, { stepKey = null, footer = '' } = {
     ? [listButton('عرض الخيارات', [{ title: 'اختر من القائمة', rows: block.entries.map((entry, i) => ({ title: entry.label, id: id(i) })) }])]
     : block.entries.map((entry, i) => buttonFor(entry, id(i), false));
   const defaultFooter = stepKey ? (block.title || 'اختر من الخيارات') : 'اختر من الخيارات';
-  return { text: block.text, buttons, footer: String(footer || defaultFooter).slice(0, 60) };
+  // [STEP-IMAGE v8.83.0] 🖼️ صورة الكتلة (خطوة أو رسالة رئيسية)
+  const imageRef = block.imageRef || (stepKey ? '' : (rule.imageRef || ''));
+  return {
+    text: block.text, buttons,
+    footer: String(footer || defaultFooter).slice(0, 60),
+    ...(imageRef ? { imageRef } : {}),
+  };
 }
 
-export async function sendInteractiveAutoReply(sock, chatId, rule, { image = null, stepKey = null, footer = '' } = {}) {
+export async function sendInteractiveAutoReply(sock, chatId, rule, { image = null, stepKey = null, footer = '', resolveImage = null } = {}) {
   // [REPLY-IMAGE] الصورة اختيارية وتُرسل داخل رأس الرسالة التفاعلية (واتساب يسمح بها مع الأزرار والقوائم)
-  return sendInteractive(sock, chatId, { headerTitle: '⚡ رد تلقائي', ...makeInteractiveMessage(rule, { stepKey, footer }), ...(image ? { image } : {}) });
+  // [STEP-IMAGE v8.83.0] 🖼️ صورة الخطوة: إن لم تُمرَّر صورة نحلّ imageRef الخاص بالكتلة
+  const built = makeInteractiveMessage(rule, { stepKey, footer });
+  let img = image;
+  if (!img && built.imageRef && typeof resolveImage === 'function') {
+    try { img = (await resolveImage(built.imageRef)) || null; } catch { img = null; }
+  }
+  return sendInteractive(sock, chatId, { headerTitle: '⚡ رد تلقائي', ...built, ...(img ? { image: img } : {}) });
 }
 
 /**

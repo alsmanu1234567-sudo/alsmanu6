@@ -12,8 +12,24 @@
   const val = (id) => el(id)?.value || '';
   const checked = (id) => Boolean(el(id)?.checked);
 
+  // [TOKEN-FIX v8.83.0] التوكن إلزامي: guard() يرفض أي طلب بلا x-webapp-token
+  // ⇒ كان قسم الانضمام يعطي «غير مصرح — افتح الرابط من البوت» رغم فتحه من البوت.
+  function tokenOf() {
+    try {
+      const q = new URLSearchParams(location.search).get('token');
+      if (q) return q;
+    } catch { }
+    try {
+      const h = new URLSearchParams(String(location.hash || '').replace(/^#/, ''));
+      const fromHash = h.get('token');
+      if (fromHash) return fromHash;
+    } catch { }
+    try { return localStorage.getItem('fw_token') || localStorage.getItem('wa_token') || window.TOKEN || window.WEB_TOKEN || ''; }
+    catch { return window.TOKEN || window.WEB_TOKEN || ''; }
+  }
+
   async function api(path, body) {
-    const headers = {};
+    const headers = { 'x-webapp-token': tokenOf() };
     let init = { headers };
     if (body) {
       headers['Content-Type'] = 'application/json';

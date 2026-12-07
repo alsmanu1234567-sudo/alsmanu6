@@ -12,12 +12,21 @@
   const value = (id) => el(id)?.value || '';
   const opts = (items, selected) => items.map(([id, label]) => `<option value="${esc(id)}" ${id === selected ? 'selected' : ''}>${esc(label)}</option>`).join('');
 
+
+  // [TOKEN-FIX v8.83.0] كل طلب يجب أن يحمل x-webapp-token وإلا يرفضه guard()
+  function tokenOf() {
+    try { const q = new URLSearchParams(location.search).get('token'); if (q) return q; } catch { }
+    try { const h = new URLSearchParams(String(location.hash || '').replace(/^#/, '')); const t = h.get('token'); if (t) return t; } catch { }
+    try { return localStorage.getItem('fw_token') || localStorage.getItem('wa_token') || window.TOKEN || window.WEB_TOKEN || ''; }
+    catch { return window.TOKEN || window.WEB_TOKEN || ''; }
+  }
+
   async function api(path, body) {
     const response = await fetch(path, body ? {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'x-webapp-token': tokenOf() },
       body: JSON.stringify(body),
-    } : {});
+    } : { headers: { 'x-webapp-token': tokenOf() } });
     const json = await response.json().catch(() => ({}));
     if (!response.ok || json.error) throw Error(json.error || `HTTP ${response.status}`);
     return json;

@@ -24,6 +24,7 @@ import {getMessageCutoff as replyCutoff,isMessageAfterCutoff as replyIsFresh,isM
 import {evaluateIncoming} from '../services/messages-settings.mjs';
 import {webappUrlFor,webappBaseUrl,tokenForUser,isSafePublicBase,ensureOwnerAccess,ensureWebappAccess,hasWebappAccess} from './webapp-auth.mjs';
 import { sendInteractiveAutoReply, resolveInteractiveAnswer, resolveInteractiveAction, formatInteractiveFallback } from '../services/auto-reply-interactive.mjs';
+import { looksLikeCommand as _arLooksLikeCommand, executeReplyCommand as _arExecuteCommand } from '../services/reply-command-exec.mjs';
 import { setMessageCutoff, advanceMessageCutoff, setMessageProcessingPaused } from "../engine/message-cutoff.mjs";
 import { isGeneratedAutoReply, protectAutoReplySocket, matchesReplyTarget } from '../services/auto-reply-routing.mjs';
 import { attachGroupGuard, detachGroupGuard, exportGuardSettings, importGuardSettings, listGuardUserIds } from '../services/group-guard.mjs';
@@ -125208,6 +125209,10 @@ var init_database = __esm({
       reactionEmoji: String,
       rotatingMessages: [String],
       rotatingInterval: Number,
+      // [CMD-OPT-IN v8.83.0] 🎯 مفتاح في إعدادات الرد نفسه: عند تفعيله فقط،
+      // إذا كان نص الرد/الزر أمراً (مثل /mg) يُنفَّذ كأمر بدل إرساله حرفياً.
+      // افتراضي false ⇒ لا تغيير على أي رد قائم.
+      runAsCommand: { type: Boolean, default: false },
       createdAt: { type: Date, default: Date.now }
     });
     PointsLogSchema = new import_mongoose.default.Schema({
@@ -296661,6 +296666,39 @@ function registerMessageHandler(sock, userId) {
     );
   }).catch(e => logger.error({ err: e?.message }, "[PIPELINE] فشل تحميل pipeline"));
   // [PIPELINE-FIX] تعريف دالة dispatch المنفصلة التي كانت inline
+  // ══════════════════════════════════════════════════════════════════
+  // [CMD-EXEC v8.83.0] 🎯 ردّ زر يحتوي أمراً ⇒ يُنفَّذ الأمر فعلياً
+  //
+  // القاعدة: نص عادي ⇒ يُرسل كما هو (سلوك قديم بلا تغيير).
+  //          نص أمر  ⇒ يمرّ عبر _dispatchIncomingMsg بهوية المالك.
+  // لا مسار ثانٍ، لا نسخة ثانية من الأوامر — نفس المحرك بالضبط.
+  // ══════════════════════════════════════════════════════════════════
+  async function _arSendOrExec({ sock: s2, jid: j2, msg: m2, userId: u2, text: t2, rule: r2 }) {
+    const body = String(t2 ?? "").trim();
+    if (!body) return { ok: false };
+    // [CMD-OPT-IN v8.83.0] ⛔ بلا تفعيل «تشغيل الأوامر» على هذا الرد ⇒ نص كما هو دائماً.
+    // المفتاح في إعدادات الرد نفسه، وأصله false فلا يتغيّر سلوك أي رد قائم.
+    if (!r2?.runAsCommand) {
+      try { await s2.sendMessage(j2, { text: body }); return { ok: true, executed: false }; }
+      catch (e) { try { logger.warn({ e }, "[CMD-EXEC] تعذّر إرسال نص الزر"); } catch { } return { ok: false }; }
+    }
+    if (!_arLooksLikeCommand(body)) {
+      // السلوك القديم حرفياً
+      try { await s2.sendMessage(j2, { text: body }); return { ok: true, executed: false }; }
+      catch (e) { try { logger.warn({ e }, "[CMD-EXEC] تعذّر إرسال نص الزر"); } catch { } return { ok: false }; }
+    }
+    const res = await _arExecuteCommand({
+      sock: s2, jid: j2, msg: m2, text: body,
+      dispatch: (synth) => _dispatchIncomingMsg(s2, u2, synth),
+      logger,
+    });
+    // إن تعذّر التنفيذ (سبب غير معروف) ⇒ لا نُسقط الرسالة: نُرسل النص كما هو
+    if (!res?.executed) {
+      try { await s2.sendMessage(j2, { text: body }); } catch { }
+    }
+    return res;
+  }
+
   async function _dispatchIncomingMsg(sock2, uid, msg) {
       const sock = sock2;
       const jid = msg.key.remoteJid || "";
@@ -296998,8 +297036,13 @@ function registerMessageHandler(sock, userId) {
           const stepRule = getUserReplies(userId).find(r => String(r.id) === stepMatch[1]);
           if (!stepRule?.isActive || !matchesReplyTarget(stepRule, msg) || (stepRule.scope === 'private' && isGroup) || (stepRule.scope === 'groups' && !isGroup)) return true;
           const stepAction = resolveInteractiveAction(stepRule, Number(stepMatch[3]), stepMatch[2]);
-          if (stepAction?.nextStep) await sendInteractiveAutoReply(sock, jid, stepRule, { stepKey: stepAction.nextStep });
-          else if (stepAction?.answer) await sock.sendMessage(jid, { text: stepAction.answer });
+          if (stepAction?.nextStep) {
+            // [STEP-IMAGE v8.83.0] صورة الخطوة التالية تُحلّ من معرض المالك
+            await sendInteractiveAutoReply(sock, jid, stepRule, { stepKey: stepAction.nextStep, resolveImage: (ref) => _readReplyImage(userId, ref) });
+          } else if (stepAction?.answer) {
+            // [CMD-EXEC v8.83.0] 🎯 إن كان الرد أمراً فيُنتفَّذ كما لو كتبه المالك
+            await _arSendOrExec({ sock, jid, msg, userId, text: stepAction.answer, rule: stepRule });
+          }
           return true;
         }
         const match = interactionId?.match(/^arbtn:([^:]+):(\d+)$/);
@@ -297012,8 +297055,11 @@ function registerMessageHandler(sock, userId) {
           return true;
         }
         const action = resolveInteractiveAction(rule, Number(match[2]));
-        if (action?.nextStep) await sendInteractiveAutoReply(sock, jid, rule, { stepKey: action.nextStep });
-        else if (action?.answer) await sock.sendMessage(jid, {text: action.answer});
+        if (action?.nextStep) {
+          await sendInteractiveAutoReply(sock, jid, rule, { stepKey: action.nextStep, resolveImage: (ref) => _readReplyImage(userId, ref) });
+        } else if (action?.answer) {
+          await _arSendOrExec({ sock, jid, msg, userId, text: action.answer, rule });
+        }
         return true;
       }
       // تتبع جميع الرسائل الصادرة تلقائياً (بما ��يها ردود البوت)
