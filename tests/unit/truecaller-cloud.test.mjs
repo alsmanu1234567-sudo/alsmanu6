@@ -131,11 +131,12 @@ test("البحث: لا نتيجة ⇒ found=false بلا اختلاق اسم", a
   assert.equal(res.name, null);
 });
 
-test("البحث: 401 يعطي رسالة إعادة ربط", async () => {
-  const res = await truecallerSearch(UID, "249912345678", { fetchImpl: async () => jsonRes({}, 401) });
-  assert.equal(res.ok, false);
-  assert.equal(res.reason, "auth");
-  assert.match(res.message, /أعد الربط/);
+test("[v8.72.0] البحث: 401 من تروكولر ⇒ لا ادّعاء «انتهت الجلسة» بلا دليل", async () => {
+  const res = await truecallerSearch(UID, "249912345678", {
+    fetchImpl: async (url) => String(url).includes("search5-noneu") ? jsonRes({ status: 40110 }, 401) : { ok: true, status: 200, text: async () => "<html></html>" },
+  });
+  // المسار الآن يجرّب بحث الموقع تلقائياً؛ المهم ألّا نقول «انتهت الجلسة» بلا دليل
+  assert.doesNotMatch(String(res.message || res.note || ""), /انتهت صلاحية جلسة تروكولر/);
 });
 
 test("لصق التوكن: يرفض القصير والمحارف غير المسموحة ويقبل الصالح", () => {

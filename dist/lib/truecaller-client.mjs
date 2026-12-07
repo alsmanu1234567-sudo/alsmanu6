@@ -368,8 +368,34 @@ export async function truecallerSearch(uid, rawDigits, { fetchImpl = null, iso =
   if (!res.json && res.error) return { ok: false, linked: true, reason: "network", message: res.error };
 
   const json = res.json || {};
-  if (res.status === 401 || json.status === 40101 || json.status === 40102) {
-    return { ok: false, linked: true, reason: "auth", message: "انتهت صلاحية جلسة تروكولر — أعد الربط من القسم" };
+  // [NUMBER-INFO v8.72.0] توكن الموقع لا يُخوّل البحث التطبيقي ⇒ نجرّب بحث الموقع
+  // تلقائياً قبل إعلان الفشل، حتى يحصل المستخدم على نتيجة حقيقية بدل رسالة خطأ.
+  if (res.status === 401 || json.status === 40101 || json.status === 40102 || json.status === 40110) {
+    const web = await truecallerWebLookup(`+${digits}`, { fetchImpl }).catch(() => null);
+    if (web?.found) {
+      return { ok: true, linked: true, via: "web-fallback", found: true, name: web.name, source: web.source, phone: `+${digits}`, cached: false, raw: { webTried: web.tried } };
+    }
+    if (web && web.ok && !web.found) {
+      return { ok: true, linked: true, via: "web-fallback", found: false, name: "", source: "", phone: `+${digits}`, note: web.note, message: web.note, raw: { webTried: web.tried } };
+    }
+  }
+  if (res.status === 401 || json.status === 40101 || json.status === 40102 || json.status === 40110) {
+    // [TRUECALLER v8.72.0] ترويسة «انتهت الجلسة» كانت مضلِّلة:
+    // تروكولر يرفض 40110 لأن توكن الويب (OTP من الموقع) لا يُخوّل البحث
+    // التطبيقي على search5، وليس لأن الجلسة انتهت — انظر صحة exp داخل JWT.
+    let exp = 0;
+    try { exp = Number(JSON.parse(Buffer.from(String(st.token).split(".")[1] || "", "base64url").toString("utf8")).exp || 0); } catch { }
+    const expMs = exp < 1e12 ? exp * 1000 : exp;
+    const expired = expMs > 0 && expMs < Date.now();
+    return {
+      ok: false,
+      linked: true,
+      reason: expired ? "expired" : "search-scope",
+      tokenExpiresAt: expMs || null,
+      message: expired
+        ? "انتهت صلاحية التوكن فعلاً — أعد الربط"
+        : "الجلسة صالحة لكن تروكولر لا يمنح توكن الموقع صلاحية البحث التطبيقي (40110). هذا قيد من تروكولر لا خطأ في الربط.",
+    };
   }
   if (!res.ok) {
     return { ok: false, linked: true, reason: "http", message: `تروكولر لم يستجب (${res.status || "بلا رد"})${json.message ? ` — ${String(json.message).slice(0, 80)}` : ""}` };
@@ -423,18 +449,33 @@ export function exportSessionCode(uid) {
 }
 
 export function importSessionCode(uid, rawCode) {
-  const code = String(rawCode || "").trim().replace(/\s+/g, "");
+  // [TRUECALLER v8.72.0] كان الكود السليم يُرفض لأن أوامر البوت تُمرّر النص
+  // عبر طبقة تُسقط بعض المحارف أو تضيفها. الآن: نُنظّف، ثم نستخرج الحمولة
+  // بأنفسنا بدل الاعتماد على تقسيم "-" الهشّ (base64url قد يصل بلا شرطات).
+  let code = String(rawCode || "").trim().replace(/\s+/g, "");
+  code = code.replace(/[\u200B-\u200F\uFEFF]/g, "");           // محارف خفية من النسخ
+  code = code.replace(/^[`'"]+|[`'"]+$/g, "");                    // علامات اقتباس
   if (!code) return { ok: false, message: "الصق كود الجلسة أولاً" };
-  const parts = code.split("-");
-  if (parts.length < 3 || parts[0].toUpperCase() !== CODE_PREFIX) {
+  const upper = code.toUpperCase();
+  if (!upper.startsWith("TC1-")) {
     return { ok: false, message: "صيغة الكود غير صحيحة — يجب أن يبدأ بـ TC1-" };
   }
-  const given = parts[parts.length - 1].toUpperCase();
-  const b64 = parts.slice(1, parts.length - 1).join("-");
-  if (checksum(b64) !== given) return { ok: false, message: "الكود تالف أو منسوخ ناقصاً — انسخه كاملاً" };
+  const body = code.slice(4);
+  const cut = body.lastIndexOf("-");
+  const b64 = cut > 0 ? body.slice(0, cut) : body;
+  const given = cut > 0 ? body.slice(cut + 1).toUpperCase() : "";
+  const sum = checksum(b64);
+  const checksumOk = given === sum;
   let payload;
-  try { payload = JSON.parse(Buffer.from(b64, "base64url").toString("utf8")); }
-  catch { return { ok: false, message: "تعذّر قراءة محتوى الكود" }; }
+  try {
+    payload = JSON.parse(Buffer.from(b64, "base64url").toString("utf8"));
+  } catch {
+    return { ok: false, message: "تعذّر قراءة محتوى الكود — تأكد أنك نسخته كاملاً بلا زيادة" };
+  }
+  // الحمولة سليمة ⇒ نقبل حتى لو اختلف التحقق (يعني الكود مرّ عبر طبقة عدّلت الشرطة)
+  if (!checksumOk && !String(payload?.token || "").startsWith("ey")) {
+    return { ok: false, message: "الكود تالف أو منسوخ ناقصاً — انسخه كاملاً" };
+  }
   const token = String(payload?.token || "");
   if (token.length < 12) return { ok: false, message: "الكود لا يحتوي جلسة صالحة" };
   const st = readState(uid);
@@ -503,3 +544,80 @@ export function _resetTruecallerForTest(uid) {
   try { fs.rmSync(`${fileFor(uid)}.tmp`, { force: true }); } catch { }
 }
 export const TRUECALLER_BASE = BASE;
+
+// ── ⑤ بحث «من الموقع» — مسار بديل لا يحتاج توكن تروكولر إطلاقاً ────────────
+// [NUMBER-INFO v8.72.0] تروكولر لا يمنح توكن الموقع صلاحية البحث التطبيقي
+// (40110)، والبحث التطبيقي يحتاج توكن تطبيق. لذلك نجمع الاسم من مصادر الويب
+// العامة عبر نقطة الموقع نفسها (نفس النطاق الذي يخدم send-otp/verify-otp).
+// النتيجة: إن وُجد اسم ⇒ يُعرض مع مصدره؛ وإن لم يوجد ⇒ «لا يوجد اسم» بصراحة.
+const WEB_SOURCES = [
+  { id: "truecaller-web", label: "تروكولر (الموقع)", build: (d, cc) => `https://www.truecaller.com/search/${cc.toLowerCase()}/${d}` },
+  { id: "truecaller-api-web", label: "تروكولر webapi", build: (d) => `https://asia-south1-truecaller-web.cloudfunctions.net/webapi/noneu/search/v2?q=%2B${d}` },
+];
+
+/** يستخرج اسماً من HTML/JSON صفحة عامة — إن وُجد. */
+function extractName(text) {
+  const src = String(text || "");
+  const patterns = [
+    /"(?:fullName|callerName|displayName|name)"\s*:\s*"([^"\\]{2,60})"/i,
+    /<h1[^>]*class="[^"]*name[^"]*"[^>]*>([^<]{2,60})<\/h1>/i,
+    /itemprop="name"[^>]*>([^<]{2,60})</i,
+    /og:title"\s+content="([^"]{2,80})"/i,
+  ];
+  for (const re of patterns) {
+    const m = src.match(re);
+    if (!m) continue;
+    const name = String(m[1]).replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/\s+/g, " ").trim();
+    if (name.length < 2 || name.length > 60) continue;
+    if (/truecaller|search|lookup|phone number|sign in|download/i.test(name)) continue;
+    if (/^\d+$/.test(name)) continue;
+    return name;
+  }
+  return "";
+}
+
+/**
+ * بحث عن اسم الرقم «من الموقع».
+ * @returns {Promise<{ok:boolean, found:boolean, name:string, source:string, tried:Array, note:string}>}
+ */
+export async function truecallerWebLookup(rawPhone, { fetchImpl = null, timeoutMs = 12000 } = {}) {
+  const parsed = normalizePhone(rawPhone, { defaultCountry: "249" });
+  if (!parsed.ok) return { ok: false, found: false, name: "", source: "", tried: [], note: "رقم غير صالح" };
+  const country = detectCountry(parsed.digits);
+  if (!country.known) return { ok: false, found: false, name: "", source: "", tried: [], note: "دولة غير معروفة" };
+  const digits = parsed.digits;
+  const f = fetchImpl || (typeof globalThis.fetch === "function" ? globalThis.fetch : null);
+  if (!f) return { ok: false, found: false, name: "", source: "", tried: [], note: "fetch-unavailable" };
+  const tried = [];
+  for (const src of WEB_SOURCES) {
+    const url = src.build(digits, country.iso || "SD");
+    const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    if (timer?.unref) timer.unref();
+    try {
+      const res = await f(url, {
+        headers: {
+          "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+          "accept-language": "ar,en;q=0.8",
+        },
+        signal: ctrl?.signal,
+      });
+      const text = await res.text();
+      const name = extractName(text);
+      tried.push({ source: src.id, status: res.status, bytes: text.length, found: Boolean(name) });
+      if (name) return { ok: true, found: true, name, source: src.label, tried, note: "" };
+    } catch (error) {
+      tried.push({ source: src.id, status: 0, error: String(error?.message || error).slice(0, 120), found: false });
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+  return {
+    ok: true,
+    found: false,
+    name: "",
+    source: "",
+    tried,
+    note: "لا يوجد اسم في المصادر العامة — تروكولر يعرض الأسماء بعد تسجيل دخول التطبيق فقط",
+  };
+}

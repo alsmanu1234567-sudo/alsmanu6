@@ -215,7 +215,18 @@ export async function handleAudioStickerCommand({
         throw error;
       }
       if (mediaSrc.key === "videoMessage") {
-        return toVideo(dest, { seconds: wantedSeconds });
+        // [STICKER v8.72.0] الفيديو يُحوَّل من **المسار** وليس من Buffer.
+        // أي انتقال إلى تمرير Buffer كان يجعل ffmpeg يفشل في تحديد الصيغة.
+        try {
+          logger?.info?.({ dest, bytes: got.bytes, seconds: wantedSeconds }, "[STICKER v8.72.0] تحويل فيديو من الملف");
+          return await toVideo(dest, { seconds: wantedSeconds });
+        } catch (err) {
+          const msg = String(err?.message || err).slice(0, 300);
+          logger?.warn?.({ err: msg, dest }, "[STICKER v8.72.0] فشل تحويل الفيديو");
+          const e2 = new Error(`تعذّر تحويل الفيديو إلى ملصق: ${msg}`);
+          e2.reason = "convert";
+          throw e2;
+        }
       }
       // صور/وسائط أخرى ⇒ ملصق ثابت من المسار مباشرةً
       return toWebp(dest, { animated: false });

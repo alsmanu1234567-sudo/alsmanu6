@@ -265,6 +265,22 @@ async function main() {
   } else {
     await ensureDependenciesOnce();
   }
+  // [FFMPEG v8.72.0] تحويل الفيديو/الصورة إلى ملصق يحتاج ffmpeg.
+  // نفس مسار المكتبات الخارجي (EXTERNAL_DEPS_DIR/node_modules/ffmpeg-static).
+  // إن كان سليماً لا يُعاد تثبيته؛ وإن كان ناقصاً يُنزّل مرة واحدة فقط.
+  try {
+    const { ensureFfmpeg, describeFfmpeg } = await import("./ffmpeg.mjs");
+    const ff = await ensureFfmpeg(EXTERNAL_DEPS_DIR, { log: (m) => wrn(m) });
+    if (ff.ok) {
+      if (ff.action === "downloaded") ok(`تم تجهيز ffmpeg (${(ff.bytes / 1048576).toFixed(1)}MB) في ${ff.path}`);
+      else ok(`ffmpeg جاهز دون إعادة تثبيت — ${describeFfmpeg(ff.path)}`);
+      process.env.FFMPEG_PATH = ff.path;
+    } else {
+      wrn(`ffmpeg غير متوفر (${ff.error}) — تحويل الفيديو إلى ملصق سيفشل حتى يُجهَّز`);
+    }
+  } catch (error) {
+    wrn(`تعذّر التحقق من ffmpeg: ${error.message}`);
+  }
   ensureBundleUsesInstalledBaileys();
   // [PAIRING-LIFECYCLE] الباندل المولّد قد يعود من نسخة قديمة؛ نطبّق حارس
   // pairing الرسمي هنا قبل تشغيله، ونترك dist قابلاً لإعادة البناء دون فقد الإصلاح.

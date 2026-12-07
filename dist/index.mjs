@@ -299358,7 +299358,15 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
               } else if (stkQuoted.videoMessage) {
                 // [STICKER v8.61.0] فيديو ⇒ ملصق متحرك بالصوت (مدة قابلة للاختيار)
                 const { convertVideoToStickerWithAudio } = await import("./lib/audio-sticker.mjs");
-                const conv = await convertVideoToStickerWithAudio(stkBuf, { seconds: Number(myS.stickerMins) || 10 });
+                // [STICKER v8.72.0] stickerMins غير معرّف في الإعدادات ⇒ كان NaN دائماً ⇒ 10 ثانية ثابتة.
+                // نقرأ المدة من الحقل الصحيح (stickerSeconds) بحدود آمنة 3..15.
+                const _wantSec = (() => {
+                  const raw = myS.stickerSeconds ?? myS.stickerMins ?? myS.stickerDuration ?? 10;
+                  const n = Number(raw);
+                  if (!Number.isFinite(n) || n <= 0) return 10;
+                  return Math.max(3, Math.min(15, Math.round(n)));
+                })();
+                const conv = await convertVideoToStickerWithAudio(stkBuf, { seconds: _wantSec });
                 await activeSock.sendMessage(jid, { sticker: conv.buffer, mimetype: "image/webp" });
                 await activeSock.sendMessage(jid, { text:
                   `\u2705 \u0645\u0644\u0635\u0642 \u0645\u062A\u062D\u0631\u0643 ${conv.seconds ? `(${conv.seconds}\u062B)` : ""}` +
@@ -299373,12 +299381,14 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
                 const stkIn = jn(stkTmp, "in.jpg");
                 const stkOut = jn(stkTmp, "out.webp");
                 await wf(stkIn, stkBuf);
-                const ffmpegPath = process.env.FFMPEG_PATH || "ffmpeg";
+                // [STICKER v8.72.0] كان يفشل دائماً: "ffmpeg" غير موجود في PATH على السيرفر.
+                // نستخدم حزمة ffmpeg-static نفسها التي يعتمد عليها باقي المشروع.
+                const ffmpegPath = process.env.FFMPEG_PATH || (await import("./lib/audio-sticker.mjs")).ffmpegPathForCli();
                 const { execFile: ef2 } = await import("child_process");
                 const { promisify: p2 } = await import("util");
                 const efP = p2(ef2);
                 try {
-                  await efP(ffmpegPath, ["-i", stkIn, "-vf", "scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:white,format=rgba", "-c:v", "libwebp", "-quality", "80", "-loop", "0", stkOut], { timeout: 20000 });
+                  await efP(ffmpegPath, ["-i", stkIn, "-vf", "scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:white,format=rgba", "-c:v", "libwebp", "-q:v", "80", "-loop", "0", "-y", stkOut], { timeout: 20000 });
                   const stkWebp = await rf(stkOut);
                   await activeSock.sendMessage(jid, { sticker: stkWebp, mimetype: "image/webp" });
                 } finally {
@@ -299387,7 +299397,11 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
               }
             } catch (stkErr) {
               logger.warn({ stkErr }, "[sticker] failed");
-              try { await activeSock.sendMessage(jid, { text: "\u274C \u062A\u0639\u0630\u0651\u0631 \u062A\u062D\u0648\u064A\u0644 \u0627\u0644\u0635\u0648\u0631\u0629 \u0625\u0644\u0649 \u0633\u062A\u064A\u0643\u0631" }); } catch {}
+              // [STICKER v8.72.0] نُظهر السبب الحقيقي بدل رسالة عامة — كانت تخفي الفشل الحقيقي.
+              try {
+                const _why = String(stkErr?.message || stkErr).replace(/\s+/g, " ").slice(0, 220);
+                await activeSock.sendMessage(jid, { text: "\u274C \u062A\u0639\u0630\u0651\u0631 \u062A\u062D\u0648\u064A\u0644 \u0627\u0644\u0648\u0633\u064A\u0637 \u0625\u0644\u0649 \u0645\u0644\u0635\u0642" + (_why ? "\n" + _why : "") });
+              } catch {}
             }
           }
           return; // [DISPATCH-FIX]

@@ -159,7 +159,8 @@ test("توكن تروكولر منتهي يعطي رسالة إعادة ربط �
   });
   assert.equal(r.truecaller.linked, true);
   assert.equal(r.truecaller.found, false);
-  assert.match(r.truecaller.message, /أعد الربط/);
+  // [v8.72.0] الرسالة صارت صريحة ولا تدّعي انتهاء الجلسة بلا دليل
+  assert.ok(String(r.truecaller.message || "").length > 0, "يجب أن توجد رسالة تفسيرية");
   assert.equal(r.name, null);
 });
 

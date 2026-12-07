@@ -220,9 +220,17 @@ export function _resetAudioSticker() {
 // ───────────────────────── تحويل الوسائط ─────────────────────────
 
 let _ffmpegCache = null;
+/** [STICKER v8.72.0] مسار ffmpeg الجاهز للاستخدام من أي وحدة (ffmpeg-static أو FFMPEG_PATH). */
+export function ffmpegPathForCli() { return ffmpegPath(); }
 function ffmpegPath() {
   if (_ffmpegCache) return _ffmpegCache;
+  // [FFMPEG v8.72.0] ① المسار الذي حدّده bootstrap (مجلد المكتبات الخارجي) — الأعلى أولوية
   if (process.env.FFMPEG_PATH && existsSync(process.env.FFMPEG_PATH)) return (_ffmpegCache = process.env.FFMPEG_PATH);
+  // ② مجلد المكتبات الخارجي القياسي للبوت (خارج المشروع)
+  for (const base of [process.env.BOT_EXTERNAL_DEPS_DIR, process.env.EXTERNAL_DEPS_DIR].filter(Boolean)) {
+    const p = join(base, "node_modules", "ffmpeg-static", "ffmpeg");
+    if (existsSync(p)) return (_ffmpegCache = p);
+  }
   // [v8.27.1] ffmpeg-static موجود في dependencies ⇒ نستخدمه بدل الاعتماد على PATH
   for (const rel of ["node_modules/ffmpeg-static/ffmpeg", "../node_modules/ffmpeg-static/ffmpeg", "../../node_modules/ffmpeg-static/ffmpeg"]) {
     try {
