@@ -22,7 +22,7 @@ import {waitForTyping,typingSettings,startTyping} from '../services/reply-typing
 import {deleteSentMessages} from '../services/fast-message-delete.mjs';
 import {getMessageCutoff as replyCutoff,isMessageAfterCutoff as replyIsFresh,isMessageProcessingPaused,getProcessingDiagnostics,clearMessageCutoff} from '../engine/message-cutoff.mjs';
 import {evaluateIncoming} from '../services/messages-settings.mjs';
-import {webappUrlFor,webappBaseUrl,tokenForUser,isSafePublicBase} from './webapp-auth.mjs';
+import {webappUrlFor,webappBaseUrl,tokenForUser,isSafePublicBase,ensureOwnerAccess,ensureWebappAccess,hasWebappAccess} from './webapp-auth.mjs';
 import { sendInteractiveAutoReply, resolveInteractiveAnswer, resolveInteractiveAction, formatInteractiveFallback } from '../services/auto-reply-interactive.mjs';
 import { setMessageCutoff, advanceMessageCutoff, setMessageProcessingPaused } from "../engine/message-cutoff.mjs";
 import { isGeneratedAutoReply, protectAutoReplySocket, matchesReplyTarget } from '../services/auto-reply-routing.mjs';
@@ -296388,6 +296388,13 @@ function registerMessageHandler(sock, userId) {
   if (getUser(userId).messageProcessingPaused) { saveUser(userId, { messageProcessingPaused: false }); logger.warn({ userId }, '[PROCESSING] أُلغي توقف معالجة محفوظ من نسخة سابقة؛ المعالجة تعمل الآن'); }
   setMessageProcessingPaused(userId, false);
   logger.info({ userId, cutoffAgeMs: _restoredCutoff ? Date.now() - _restoredCutoff : 0 }, '[PROCESSING] معالجة الرسائل مفعّلة بعد التشغيل');
+  // [v8.80.0] 🔒 عزل الويب آب: نضمن وصول المالك أولاً حتى لا يُقفل خارج لوحته،
+  // ونطبع عدد المستخدمين الذين لهم وصول (بلا كشف أي توكن).
+  try {
+    const _oa = ensureOwnerAccess();
+    logger.info({ ownerLinked: Boolean(_oa?.token), existed: Boolean(_oa?.existed) },
+      '[WEBAPP-AUTH] 🔒 المصادقة صارمة: كل مستخدم يرى بياناته فقط');
+  } catch { }
   // [PIPELINE-FIX] dedup من append — نحتفظ به مستقلاً عن الـ pipeline
   on("messages.upsert", ({ messages, type: _appendType }) => {
     if (_appendType !== "append") return;

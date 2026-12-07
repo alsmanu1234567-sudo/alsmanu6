@@ -69,6 +69,61 @@ export function isSafePublicBase(value) {
   return Boolean(normalizePublicUrl(value));
 }
 
+/**
+ * [v8.80.0] 🔒 أدوات العزل — إدارة توكنات المستخدمين.
+ * كل مستخدم له توكن واحد ثابت؛ لا يمكن استعمال توكن شخص لرؤية شخص آخر.
+ */
+
+/** ينشئ (أو يُعيد) رابط الويب آب الخاص بمستخدم. */
+export function ensureWebappAccess(uid) {
+  uid = String(uid || "").trim();
+  if (!uid) return { ok: false, reason: "no-uid" };
+  const token = tokenForUser(uid);
+  const base = webappBaseUrl();
+  return { ok: true, token, url: base ? `${base}/webapp?token=${token}` : null, uid };
+}
+
+/** هل لهذا المستخدم توكن مسجّل؟ (لا يكشف التوكن) */
+export function hasWebappAccess(uid) {
+  try { return Object.values(loadTokens()).includes(String(uid)); } catch { return false; }
+}
+
+/** قائمة المستخدمين الذين لهم وصول (بلا توكنات) — للمالك فقط. */
+export function webappAccessList() {
+  try {
+    const map = loadTokens();
+    const counts = new Map();
+    for (const uid of Object.values(map)) counts.set(String(uid), (counts.get(String(uid)) || 0) + 1);
+    return [...counts.entries()].map(([uid, tokens]) => ({ uid, tokens }));
+  } catch { return []; }
+}
+
+/** يُلغي وصول مستخدم (كل توكناته) — يمنعه فوراً. */
+export function revokeWebappAccess(uid) {
+  uid = String(uid || "").trim();
+  if (!uid) return 0;
+  try {
+    const map = loadTokens();
+    let n = 0;
+    for (const [tok, u] of Object.entries(map)) if (String(u) === uid) { delete map[tok]; n++; }
+    if (n) saveTokens(map);
+    return n;
+  } catch { return 0; }
+}
+
+/**
+ * [v8.80.0] يمنح المالك وصولاً مؤكداً عند الإقلاع — يمنع إغلاقه خارج لوحته
+ * بعد تشديد المصادقة. موجود من قبل؟ لا يتغيّر شيء.
+ */
+export function ensureOwnerAccess() {
+  try {
+    const uid = ownerUid();
+    const existed = hasWebappAccess(uid);
+    const acc = ensureWebappAccess(uid);
+    return { ...acc, existed };
+  } catch { return { ok: false }; }
+}
+
 export function webappBaseUrl() {
   if (!tunnelEnabled() || globalThis.__FW_PUBLIC_TRUSTED !== true) return null;
   return normalizePublicUrl(globalThis.__FW_PUBLIC_URL);
@@ -118,20 +173,48 @@ export function webappOpenWithoutToken() {
   return true;
 }
 
-/** المستخدم المقصود من الطلب: التوكن أولاً، ثم المالك عند الفتح الحر. */
+/**
+ * المستخدم المقصود من الطلب — [v8.80.0] 🔒 عزل صارم بين المستخدمين.
+ *
+ * المشكلة التي أُصلحت: كان أي طلب بلا توكن (أو بتوكن عشوائي) يُعيد حساب المالك
+ * تلقائياً ⇒ كل من يفتح رابط الويب آب يرى بيانات المالك (رقمه، رسائله، مجموعاته).
+ *
+ * القاعدة الآن:
+ *   ① توكن صالح ⇒ صاحبه فقط. لا استثناء.
+ *   ② بلا توكن ⇒ لا شيء (401)، إلا إذا كان الطلب من **جهاز المالك نفسه**
+ *      (localhost) — حتى لا يُقفل المالك خارج لوحته.
+ *   ③ توكن بصيغة صحيحة لكنه غير مسجّل ⇒ يُرفض ولا يُنسب للمالك.
+ *
+ * للفتح العام القديم (خطر): WEBAPP_OPEN=true + WEBAPP_ALLOW_ANON_OWNER=1
+ */
 export function resolveUid(req) {
-  const token =
+  const token = String(
     req?.query?.token ||
     req?.headers?.["x-webapp-token"] ||
-    (req?.headers?.authorization || "").replace(/^Bearer\s+/i, "");
-  const uid = userForToken(token);
-  if (uid) return String(uid);
-  const open = webappOpenWithoutToken();
-  // [v8.49.1] توكن بصيغة صحيحة (hex) لكنه غير مسجّل — غالباً ضاع بعد نشر جديد.
-  // لا نكسر رابط المستخدم: نستخدم حساب المالك ما دام الفتح الحر مفعّلاً.
-  if (open && /^[a-f0-9]{24,64}$/i.test(String(token || "").trim())) {
-    try { const t = tokenForUser(ownerUid()); if (!t) {} else { const tokens = loadTokens(); if (!tokens[String(token)]) { tokens[String(token)] = ownerUid(); saveTokens(tokens); } } } catch {}
-    return ownerUid();
+    (req?.headers?.authorization || "").replace(/^Bearer\s+/i, "")
+  ).trim();
+
+  // ① التوكن الصالح هو المصدر الوحيد للهوية
+  if (token) {
+    const uid = userForToken(token);
+    if (uid) return String(uid);
+    // توكن غير مسجّل ⇒ مرفوض. لا نُنسبه لأحد.
+    return null;
   }
-  return open ? ownerUid() : null;
+
+  // ② بلا توكن: لا شيء إطلاقاً. المالك يدخل برابطه أيضاً.
+  //    سبب إلغاء استثناء localhost: نفق Cloudflare يوصل كل الطلبات من 127.0.0.1
+  //    ⇒ أي شخص عبر الرابط العام كان يُعدّ «مالكاً» ويأخذ حسابه!
+  //    من يريد الفتح العام القديم (خطر أمني) يُفعّله صراحةً بمتغيّر بيئة.
+  if (String(process.env.WEBAPP_ALLOW_ANON_OWNER || "").toLowerCase() === "true") return ownerUid();
+  return null;
+}
+
+/** هل الطلب صادر من نفس جهاز السيرفر؟ (بلا بروكسي) — للمرجع فقط. */
+export function isLoopbackRequest(req) {
+  // خلف نفق/بروكسي لا يمكن الوثوق بالعنوان: الهيدر يُزيّف بسهولة.
+  if (req?.headers?.["x-forwarded-for"] || req?.headers?.["cf-connecting-ip"] || req?.headers?.["x-real-ip"]) return false;
+  const ip = String(req?.socket?.remoteAddress || req?.connection?.remoteAddress || req?.ip || "")
+    .replace(/^::ffff:/, "").split(",")[0].trim();
+  return ip === "127.0.0.1" || ip === "::1";
 }
