@@ -363,6 +363,62 @@ export async function truecallerSearch(uid, rawDigits, { fetchImpl = null, iso =
   if (digits.length < 7) return { ok: false, linked: true, reason: "bad-number", message: "رقم غير صالح للبحث" };
   const country = detectCountry(digits);
   const code = String(iso || country.iso || "").toUpperCase();
+  // [TRUECALLER v8.73.0] 🎯 الطريقة الصحيحة التي يستخدمها موقع تروكولر بعد تسجيل الدخول:
+  //   GET {webapi}/noneu/search/v2?q=+<رقم>&countryCode=<ISO>&type=44
+  // السبب: search5 (التطبيقي) يرفض توكن الموقع بـ40110، و type=4 يرد 400.
+  // type=44 هو ما يضبطه الموقع نفسه بعد الدخول (رأيناه في حزمة البحث).
+  const webSearchUrl = `${BASE.web}/search/v2?q=${encodeURIComponent(`+${digits}`)}&countryCode=${encodeURIComponent(code)}&type=44`;
+  const webRes = await request(webSearchUrl, {
+    headers: { Authorization: `Bearer ${st.token}`, origin: "https://www.truecaller.com", referer: "https://www.truecaller.com/" },
+    fetchImpl,
+  });
+  const webJson = webRes.json || {};
+  if (webJson && (webJson.name || webJson.id)) {
+    const entry = {
+      name: String(webJson.name || "").trim(),
+      altName: webJson.altName ? String(webJson.altName).trim() : null,
+      score: Number(webJson.score) || 0,
+      access: String(webJson.access || ""),
+      address: webJson.addresses?.[0]?.address || null,
+      email: webJson.internetAddresses?.[0]?.id || null,
+      image: webJson.image || null,
+      jobTitle: webJson.jobTitle || null,
+      company: webJson.companyName || null,
+      numberType: webJson.phones?.[0]?.numberType || null,
+    };
+    const cacheKey = `${uid}|${digits}`;
+    try {
+      cache.set(cacheKey, { at: Date.now(), entry });
+      st.searches = (st.searches || 0) + 1;
+      st.lastSearch = { at: Date.now(), digits, found: Boolean(entry.name) };
+      writeState(uid, st);
+    } catch { }
+    return {
+      ok: true,
+      linked: true,
+      found: Boolean(entry.name),
+      name: entry.name || null,
+      altName: entry.altName,
+      source: "truecaller-web",
+      via: "webapi-search-v2",
+      score: entry.score,
+      details: entry,
+      cached: false,
+      raw: Object.keys(webJson).slice(0, 12),
+    };
+  }
+  // [v8.73.0] webapi ردّ بلا اسم: إما لا يوجد اسم فعلاً أو الرد غامض.
+  // لا نكمل لمسار مرفوض أصلاً (search5 يرد 40110 لتوكن الموقع) — نُعلنها صراحة.
+  const webNoName = Boolean(webJson && (webJson.status === 20001 || webJson.message));
+  if (webNoName) {
+    return {
+      ok: true, linked: true, found: false, name: null, source: "truecaller-web",
+      via: "webapi-search-v2", phone: `+${digits}`,
+      message: "تروكولر لا يعرف اسماً لهذا الرقم",
+      raw: webJson,
+    };
+  }
+  // لا شيء من webapi ⇒ نكمل بالمسار القديم (قد يكون التوكن تطبيقياً أصلاً)
   const url = `${BASE.search}/v2/search?q=${encodeURIComponent(`+${digits}`)}&countryCode=${encodeURIComponent(code)}&type=4&encoding=json&locale=ar`;
   const res = await request(url, { headers: { Authorization: `Bearer ${st.token}` }, fetchImpl });
   if (!res.json && res.error) return { ok: false, linked: true, reason: "network", message: res.error };

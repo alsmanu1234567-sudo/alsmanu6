@@ -55,6 +55,6 @@ test("الحفظ يستخدم المسار الصحيح مع اللغات", () =
 test("وسوم الإصدار محدّثة إلى 8.62.0", () => {
   const root = new URL("../../", import.meta.url).pathname;
   const html = readFileSync(root + "dist/webapp.mjs", "utf8");
-  assert.match(html, /chats-web\.js\?v=8\.72\.0/);
-  assert.match(html, /group-chat-web\.js\?v=8\.72\.0/);
+  assert.match(html, /chats-web\.js\?v=8\.73\.0/);
+  assert.match(html, /group-chat-web\.js\?v=8\.73\.0/);
 });
