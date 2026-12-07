@@ -58,7 +58,8 @@ test('channel preview rejects arbitrary non-channel URLs', async () => {
 test('old ID-only channel rows are enriched with the real WhatsApp name', async () => {
   registerForwardSock(`+${PHONE}`, sock, UID);
   try {
-    await webAddChannel(UID, { id: ID, name: ID, phoneNumber: PHONE });
+    // [v8.84.0] keepIdAsName يحفظ الصف باسم = المعرّف (صف قديم/مستورد)
+    await webAddChannel(UID, { id: ID, name: ID, phoneNumber: PHONE, keepIdAsName: true });
     const before = webGetOverview(UID).channels.find((row) => row.id === ID);
     assert.equal(before.name, ID);
     await refreshUserChannelMetadata(UID);

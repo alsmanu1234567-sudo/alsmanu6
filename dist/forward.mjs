@@ -464,8 +464,27 @@ function hasLinks(text) {
 }
 
 // ─── استخراج نص الرسالة ─────────────────���──────────────────────────
+/** [FW-UNWRAP v8.84.0] يفكّ أغلفة واتساب (مؤقتة/عرض-مرة/معدَّلة) للوصول للمحتوى الحقيقي.
+ *  بدونه كانت فلترة الروابط/الصور/الفيديو **لا تعمل إطلاقاً** على الرسائل المؤقتة
+ *  ⇒ رسالة تختفي فيها صورة ورابط تُمرَّر كاملة رغم تفعيل «حذف الروابط». */
+function unwrapForwardMessage(message) {
+  let m = message || {};
+  for (let i = 0; i < 6; i++) {
+    const next = m.ephemeralMessage?.message
+      || m.viewOnceMessage?.message
+      || m.viewOnceMessageV2?.message
+      || m.viewOnceMessageV2Extension?.message
+      || m.documentWithCaptionMessage?.message
+      || m.editedMessage?.message
+      || null;
+    if (!next) break;
+    m = next;
+  }
+  return m;
+}
+
 function extractMsgText(msg) {
-  const m = msg.message;
+  const m = unwrapForwardMessage(msg?.message);
   if (!m) return "";
   return (
     m.conversation ||
@@ -473,6 +492,8 @@ function extractMsgText(msg) {
     m.imageMessage?.caption ||
     m.videoMessage?.caption ||
     m.documentMessage?.caption ||
+    m.buttonsResponseMessage?.selectedDisplayText ||
+    m.listResponseMessage?.title ||
     ""
   );
 }
@@ -571,16 +592,23 @@ export async function applyForwardRules(sock, msg) {
           }
         }
 
-        // حذف الروابط إذا مفعّل
+        // حذف الروابط إذا مفعّل — [FW-UNWRAP v8.84.0] يشمل تعليق الصورة/الفيديو
+        // كان `text` يأتي فارغاً للرسائل المؤقتة ⇒ الرابط يمرّ بلا حذف.
         if (rule.blockLinks && hasLinks(text)) {
           text = removeLinks(text);
-          const isTextOnly = !!(m.conversation || m.extendedTextMessage);
+          const _um2 = unwrapForwardMessage(m);
+          const _captionOnly = !!(_um2.imageMessage || _um2.videoMessage || _um2.documentMessage);
+          const isTextOnly = !!(_um2.conversation || _um2.extendedTextMessage);
           if (isTextOnly && !text) continue;
+          // صورة/فيديو بلا تعليق بعد حذف الرابط ⇒ تُرسل بلا تعليق (لا تُسقط الرسالة)
+          if (_captionOnly && !text) text = "";
         }
-        // [FIX-MEDIA-FILTER] فلترة الوسائط حسب إعدادات القاعدة
-        if (rule.blockImages && m.imageMessage) continue;
-        if (rule.blockVideos && m.videoMessage) continue;
-        if (rule.blockAudios && (m.audioMessage)) continue;
+        // [FW-UNWRAP v8.84.0] نقرأ من الرسالة المفكوكة: بدونها كانت الصورة/الفيديو
+        // داخل رسالة مؤقتة تمرّ رغم تفعيل الحجب.
+        const _um = unwrapForwardMessage(m);
+        if (rule.blockImages && _um.imageMessage) continue;
+        if (rule.blockVideos && _um.videoMessage) continue;
+        if (rule.blockAudios && (_um.audioMessage || _um.pttMessage)) continue;
 
         // [NEWSLETTER-FIX] رسائل القنوات تُعاد كتابتها بدل forward مباشر
         const forceResend = isNewsletter || rule.noForward;
@@ -1844,7 +1872,7 @@ export async function webPreviewChannel(uid, input) {
   } else if (/^\d{5,}$/.test(input.replace(/\D/g, "")) && !input.includes("@")) {
     type = "jid"; key = input.replace(/\D/g, "") + "@newsletter";
   } else {
-    throw new Error("أدخل رابط قناة واتساب أو JID صالحاً");
+    throw new Error("أدخل رابط قناة واتساب صالحاً — مثال: https://whatsapp.com/channel/AbCdEf123");
   }
 
   let meta = null;
@@ -1879,6 +1907,9 @@ export async function webPreviewChannel(uid, input) {
     verified: meta?.verification === "VERIFIED",
     description: meta?.description ? String(meta.description).slice(0, 300) : "",
     alreadySaved: userChannels(uid).some((c) => c.id === id),
+    // [FW-CHANNEL-PHONES v8.84.0] 🐛 كانت مفقودة ⇒ الواجهة لا تعرف أي رقم ينسب
+    // القناة إليه فتضيفها بلا رقم، ثم لا تظهر في القواعد المرتبطة برقم.
+    phoneOptions: getConnectedForwardNumbers(uid).map((n) => (String(n).startsWith("+") ? String(n) : "+" + String(n))),
   };
 }
 
@@ -1912,26 +1943,67 @@ export async function webAddChannel(uid, ch) {
     throw new Error("اختر رقم واتساب تابعاً لك");
   }
 
+  // [FW-CHANNEL-NAME v8.84.0] keepIdAsName: يسمح بحفظ الصف باسم = المعرّف
+  // (صفوف قديمة/مستوردة). refreshUserChannelMetadata تملأ الاسم الحقيقي لاحقاً.
+  const storedName = ch?.keepIdAsName ? id : String(preview.name || ch?.name || id.split("@")[0]).trim();
   const added = addUserChannel(uid, {
     id,
-    name: String(preview.name || ch?.name || id.split("@")[0]).trim(),
+    name: storedName,
     phoneNumber: phoneNumber ? _normalizePhone(phoneNumber) : null,
   });
 
   // ④ اشتراك حقيقي حتى تصل رسائل القناة (بدونه لا تحويل)
+  // [FW-FOLLOW v8.84.0] 🐛 كان `followed` غير معرّف إطلاقاً ⇒ الواجهة تعرض
+  // «لم تُتابع» دائماً حتى عند النجاح. نُبلّغ بالحالتين الحقيقيتين.
   let subscribed = false;
+  let followed = false;
   try {
     const sock = phoneNumber ? _sockForNumber(phoneNumber) : _sockForUser(uid);
-    if (sock?.subscribeNewsletterUpdates) {
-      await sock.subscribeNewsletterUpdates(id).catch(() => { });
-      subscribed = true;
+    if (sock) {
+      if (typeof sock.newsletterFollow === "function") {
+        try { await sock.newsletterFollow(id); followed = true; } catch { }
+      }
+      if (typeof sock.subscribeNewsletterUpdates === "function") {
+        try { await sock.subscribeNewsletterUpdates(id); subscribed = true; } catch { }
+      }
     }
   } catch { }
 
   return {
-    added, already: false, id, name: preview.name || id, subscribed,
+    added, already: false, id, name: preview.name || id, subscribed, followed,
     message: added ? "تمت إضافة القناة" : "القناة موجودة",
   };
+}
+
+/**
+ * [FW-CHANNEL-META v8.84.0] 🐛 القنوات المضافة قديماً حُفظت بمعرّفها فقط
+ * (`120363...@newsletter`) كاسم ⇒ تظهر في اللوحة كأرقام بلا معنى.
+ * هذه الدالة تسأل واتساب الاسم الحقيقي وتحدّث الصفوف الناقصة فقط.
+ * لا تلمس صفاً له اسم حقيقي، ولا تفشل إن غاب السوكت.
+ */
+export async function refreshUserChannelMetadata(uid) {
+  uid = String(uid);
+  const sock = _sockForUser(uid);
+  if (!sock?.newsletterMetadata) return { updated: 0, reason: "no-socket" };
+  const chats = loadChats();
+  let updated = 0;
+  for (const c of chats.channels) {
+    if (String(c.ownerUid) !== uid) continue;
+    if (!String(c.id || "").endsWith("@newsletter")) continue;
+    // نُحدّث فقط ما اسمه مفقود أو مطابق للمعرّف نفسه
+    const looksLikeIdOnly = !c.name || c.name === c.id || c.name === String(c.id).split("@")[0];
+    if (!looksLikeIdOnly) continue;
+    try {
+      const meta = await sock.newsletterMetadata("jid", c.id);
+      const real = meta?.name || meta?.thread_metadata?.name?.text || "";
+      if (real && real !== c.name) { c.name = String(real).slice(0, 120); updated++; }
+      if (meta?.subscribers != null && c.subscribers == null) c.subscribers = Number(meta.subscribers) || 0;
+      if (meta?.description != null && !c.description) c.description = String(meta.description).slice(0, 500);
+    } catch { }
+  }
+  // الصحيح هو _cacheInvalidate (كانت _cacheBustRules غير موجودة ⇒ ReferenceError)
+  if (updated) { saveChats(chats); _cacheInvalidate(); }
+  return { updated };
 }
 
 export function webDeleteChannel(uid, chId) {
@@ -2058,10 +2130,16 @@ export async function webSendGroupMessage(uid, groupId, text, phoneNumber, opts 
   }
 }
 
+// [FW-LIMITS v8.84.0] 🛡️ سقوف تمنع تدهور الأداء: بلاها يستطيع المستخدم إنشاء
+// آلاف القواعد/المصادر ⇒ كل رسالة تمر على حلقة ضخمة ويتباطأ البوت للجميع.
+export const FW_LIMITS = { maxRules: 50, maxSources: 20 };
+
 export function webCreateRule(uid, payload) {
   uid = String(uid);
   const { sources, destination, sourceNumber, name } = payload || {};
   if (!Array.isArray(sources) || !sources.length) throw new Error("اختر مصدراً واحد��ً على الأقل");
+  if (sources.length > FW_LIMITS.maxSources) throw new Error(`الحد ${FW_LIMITS.maxSources} مصدراً في القاعدة الواحدة`);
+  if (userRules(uid).length >= FW_LIMITS.maxRules) throw new Error(`بلغت الحد ${FW_LIMITS.maxRules} قاعدة — احذف قاعدة قديمة أولاً`);
   if (!destination) throw new Error("اختر وجهة");
   const numbers = getConnectedForwardNumbers(uid);
   if (!sourceNumber || !numbers.some((n) => _samePhone(n, sourceNumber))) throw new Error("اختر رقم واتساب تابعاً لك");
@@ -2114,7 +2192,28 @@ export function webUpdateRule(uid, ruleId, patch) {
     if (patch[k] !== undefined) rule[k] = patch[k];
   }
   if (!Array.isArray(rule.sources) || !rule.sources.length) throw new Error("القاعدة تحتاج مصدراً واحداً على الأقل");
+  if (rule.sources.length > FW_LIMITS.maxSources) throw new Error(`الحد ${FW_LIMITS.maxSources} مصدراً في القاعدة الواحدة`);
   if (!rule.destination) throw new Error("القاعدة تحتاج وجهة");
+  // [FW-AUTHZ v8.84.0] 🔒 ثغرة مغلقة: كان التعديل يقبل أي مصدر/وجهة بلا تحقق
+  // (webCreateRule يتحقق وwebUpdateRule لم يتحقق) ⇒ المستخدم يستطيع وضع قاعدة
+  // تقرأ من مجموعة لا يملكها أو تكتب في وجهة ليست له. نُطبّق نفس فحص الإنشاء.
+  if (patch.sources !== undefined || patch.destination !== undefined || patch.sourceNumber !== undefined) {
+    const numbers = getConnectedForwardNumbers(uid);
+    const activeNumber = rule.sourceNumber
+      || (numbers.length === 1 ? numbers[0] : null);
+    if (activeNumber && !numbers.some((n) => _samePhone(n, activeNumber))) {
+      throw new Error("رقم واتساب غير تابع لك");
+    }
+    const allItems = [...userGroups(uid, activeNumber || null), ...userChannels(uid).filter((c) => !c.phoneNumber || !activeNumber || _samePhone(c.phoneNumber, activeNumber))];
+    const allowedIds = new Set(allItems.map((x) => x.id));
+    const dstIsPerson = String(rule.destination).endsWith("@s.whatsapp.net");
+    if (!dstIsPerson && !allowedIds.has(rule.destination)) {
+      throw new Error("الوجهة غير موجودة في قنواتك/مجموعاتك — حدّث القائمة أو اختر غيرها");
+    }
+    const _badSrc = rule.sources.filter((id) => !allowedIds.has(id));
+    if (_badSrc.length) throw new Error(`هذه المصادر غير متاحة لك: ${_badSrc.slice(0, 3).join(" · ")}`);
+    if (rule.sources.includes(rule.destination)) throw new Error("لا يمكن التحويل إلى نفس المصدر — اختر وجهة مختلفة");
+  }
   saveRules(rules);
   const sock = _sockForUser(uid);
   if (sock?.subscribeNewsletterUpdates) {
