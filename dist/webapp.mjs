@@ -1763,7 +1763,10 @@ function renderGroups(v){
 }
 function openGroupChat(groupId){
   const group = (ST.groups || []).find(item => item.id === groupId);
-  if (window.ChatUI) window.ChatUI.open(groupId, group?.name || "", group?.phoneNumber || "");
+  // [GROUP-CHAT-CONTRACT] واجهة group-chat-web.js تستقبل كائناً واحداً
+  // ({jid,name,phoneNumber}). النداء الموضعي القديم كان يمرّر نصاً فيفشل
+  // التفكيك ويخرج open() صامتاً ⇒ زر «فتح الدردشة» لا يفعل شيئاً.
+  if (window.ChatUI) window.ChatUI.open({ jid: groupId, name: group?.name || "", phoneNumber: group?.phoneNumber || "" });
   else toast("❌ واجهة المحادثة لم تُحمَّل — حدّث الصفحة");
 }
 

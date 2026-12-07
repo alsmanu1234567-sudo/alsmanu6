@@ -173,7 +173,11 @@
   }
 
   window.ChatUI = {
-    open({ jid, name, phoneNumber } = {}) {
+    // يقبل الشكل الكائني ({jid,name,phoneNumber}) والشكل الموضعي القديم
+    // (jid, name, phoneNumber) حتى لا يتعطّل الزر مرة أخرى.
+    open(first = {}, nameArg, phoneArg) {
+      const options = (first && typeof first === 'object') ? first : { jid: first, name: nameArg, phoneNumber: phoneArg };
+      const { jid, name, phoneNumber } = options;
       if (!String(jid || '').endsWith('@g.us')) return;
       state.jid = String(jid); state.name = String(name || jid); state.phoneNumber = String(phoneNumber || ''); state.messages = []; state.reply = null;
       shell(); load();
