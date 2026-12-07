@@ -1999,11 +1999,11 @@ const HTML_PAGE = `<!DOCTYPE html>
 <script defer src="/sitegen-web.js"></script>
 <script defer src="/member-manager.js" onload="if (typeof TAB !== 'undefined' && TAB === 'members') render()"></script>
 <script defer src="/messages-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'messages') render()"></script>
-<script defer src="/number-info-web.js?v=8.82.0"></script>
-<script defer src="/my-msgs-web.js?v=8.82.0" onload="if (typeof TAB !== 'undefined' && TAB === 'mymsgs') render()"></script>
+<script defer src="/number-info-web.js?v=8.82.1"></script>
+<script defer src="/my-msgs-web.js?v=8.82.1" onload="if (typeof TAB !== 'undefined' && TAB === 'mymsgs') render()"></script>
 <script defer src="/ai-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'ai') render()"></script>
 <script defer src="/status-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'status') render()"></script>
-<script defer src="/auto-join-web.js?v=8.82.0" onload="if (typeof TAB !== 'undefined' && TAB === 'autoJoin') render()"></script>
+<script defer src="/auto-join-web.js?v=8.82.1" onload="if (typeof TAB !== 'undefined' && TAB === 'autoJoin') render()"></script>
 <script defer src="/auto-replies.js" onload="if (typeof TAB !== 'undefined' && TAB === 'replies') render()"></script>
 <style>
 :root{
@@ -2343,7 +2343,7 @@ async function previewChannel(input){
       '<div class="meta">' + esc(subs) + (p.description ? " · " + esc(p.description.slice(0,60)) : "") + '</div></div>' +
       (p.alreadySaved
         ? '<span class="badge on">محفوظة ✓</span>'
-        : '<button class="btn btn-p btn-ic" onclick=\'addChannel(' + JSON.stringify(JSON.stringify({id:p.id,name:p.name})) + ')\'>+</button>') +
+        : '<button class="btn btn-p btn-ic" onclick="addChannel(&quot;' + esc(JSON.stringify({id:p.id,name:p.name})).replace(/"/g,'&quot;') + '&quot;)">+</button>') +
       '</div></div>';
   } catch(e){
     box.innerHTML = '<div class="card prev"><div class="meta">❌ ' + esc(e.message) + '</div></div>';
@@ -2504,9 +2504,9 @@ function renderRules(v){
       const on = (r.isActive !== false && r.enabled !== false);
       const last = s.lastAt ? new Date(s.lastAt).toLocaleString("ar", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit" }) : "لم تُنفَّذ بعد";
       return '<div class="card"><div class="row">' +
-        '<div class="grow" onclick="openRuleSheet(\''+r.id+'\')" style="cursor:pointer">' +
+        '<div class="grow" onclick="openRuleSheet(&quot;'+esc(r.id)+'&quot;)" style="cursor:pointer">' +
         '<div class="nm">' + esc(r.name) + (on ? "" : ' <span class="chip">⏸ موقوفة</span>') + '</div>' +
-        '<div class="meta">📥 ' + r.sources.length + ' مصدر ← 📤 ' + esc(nameOf(r.destination)) +
+        '<div class="meta">📥 ' + (r.sources || []).length + ' مصدر ← 📤 ' + esc(nameOf(r.destination)) +
         (r.sourceNumber ? ' · 📱 ' + esc(r.sourceNumber) : "") + '</div>' +
         '<div class="meta" style="margin-top:4px">' +
           '✅ ' + (s.sent||0) + ' · ⏭️ ' + (s.skipped||0) + ' · ❌ ' + (s.failed||0) +
@@ -2522,8 +2522,8 @@ function renderRules(v){
         '</div></div>' +
         '<div style="display:flex;flex-direction:column;gap:6px;align-items:center">' +
           '<label class="sw"><input type="checkbox" ' + (on ? "checked" : "") +
-            ' onchange="toggleRule(\''+r.id+'\',this.checked)"><span class="sl"></span></label>' +
-          '<button class="btn btn-ic" onclick="cloneRule(\''+r.id+'\')" title="نسخ القاعدة">📄</button>' +
+            ' onchange="toggleRule(&quot;'+r.id+'&quot;,this.checked)"><span class="sl"></span></label>' +
+          '<button class="btn btn-ic" onclick="cloneRule(&quot;'+esc(r.id)+'&quot;)" title="نسخ القاعدة">📄</button>' +
         '</div>' +
         '</div></div>';
     }).join("");
@@ -2576,7 +2576,7 @@ function renderChannels(v){
       '<div class="meta" style="margin-bottom:10px">الصق رابط القناة من واتساب — أتحقق منها وأشترك بها فوراً</div>' +
       '<div style="display:flex;gap:8px">' +
         '<input type="text" id="chUrl" placeholder="https://whatsapp.com/channel/0029Va..." ' +
-          'style="flex:1" onkeydown="if(event.key===\'Enter\')previewChannelUrl()">' +
+          'style="flex:1" onkeydown="if(event.key===&quot;Enter&quot;)previewChannelUrl()">' +
         '<button class="btn btn-p" onclick="previewChannelUrl()">🔍 فحص</button>' +
       '</div>' +
       '<div id="chPreview" class="hide" style="margin-top:10px"></div>' +
@@ -2590,7 +2590,7 @@ function renderChannels(v){
       '<div class="avatar" data-jid="'+esc(c.id)+'">📺</div>' +
       '<div class="grow"><div class="nm">' + esc(c.name) + '</div>' +
       '<div class="meta">📺 قناة واتساب</div></div>' +
-      '<button class="btn btn-d btn-ic" onclick="delChannel(\''+esc(c.id)+'\')">🗑</button>' +
+      '<button class="btn btn-d btn-ic" onclick="delChannel(&quot;'+esc(c.id)+'&quot;)">🗑</button>' +
       '</div></div>'
     ).join("");
   }
@@ -3418,30 +3418,30 @@ function drawSheet(){
     (ST.numbers.length > 1 ?
       '<div class="fld"><label>📱 رقم الواتساب</label><div class="pick" style="max-height:130px">' +
       ST.numbers.map(n =>
-        '<div class="it '+(SHEET.num===n?"sel":"")+'" onclick="SHEET.num=\''+n+'\';drawSheet()"><span class="chk">✓</span>'+esc(n)+'</div>'
+        '<div class="it '+(SHEET.num===n?"sel":"")+'" onclick="SHEET.num=&quot;'+n+'&quot;;drawSheet()"><span class="chk">✓</span>'+esc(n)+'</div>'
       ).join("") + '</div></div>'
     : "") +
 
     '<div class="fld"><label>📥 المصادر — اختر واحداً أو أكثر ' +
       '<span class="chip" style="margin-inline-start:6px">' + SHEET.srcSel.length + ' محدد</span></label>' +
     '<div style="display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap">' +
-      '<button class="btn btn-sm" onclick="pickAll(\'src\',true)">✓ الكل</button>' +
-      '<button class="btn btn-sm" onclick="pickAll(\'src\',false)">✕ لا شيء</button>' +
-      '<button class="btn btn-sm" onclick="pickInvert(\'src\')">⇄ عكس</button>' +
+      '<button class="btn btn-sm" onclick="pickAll(&quot;src&quot;,true)">✓ الكل</button>' +
+      '<button class="btn btn-sm" onclick="pickAll(&quot;src&quot;,false)">✕ لا شيء</button>' +
+      '<button class="btn btn-sm" onclick="pickInvert(&quot;src&quot;)">⇄ عكس</button>' +
     '</div>' +
-    '<input type="text" id="srcFilter" placeholder="🔍 ابحث بالاسم…" oninput="filterPick(this,\'srcPick\')" style="margin-bottom:8px">' +
+    '<input type="text" id="srcFilter" placeholder="🔍 ابحث بالاسم…" oninput="filterPick(this,&quot;srcPick&quot;)" style="margin-bottom:8px">' +
     '<div class="pick" id="srcPick">' +
     (all.length ? all.map(x =>
-      '<div class="it '+(SHEET.srcSel.includes(x.id)?"sel":"")+'" data-nm="'+esc((x.name||"").toLowerCase())+'" onclick="togSrc(\''+esc(x.id)+'\')">' +
+      '<div class="it '+(SHEET.srcSel.includes(x.id)?"sel":"")+'" data-nm="'+esc((x.name||"").toLowerCase())+'" onclick="togSrc(&quot;'+esc(x.id)+'&quot;)">' +
       '<span class="chk">✓</span>' + (x._t==="ch"?"📺 ":"👥 ") + esc(x.name) + '</div>'
     ).join("") : '<div class="it" style="color:var(--mut)">لا توجد عناصر — أضف قنوات أو حدّث المجموعات أولاً</div>') +
     '</div></div>' +
 
     '<div class="fld"><label>📤 الوجهة — اختر واحدة</label>' +
-    '<input type="text" placeholder="🔍 فلترة سريعة…" oninput="filterPick(this,\'dstPick\')" style="margin-bottom:8px">' +
+    '<input type="text" placeholder="🔍 فلترة سريعة…" oninput="filterPick(this,&quot;dstPick&quot;)" style="margin-bottom:8px">' +
     '<div class="pick" id="dstPick">' +
     (dstAll.length ? dstAll.map(x =>
-      '<div class="it '+(SHEET.dst===x.id?"sel":"")+'" data-nm="'+esc((x.name||"").toLowerCase())+'" onclick="SHEET.dst=\''+esc(x.id)+'\';drawSheet()">' +
+      '<div class="it '+(SHEET.dst===x.id?"sel":"")+'" data-nm="'+esc((x.name||"").toLowerCase())+'" onclick="SHEET.dst=&quot;'+esc(x.id)+'&quot;;drawSheet()">' +
       '<span class="chk">✓</span>' + (x._t==="ch"?"📺 ":"👥 ") + esc(x.name) + '</div>'
     ).join("") : '<div class="it" style="color:var(--mut)">لا توجد عناصر</div>') +
     '</div>' +
@@ -3535,7 +3535,7 @@ async function delRule(){
 load();
 setInterval(()=>{if(!document.hidden)load()}, 30000);
 </script>
-<script defer src="/chats-web.js?v=8.82.0" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=8.82.0"></script>
+<script defer src="/chats-web.js?v=8.82.1" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
+<script defer src="/group-chat-web.js?v=8.82.1"></script>
 </body>
 </html>`;

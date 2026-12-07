@@ -603,8 +603,10 @@ function _voSkipNotice(bot, chatId, reason) {
     if (_voSkipNoticedAt.size > 200) _voSkipNoticedAt.clear();
     _voSkipNoticedAt.set(key, now);
     bot.sendMessage(Number(chatId),
-      `⚠️ *عرض-المرة: استُخرجت الوسائط لكن لم تُرسل*\n\nالسبب: ${reason}\n\n` +
-      `الميزة موقوفة نهائياً: لا حفظ ولا إرسال.`,
+      `ℹ️ *عرض-المرة: التُقطت في الذاكرة (بلا إرسال تلقائي)*\n\n` +
+      `${reason}\n\n` +
+      `✅ *أرسل ${"/copy"} كردّ على الرسالة لتصلك الآن* — صالحة 15 دقيقة.\n` +
+      `🔒 لا حفظ على القرص · لا إرسال تلقائي.`,
       { parse_mode: "Markdown", disable_web_page_preview: true }).catch(() => {});
   } catch { }
 }
