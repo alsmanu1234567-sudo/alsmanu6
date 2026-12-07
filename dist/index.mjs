@@ -295029,6 +295029,7 @@ async function _handleImgButton(sock, msg, jid, buttonId, userId) {
 
   // ═══ 🔍 صورة شبيهة — بحث Google Lens عن الصورة التي ضُغط زرها ═══
   if (buttonId.startsWith(IB.IMG_BTN.similar)) {
+    // [v8.91.0] الصورة قد تكون مصغّرة صغيرة جداً لـLens ⇒ نجرّب الأصل أيضاً
     const imageUrl = IB.imageUrlOf(session, buttonId);
     const plan = IB.planSimilar(session, senderJid, imageUrl);
     if (plan.action !== "send") { await reply("ℹ️ " + plan.reason); return true; }
@@ -295036,7 +295037,7 @@ async function _handleImgButton(sock, msg, jid, buttonId, userId) {
       await reply("🔍 أبحث عن صور شبيهة لهذه الصورة (" + plan.count + " نتائج)…");
       const tools = await import("../services/image-tools.mjs");
       const buf = await tools.safeImageDownload(imageUrl);
-      if (!buf) { await reply("⚠️ تعذّر تنزيل الصورة لبحث مشابه — جرّب «المزيد» بدلاً منها."); return true; }
+      if (!buf || !buf.length) { await reply("⚠️ تعذّر تنزيل الصورة لبحث مشابه — جرّب «المزيد» بدلاً منها."); return true; }
       const urls = await tools.searchSimilarImages(buf);
       const fresh = (urls || []).filter((u) => !session.seen.has(u));
       if (!fresh.length) { await reply("⚠️ لم أجد صوراً شبيهة جديدة."); return true; }
@@ -298393,12 +298394,20 @@ ${fullText}${warnSuffix}` }, { quoted: msg });
             const _phone=String(myS.__phone || '') || '';
             let urls;
             let _sentCount = 0, _shownUrls = [];
+            // [v8.91.0] 🔍 «/img على أي صورة» — صورتي أو صورة أي شخص، بأي شكل
             if(image&&!query){
               if(Number(image.message.imageMessage.fileLength||0)>10*1024*1024)throw Error('الصورة أكبر من 10 ميجابايت');
-              await activeSock.sendMessage(jid,{text:'🔍 أبحث عن صور مشابهة عبر Google Lens. الصورة تُرسل للخدمة الخارجية للبحث فقط.'});
-              const {downloadMediaMessage}=await Promise.resolve().then(()=>(init_lib6(),lib_exports4));
-              const buffer=await downloadMediaMessage(image,'buffer',{}, {logger:baileysLogger,reuploadRequest:activeSock.updateMediaMessage});
+              await activeSock.sendMessage(jid,{text:'🔍 أبحث عن صور مشابهة لهذه الصورة عبر Google Lens. الصورة تُرسل للخدمة الخارجية للبحث فقط.'});
+              const buffer=await tools.downloadAnyImage(activeSock, image);
+              if(!buffer||!buffer.length){
+                await activeSock.sendMessage(jid,{text:'⚠️ تعذّر تنزيل الصورة لتحليلها — قد تكون قديمة أو محمية. جرّب صورة أخرى أو استخدم البحث بالكلمة: '+myS.imgCmd+' قطة 3'});
+                return;
+              }
               urls=await tools.searchSimilarImages(buffer);
+              if(!urls||!urls.length){
+                await activeSock.sendMessage(jid,{text:'⚠️ لم تُرجع خدمة البحث بالصورة أي نتيجة لهذه الصورة. جرّب «المزيد» أو ابحث بالكلمة.'});
+                return;
+              }
             }else if(query){
               await activeSock.sendMessage(jid,{text:`🔍 أبحث عن "${query}" (${count} صورة)...`});
               // [v8.90.0] كل صورة تُرسل بأزرارها داخلها (المزيد · صورة شبيهة · إيقاف)

@@ -45,4 +45,106 @@ export async function removeBackground(buffer,{fetchImpl=fetch,apiKey}={}){
 // Never pretend unrelated text-search results are visual matches.
 export function parseLensImages(html){const found=[];const text=String(html||'');const ldi=text.match(/google\.ldi\s*=\s*(\{[^}]+\})/);if(ldi){for(const m of ldi[1].matchAll(/["']dimg_\d+["']\s*:\s*["'](https?:[^"']+)["']/g)){const url=m[1].replace(/\\u003d/gi,'=').replace(/\\u0026/gi,'&').replace(/\\x3d/gi,'=');const v=cleanUrl(url);if(v&&!found.includes(v))found.push(v)}}for(const img of text.matchAll(/<img\b[^>]*(?:data-src|src)=["'](https?:[^"']+)["'][^>]*>/gi)){if(!/(?:dimg_|q07dbf|uhHOwf|visual)/i.test(img[0]))continue;const v=cleanUrl(img[1].replace(/&amp;/g,'&'));if(v&&!found.includes(v))found.push(v)}return found}
 export async function searchSimilarImages(buffer,{fetchImpl=fetch}={}){if(!Buffer.isBuffer(buffer)||!imageMagic(buffer)||buffer.length>10*1024*1024)throw Error('الصورة غير صالحة أو أكبر من 10 ميجابايت');const form=new FormData();const [mime,name]=imageMime(buffer);form.append('encoded_image',new Blob([buffer],{type:mime}),name);const r=await fetchImpl('https://lens.google.com/v3/upload?hl=en-US',{method:'POST',headers:{'User-Agent':UA},body:form,signal:AbortSignal.timeout(45000)});if(!r.ok)throw Error('تعذر الاتصال بخدمة البحث بالصورة');const html=await r.text();const urls=parseLensImages(html);if(!urls.length)throw Error('خدمة البحث بالصورة لم تُرجع نتائج قابلة للإرسال؛ قد تتطلب تحققاً أو متصفحاً');return urls}
-export function extractQuotedImage(message){let content=message?.message||{};for(let i=0;i<5&&content.ephemeralMessage?.message;i++)content=content.ephemeralMessage.message;const ctx=content.extendedTextMessage?.contextInfo||content.imageMessage?.contextInfo;let quoted=ctx?.quotedMessage;if(quoted){for(let i=0;i<5&&quoted.ephemeralMessage?.message;i++)quoted=quoted.ephemeralMessage.message;if(quoted.imageMessage)return {key:{remoteJid:message.key?.remoteJid,id:ctx.stanzaId||'',participant:ctx.participant,fromMe:false},message:{imageMessage:quoted.imageMessage}}}if(content.imageMessage)return {key:message.key,message:{imageMessage:content.imageMessage}};return null}
+// [v8.91.0] 🔍 قراءة صورة من أي شكل — للردّ على **أي** صورة:
+//   • صورة عادية · مع تعليق · داخل رسالة مؤقتة
+//   • عرض لمرة واحدة (viewOnceMessage و V2 و V2Extension)
+//   • صورة داخل ملف (documentWithCaption)
+//   • **صورة البوت نفسه**: صور /img تُرسل رسالة تفاعلية والصورة في
+//     interactiveMessage.header.imageMessage — لم تكن تُقرأ إطلاقاً.
+const _IMG_WRAPPERS = [
+  "ephemeralMessage", "viewOnceMessage", "viewOnceMessageV2",
+  "viewOnceMessageV2Extension", "documentWithCaptionMessage",
+  "editedMessage", "deviceSentMessage",
+];
+
+function _unwrapAll(node) {
+  let cur = node || {};
+  for (let i = 0; i < 8; i++) {
+    const key = _IMG_WRAPPERS.find((k) => cur?.[k]?.message);
+    if (!key) break;
+    cur = cur[key].message;
+  }
+  return cur;
+}
+
+/** يجد عقدة الصورة في أي مكان داخل الرسالة. */
+export function findImageNode(node) {
+  const cur = _unwrapAll(node);
+  if (!cur || typeof cur !== "object") return null;
+  if (cur.imageMessage) return cur.imageMessage;
+  // صور البوت: رسالة تفاعلية برأس صورة
+  const header = cur.interactiveMessage?.header?.imageMessage;
+  if (header) return header;
+  // بعض العملاء يضعونها داخل قالب أو أزرار
+  const tpl = cur.templateMessage?.hydratedTemplate?.imageMessage;
+  if (tpl) return tpl;
+  const alt = cur.interactiveMessage?.header?.jpegThumbnail;
+  if (alt) return { jpegThumbnail: alt, _thumbnailOnly: true };
+  return null;
+}
+
+/**
+ * يستخرج صورة من رسالة — سواء كانت هي نفسها صورة، أو صورة مُقتبَسة في رد.
+ * @returns {{key:object, message:{imageMessage:object}, source:'quoted'|'self'}|null}
+ */
+export function extractQuotedImage(message) {
+  try {
+    const content = _unwrapAll(message?.message || {});
+    const ctx = content?.extendedTextMessage?.contextInfo
+      || content?.imageMessage?.contextInfo
+      || content?.interactiveMessage?.body?.contextInfo;
+    const quoted = ctx?.quotedMessage ? _unwrapAll(ctx.quotedMessage) : null;
+    const quotedImage = quoted ? findImageNode(quoted) : null;
+    if (quotedImage) {
+      return {
+        key: {
+          remoteJid: message?.key?.remoteJid,
+          id: ctx.stanzaId || "",
+          participant: ctx.participant || quoted?.participant,
+          fromMe: Boolean(ctx.participant ? false : quoted?.fromMe),
+        },
+        message: { imageMessage: quotedImage },
+        source: "quoted",
+      };
+    }
+    const own = findImageNode(message?.message || {});
+    if (own) {
+      return { key: message.key, message: { imageMessage: own }, source: "self" };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+// [v8.91.0] تنزيل صورة من أي شكل: صورة عادية · بطاقة تفاعلية · مصغّرة فقط.
+// تحلّ ثلاث مشاكل كانت تُفشل «/img على صورة»:
+//   1) صور البوت التفاعلية (interactiveMessage.header.imageMessage)
+//   2) رسائل تحتاج reupload
+//   3) صور بلا url لكن فيها jpegThumbnail (نتائج بحث) ⇒ نستخدم المصغّرة
+/** @returns {Promise<Buffer|null>} */
+export async function downloadAnyImage(sock, extracted) {
+  if (!extracted?.message?.imageMessage) return null;
+  const node = extracted.message.imageMessage;
+  try {
+    const { downloadMediaMessage } = await import("@whiskeysockets/baileys");
+    const logger = {
+      info: () => {}, warn: () => {}, error: () => {}, debug: () => {},
+      child: () => ({ info: () => {}, warn: () => {}, error: () => {}, debug: () => {} }),
+    };
+    const buf = await downloadMediaMessage(
+      extracted,
+      "buffer",
+      {},
+      { logger, reuploadRequest: sock?.updateMediaMessage },
+    );
+    if (buf && buf.length) return Buffer.from(buf);
+  } catch { /* ننتقل للاحتياط */ }
+  // احتياط: مصغّرة مضمّنة (صور البحث غالباً بلا مصدر كامل)
+  const thumb = node.jpegThumbnail;
+  if (thumb && (Buffer.isBuffer(thumb) || thumb.length)) {
+    const b = Buffer.isBuffer(thumb) ? thumb : Buffer.from(thumb);
+    if (b.length > 500) return b;
+  }
+  return null;
+}
