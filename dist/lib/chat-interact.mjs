@@ -78,6 +78,37 @@ export function isInteractionOnly(message) {
   return Boolean(reactionOf(message) || revokeOf(message) || editOf(message));
 }
 
+// [TRANSLATE v8.60.0] ترجمة واردة: إن كان للمحادثة لغة هدف مفعّلة، تُترجم
+// الرسالة بعد تسجيلها فتُستبدل في السجل قبل أن تُقرأ في الواجهة، مع حفظ
+// الأصل. تعمل هنا لأن هذه النقطة تمرّ منها كل رسالة واردة.
+export async function translateIncoming(uid, jid, msg) {
+  try {
+    const store = CL();
+    const id = String(msg?.key?.id || "");
+    if (!id || msg?.key?.fromMe) return false;
+    const message = msg?.message;
+    if (!message || reactionOf(message) || revokeOf(message) || editOf(message)) return false;
+    const { incomingLanguage } = await import("./chat-options.mjs");
+    const lang = incomingLanguage(uid, jid);
+    if (!lang) return false;
+    const { textOf } = await import("./chat-log.mjs");
+    const original = textOf(message);
+    if (!original || !original.trim()) return false;
+    const { translateIfNeeded } = await import("./translate.mjs");
+    const out = await translateIfNeeded(original, lang);
+    if (!out?.ok || !out.translated || !out.text) return false;
+    store?.setTranslated?.(uid, jid, id, { text: out.text, lang, detected: out.detected, source: original });
+    return true;
+  } catch { return false; }
+}
+
+/** [TRANSLATE v8.60.0] نسخة غير متزامنة: تُسجّل ثم تُترجم (تستخدمها الاختبارات). */
+export async function applyIncomingMessageAsync(uid, jid, msg) {
+  const consumed = applyIncomingMessage(uid, jid, msg);
+  if (!consumed) await translateIncoming(uid, jid, msg);
+  return consumed;
+}
+
 /** رسالة واردة/صادرة من messages.upsert — يُرجع true إذا استُهلكت. */
 export function applyIncomingMessage(uid, jid, msg) {
   try {

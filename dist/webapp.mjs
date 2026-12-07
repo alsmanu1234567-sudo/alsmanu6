@@ -15,6 +15,8 @@ import * as AutoJoinRT from "../services/wa-auto-join-runtime.mjs";   // [AUTO-J
 import { createLiveHub, makeSameBucket } from "./lib/chat-live.mjs";
 import * as Receipts from "./lib/receipts.mjs";
 import * as Contacts from "./lib/contacts.mjs";      // [CHATS v8.58.0] دفتر جهات المحادثات الفردية
+import * as ChatOptions from "./lib/chat-options.mjs";       // [CHAT-OPTIONS v8.60.0] ترجمة واردة/صادرة + سبام
+import * as Translate from "./lib/translate.mjs";             // [TRANSLATE v8.60.0] مزوّد الترجمة
 import * as GroupProfile from "./lib/group-profile.mjs";   // [GROUP-PROFILE v8.59.0] بروفايل المجموعة + خياراتها
 import * as DmSend from "./lib/dm-send.mjs";        // [CHATS v8.58.0] إرسال مباشر لشخص   // [RECEIPTS v8.57.0] علامات صح حقيقية من واتساب   // [LIVE-HUB v8.55.0] بثّ لا يضيع رسالة
 import * as TgSend from "./lib/tg-send.mjs";
@@ -835,6 +837,8 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     if (domain === "newsletter") return `${left}@newsletter`;
     return raw;
   };
+  // [PROFILE-PIC v8.60.0] رقم مقروء من أي معرّف (يعمل مع @lid)
+  const ContactNumberOf = (jid) => Contacts.displayNumber(jid);
   const overviewGroupFor = (uid, jid) => {
     try {
       return (webGetOverview(uid).groups || []).find((group) => canonChatJid(group.id) === jid) || null;
@@ -949,6 +953,139 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
       receipts: (() => { try { return Receipts.snapshot(uid, jid, messages.map((m) => m.id)); } catch { return {}; } })(),
     };
   }));
+  // ══════════ [CHAT-OPTIONS v8.60.0] ترجمة الرسائل + السبام ══════════
+  const chatJidOf = (value) => {
+    const jid = canonChatJid(value);
+    if (!isChatJid(jid)) throw new Error("اختر محادثة أولاً");
+    return jid;
+  };
+
+  // اللغات المتاحة للواجهة (مصدر واحد)
+  app.get("/api/wa/chat/languages", guard(async () => ({ ok: true, languages: Translate.LANGUAGES })));
+
+  // إعدادات المحادثة: ترجمة واردة، ترجمة صادرة (عدة لغات)، آخر سبام
+  app.get("/api/wa/chat/options", guard(async (uid, req) => {
+    const jid = chatJidOf(req.query?.jid);
+    return { ok: true, jid, options: ChatOptions.getOptions(uid, jid), languages: Translate.LANGUAGES };
+  }));
+
+  app.post("/api/wa/chat/options", parseJson, guard(async (uid, req) => {
+    const jid = chatJidOf(req.body?.jid);
+    const patch = {};
+    if (req.body?.incoming) patch.incoming = req.body.incoming;
+    if (req.body?.outgoing) patch.outgoing = req.body.outgoing;
+    const options = ChatOptions.patchOptions(uid, jid, patch);
+    return { ok: true, jid, options };
+  }));
+
+  // ترجمة فورية لنص أو لرسالة موجودة (للتجربة قبل تفعيل التلقائي)
+  app.post("/api/wa/chat/translate", parseJson, guard(async (uid, req) => {
+    const lang = String(req.body?.lang || "").trim().toLowerCase();
+    if (!Translate.isLanguage(lang)) throw new Error("اختر لغة صحيحة");
+    const jid = req.body?.jid ? chatJidOf(req.body.jid) : null;
+    let source = String(req.body?.text || "").trim();
+    let messageId = null;
+    if (!source && jid && req.body?.id) {
+      const entry = CL().getMessage(uid, jid, String(req.body.id));
+      if (!entry) throw new Error("الرسالة غير موجودة في السجل");
+      source = String(entry.text || "");
+      messageId = String(req.body.id);
+    }
+    if (!source) throw new Error("لا يوجد نص لترجمته");
+    const out = await Translate.translateText(source, lang);
+    if (messageId && out.ok && out.translated) {
+      try { CL().setTranslated?.(uid, jid, messageId, { text: out.text, lang, detected: out.detected, source }); } catch { }
+    }
+    return { ok: out.ok, jid, lang, text: out.text, translated: out.translated, detected: out.detected, error: out.error || null };
+  }));
+
+  // السبام: نفس الرسالة عدداً محدوداً (يخدم الفردي والمجموعة)
+  app.post("/api/wa/chat/spam", parseJson, guard(async (uid, req) => {
+    const jid = chatJidOf(req.body?.jid);
+    const text = String(req.body?.text || "").trim();
+    const count = Number(req.body?.count) || 0;
+    const delayMs = Number(req.body?.delayMs) || 800;
+    if (!text) throw new Error("اكتب الرسالة التي تريد تكرارها");
+    if (count < ChatOptions.LIMITS.spamMin || count > ChatOptions.LIMITS.spamMax) {
+      throw new Error(`العدد من ${ChatOptions.LIMITS.spamMin} إلى ${ChatOptions.LIMITS.spamMax} رسالة`);
+    }
+    let sock = chatKind(jid) === "direct" ? DmSend.resolveDirectSock(uid, jid) : CL().sockFor(uid, jid, String(req.body?.phoneNumber || "").trim() || null);
+    if (!sock) {
+      try {
+        sock = (await webResolveGroupSocket(uid, jid, req.body?.phoneNumber || undefined))?.sock || null;
+      } catch { sock = null; }
+    }
+    if (!sock) throw new Error("واتساب غير متصل لهذه المحادثة");
+    const out = await DmSend.sendSpam({ uid, jid, text, count, delayMs, sock });
+    try { ChatOptions.patchOptions(uid, jid, { spam: { lastCount: out.sent, lastText: text } }); } catch { }
+    return { ok: out.ok, jid, sent: out.sent, requested: out.requested, delayMs: out.delayMs, errors: out.errors, translations: out.translations };
+  }));
+
+  // ══════════ [PROFILE-PIC v8.60.0] تنزيل/إرسال صورة البروفايل ══════════
+  // كان هذا متاحاً في إعدادات الشخص فقط (قسم الشات)، وبروفايل المجموعة لم
+  // يكن له زر تنزيل. الآن مسار واحد يخدم الفردي والمجموعة.
+  app.get("/api/wa/chat/profile/pic", async (req, res) => {
+    try {
+      const uid = resolveUid(req);
+      if (!uid) { res.status(401).json({ error: "غير مصرح" }); return; }
+      const jid = canonChatJid(req.query?.jid);
+      const isGroup = jid.endsWith("@g.us");
+      if (!isGroup && !/@s\.whatsapp\.net$/i.test(jid) && !/@lid$/i.test(jid)) { res.status(400).json({ error: "معرّف غير صالح" }); return; }
+      const phoneNumber = String(req.query?.phoneNumber || "").trim() || null;
+      let pic = null;
+      if (isGroup) {
+        const sock = CL().sockFor(uid, jid, phoneNumber) || (await (async () => {
+          try { return (await webResolveGroupSocket(uid, jid, phoneNumber || undefined))?.sock || null; } catch { return null; }
+        })());
+        pic = await GroupProfile.groupPicture(sock, { uid, jid, phoneNumber });
+      } else {
+        const sock = DmSend.resolveDirectSock(uid, jid) || (await (async () => { try { return await DmSend.resolveDirectSockAsync(uid, jid); } catch { return null; } })());
+        if (sock) pic = await MemberCard.memberPicture(sock, jid, jid);
+      }
+      if (!pic?.buffer?.length) { res.status(404).json({ error: "لا توجد صورة بروفايل ظاهرة لهذا الحساب" }); return; }
+      const filename = (isGroup ? "group-" : "profile-") + String(jid).split("@")[0] + ".jpg";
+      res.setHeader("Content-Type", pic.mimetype || "image/jpeg");
+      res.setHeader("Cache-Control", "private, max-age=600");
+      res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+      res.end(pic.buffer);
+    } catch (error) {
+      try { res.status(404).json({ error: String(error?.message || error) }); } catch { }
+    }
+  });
+
+  // إرسال صورة البروفايل إلى تيليجرام (فردي أو مجموعة)
+  app.post("/api/wa/chat/profile/pic/telegram", parseJson, guard(async (uid, req) => {
+    const jid = canonChatJid(req.body?.jid);
+    const isGroup = jid.endsWith("@g.us");
+    if (!isGroup && !/@s\.whatsapp\.net$/i.test(jid) && !/@lid$/i.test(jid)) throw new Error("معرّف غير صالح");
+    const phoneNumber = String(req.body?.phoneNumber || "").trim() || null;
+    const name = String(req.body?.name || "").trim();
+    let pic = null;
+    if (isGroup) {
+      const sock = CL().sockFor(uid, jid, phoneNumber) || (await (async () => {
+        try { return (await webResolveGroupSocket(uid, jid, phoneNumber || undefined))?.sock || null; } catch { return null; }
+      })());
+      pic = await GroupProfile.groupPicture(sock, { uid, jid, phoneNumber });
+    } else {
+      const sock = DmSend.resolveDirectSock(uid, jid) || (await (async () => { try { return await DmSend.resolveDirectSockAsync(uid, jid); } catch { return null; } })());
+      if (sock) pic = await MemberCard.memberPicture(sock, jid, jid);
+    }
+    const label = name || (isGroup ? "مجموعة" : "+" + ContactNumberOf(jid));
+    const caption = `${isGroup ? "👥 *صورة مجموعة*" : "👤 *صورة بروفايل*"}\n` +
+      `الاسم: ${label}\n` +
+      `المعرّف: ${jid}` +
+      (isGroup ? "" : `\nالرقم: +${ContactNumberOf(jid)}`);
+    let sent = false;
+    if (pic?.buffer?.length) {
+      try { sent = Boolean(await sendTelegramPhoto(uid, pic.buffer, caption)); } catch { sent = false; }
+    }
+    if (!sent) {
+      try { sent = Boolean(await sendTelegramText(uid, caption + (pic?.buffer?.length ? "" : "\n\n(لا توجد صورة بروفايل ظاهرة للأصل)"))); } catch { sent = false; }
+    }
+    if (!sent) throw new Error("تعذّر الإرسال إلى تيليجرام — افتح البوت وأرسل /start أولاً");
+    return { ok: true, sent: true, hadPicture: Boolean(pic?.buffer?.length), message: "أُرسلت صورة البروفايل إلى تيليجرام ✅" };
+  }));
+
   // ══════════ [GROUP-PROFILE v8.59.0] بروفايل المجموعة + خياراتها ══════════
   // الرأس كان جمجمة ثابتة بلا أي مفتاح للخيارات. هنا: بطاقة المجموعة (اسم،
   // وصف، أعضاء، مشرفون، رابط دعوة) + خيارات واتساب الحقيقية + الحماية.
@@ -1044,6 +1181,9 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
 
   // ══════════ [EDIT v8.59.1] تعديل رسالة من الواجهة ══════════
   // واتساب يقبل التعديل على الرسائل الصادرة؛ والمعدّلة تظهر بفوقها الجديد
+  // [PROFILE-PIC v8.60.0] إرسال تيليجرام متاح لكل مسارات المحادثة (كان معرّفاً أسفل الملف)
+  const sendTelegramText = (uid, text) => TgSend.sendText(uid, text).catch(() => false);
+  const sendTelegramPhoto = (uid, buf, caption) => (buf?.length ? TgSend.sendPhoto(uid, buf, caption).catch(() => false) : Promise.resolve(false));
   // وتحتها القديم في نفس الفقاعة (لا رسالة ثانية).
   app.post("/api/wa/chat/edit", parseJson, guard(async (uid, req) => {
     const jid = canonChatJid(req.body?.jid);
@@ -1065,8 +1205,6 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   const _memberGuard = () => {
     try { return globalThis.__GROUP_GUARD__ || groupGuard || null; } catch { return null; }
   };
-  const sendTelegramText = (uid, text) => TgSend.sendText(uid, text).catch(() => false);
-  const sendTelegramPhoto = (uid, buf, caption) => (buf?.length ? TgSend.sendPhoto(uid, buf, caption).catch(() => false) : Promise.resolve(false));
 
   app.get("/api/wa/chat/member", guard(async (uid, req) => {
     const jid = String(req.query?.jid || "").trim();
@@ -3142,7 +3280,7 @@ async function delRule(){
 load();
 setInterval(()=>{if(!document.hidden)load()}, 30000);
 </script>
-<script defer src="/chats-web.js?v=8.59.1" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=8.59.1"></script>
+<script defer src="/chats-web.js?v=8.60.0" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
+<script defer src="/group-chat-web.js?v=8.60.0"></script>
 </body>
 </html>`;

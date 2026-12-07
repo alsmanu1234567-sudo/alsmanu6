@@ -52,6 +52,11 @@ const ACK_PATCHED = `      on("messages.update", (updates = []) => {
         }
       });`;
 
+const TRANSLATE_MARKER = "TRANSLATE_INCOMING_V1";
+const TRANSLATE_LINE = `          // [${TRANSLATE_MARKER}] ترجمة الرسائل الواردة بعد تسجيلها (تُستبدل
+          // في السجل وتُبقي الأصل) — تعمل لكل الأنواع التي فيها نص/تعليق.
+          try { _chatInteractMod.translateIncoming(String(userId), jid, m).catch(() => { }); } catch { }`;
+
 const UPSERT_ANCHOR = `          try { _chatLogMod.recordMessage(userId, jid, m, { sock, groupName: _voGroupSubject(userId, jid) }); } catch { }`;
 const UPSERT_PATCHED = `          // [${INTERACT_MARKER}] التفاعل/الحذف-لدي ليسا رسالة: يُطبَّقان على صاحبها
           try {
@@ -86,6 +91,7 @@ export function patchIndexChats(source) {
     out = out.replace(INTERACT_IMPORT_RE, (line) => line + INTERACT_IMPORT_LINE);
     out = replaceOnce(out, ACK_ANCHOR, ACK_PATCHED, "messages.update anchor");
     out = replaceOnce(out, UPSERT_ANCHOR, UPSERT_PATCHED, "messages.upsert anchor");
+    out = replaceOnce(out, UPSERT_PATCHED, UPSERT_PATCHED + "\n" + TRANSLATE_LINE, "messages.upsert translate anchor");
     // مسار الالتقاط اليدوي (dev-tap) كان يسجّل التفاعل كرسالة فارغة أيضاً
     if (out.includes(TAP_ANCHOR)) out = replaceOnce(out, TAP_ANCHOR, TAP_PATCHED, "raw tap anchor");
     changed = true;

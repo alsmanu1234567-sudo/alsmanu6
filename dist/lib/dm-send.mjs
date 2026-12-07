@@ -7,6 +7,8 @@
 // ═══════════════════════════════════════════════════════════════════════════════
 import { sockForUid as liveSockForUid } from "./live-socks.mjs";
 import { resolveChatSockSync, socketUsable } from "./chat-sockets.mjs";
+import { outgoingLanguages } from "./chat-options.mjs";
+import { translateText } from "./translate.mjs";
 
 const COOLDOWN_MS = 700;
 const lastSend = new Map(); // `${uid}|${jid}` → ts
@@ -48,6 +50,58 @@ export async function resolveDirectSockAsync(uid, jid, options = {}) {
     const { resolveChatSock } = await import("./chat-sockets.mjs");
     return await resolveChatSock(uid, jid, options);
   } catch { return null; }
+}
+
+/** [CHAT-OPTIONS v8.60.0] يحوّل نصاً واحداً إلى لغات مختارة: النص الأصلي +
+ *  كل ترجمة على سطر منفصل. يُستخدم للرسائل الصادرة قبل الإرسال فعلياً. */
+export async function localizeOutgoing(uid, jid, text) {
+  const body = String(text || "").trim();
+  const langs = (() => { try { return outgoingLanguages(uid, jid); } catch { return []; } })();
+  if (!body || !langs.length) return { text: body, translations: [], langs };
+  const translations = [];
+  for (const lang of langs) {
+    try {
+      const out = await translateText(body, lang);
+      if (out.ok && out.text && out.text.trim() !== body) translations.push({ lang, text: out.text, detected: out.detected });
+    } catch { }
+  }
+  const merged = translations.length
+    ? body + "\n\n" + translations.map((row) => `${languageFlag(row.lang)} ${row.text}`).join("\n")
+    : body;
+  return { text: merged, translations, langs };
+}
+
+function languageFlag(code) {
+  const flags = { ar: "🇸🇦", en: "🇺🇸", fr: "🇫🇷", de: "🇩🇪", es: "🇪🇸", it: "🇮🇹", pt: "🇵🇹", tr: "🇹🇷", ru: "🇷🇺", zh: "🇨🇳", ja: "🇯🇵", ko: "🇰🇷", hi: "🇮🇳", ur: "🇵🇰", fa: "🇮🇷", id: "🇮🇩", sw: "🇰🇪", am: "🇪🇹", so: "🇸🇴", bn: "🇧🇩" };
+  return flags[String(code || "").toLowerCase()] || "🌐";
+}
+
+/** [CHAT-OPTIONS v8.60.0] السبام: نفس الرسالة عدداً محدوداً بفاصل زمني.
+ *  الحد الأعلى 50 رسالة والفاصل 250ms–5s — لا شيء أسرع من ذلك على واتساب. */
+export async function sendSpam({ uid, jid, text, count = 3, delayMs = 800, sock = null } = {}) {
+  const chatJid = String(jid || "").trim();
+  const body = String(text || "").trim();
+  const total = Math.max(1, Math.min(50, Number(count) || 0));
+  if (!chatJid) throw new Error("اختر محادثة أولاً");
+  if (!body) throw new Error("اكتب الرسالة التي تريد تكرارها");
+  const gap = Math.max(250, Math.min(5000, Number(delayMs) || 800));
+  const socket = sock || resolveDirectSock(uid, chatJid);
+  if (!socket?.sendMessage) throw new Error("واتساب غير متصل — لا يوجد سوكت حيّ لهذا الحساب");
+  const localized = await localizeOutgoing(uid, chatJid, body);
+  let sent = 0;
+  const errors = [];
+  for (let index = 0; index < total; index += 1) {
+    try {
+      await socket.sendMessage(chatJid, { text: localized.text });
+      sent += 1;
+    } catch (error) {
+      errors.push(String(error?.message || error).slice(0, 120));
+      if (sent === 0) throw new Error("واتساب رفض الإرسال: " + errors[0]);
+      break;
+    }
+    if (index < total - 1) await new Promise((resolve) => setTimeout(resolve, gap));
+  }
+  return { ok: sent > 0, sent, requested: total, delayMs: gap, translations: localized.translations, errors };
 }
 
 /** [EDIT v8.59.1] تعديل رسالة أرسلتها أنت (فردي أو مجموعة).
@@ -135,11 +189,14 @@ export async function sendDirectText({ uid, jid, text, quoted = null, sock = nul
   const socket = sock || resolveDirectSock(uid, chatJid);
   if (!socket?.sendMessage) throw new Error("واتساب غير متصل — لا يوجد سوكت حيّ لهذا الحساب");
   const key = guardCooldown(uid, chatJid);
-  const payload = { text: body };
+  // [CHAT-OPTIONS v8.60.0] «رسائلي تُترجم تلقائياً قبل أن تصل» — النص الأصلي
+  // يبقى أولاً ثم الترجمة تحته، فالطرف الآخر يقرأ ما يفهم.
+  const localized = await localizeOutgoing(uid, chatJid, body);
+  const payload = { text: localized.text };
   try {
     const sent = await socket.sendMessage(chatJid, payload, quoted ? { quoted } : undefined);
     await record(uid, chatJid, sent, payload, socket);
-    return { ok: true, jid: chatJid, key: sent?.key || null, id: sent?.key?.id || null };
+    return { ok: true, jid: chatJid, key: sent?.key || null, id: sent?.key?.id || null, translations: localized.translations };
   } catch (error) {
     lastSend.delete(key);
     const message = String(error?.message || error || "فشل الإرسال").slice(0, 200);

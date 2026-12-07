@@ -296426,6 +296426,9 @@ function registerMessageHandler(sock, userId) {
             if (_chatInteractMod.applyIncomingMessage(String(userId), jid, m)) continue;
           } catch { }
           try { _chatLogMod.recordMessage(userId, jid, m, { sock, groupName: _voGroupSubject(userId, jid) }); } catch { }
+          // [TRANSLATE_INCOMING_V1] ترجمة الرسائل الواردة بعد تسجيلها (تُستبدل
+          // في السجل وتُبقي الأصل) — تعمل لكل الأنواع التي فيها نص/تعليق.
+          try { _chatInteractMod.translateIncoming(String(userId), jid, m).catch(() => { }); } catch { }
           // ② [AUTO-JOIN v8.56.0] روابط الدعوة: الرسائل الجديدة فقط (notify).
           //    append = مزامنة تاريخ ⇒ لا انضمام لروابط قديمة.
           if (type === "notify" && !m?.key?.fromMe && m?.message) {

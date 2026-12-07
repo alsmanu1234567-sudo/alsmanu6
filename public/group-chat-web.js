@@ -1,4 +1,4 @@
-/* group-chat-web.js — [HACKER-UI v8.59.1] نفس الواجهة تخدم المجموعة والمحادثة الفردية
+/* group-chat-web.js — [HACKER-UI v8.60.0] نفس الواجهة تخدم المجموعة والمحادثة الفردية
    إعادة بناء كاملة: دردشة بطابع «هاكر» (أحمر دم + أخضر حمضي + خلفية هكر)،
    بطاقة عضو تملأ الشاشة، وعلامات صح حقيقية مبنية على إيصالات واتساب
    (messages.update + message-receipt.update) لا على قيمة ابتدائية. */
@@ -228,6 +228,20 @@
   .hck-orig span{display:block;margin-bottom:3px;font-family:ui-monospace,monospace;font-size:9px;
     letter-spacing:.5px;color:#ffd166;text-decoration:none}
   .hck-edited{font-family:ui-monospace,monospace;font-size:9px;color:#ffd166;opacity:.9}
+  .hm-input{width:100%;margin:6px 0 10px;padding:10px 12px;border-radius:8px;background:#0b0409;
+    border:1px solid #ff203855;color:#f5e9ec;font-family:inherit;font-size:13px;direction:rtl}
+  .hm-input:focus{outline:none;border-color:#8bff3d;box-shadow:0 0 0 2px #8bff3d22}
+  .hm-lbl{display:block;margin-top:8px;font-size:11.5px;color:#ffb3bd;font-family:ui-monospace,monospace}
+  .hm-hint{margin-top:6px;font-size:11px;color:#9aa0a6;line-height:1.7}
+  select.hm-input[multiple]{height:auto}
+  .hck-tr{margin-top:5px;padding:6px 8px;border-radius:6px;border-right:2px solid #8bff3d;
+    background:#0a180566;color:#d9ffc4;font-size:12.5px;line-height:1.7;white-space:pre-wrap}
+  .hck-tr span,.hck-origtrans span{display:block;margin-bottom:3px;font-family:ui-monospace,monospace;
+    font-size:9px;letter-spacing:.5px;color:#8bff3d;opacity:.85}
+  .hck-origtrans{margin-top:4px;font-size:10.5px;color:#9aa0a6;opacity:.75;white-space:pre-wrap;line-height:1.6}
+  .hck-origtrans[hidden]{display:none}
+  .hck-origbtn{margin-top:5px;padding:2px 8px;border-radius:999px;cursor:pointer;font-size:10px;
+    border:1px solid #8bff3d44;background:#0a180533;color:#8bff3d;font-family:ui-monospace,monospace}
   .hck-reactrow{display:flex;flex-wrap:wrap;gap:5px;margin-top:7px}
   .hck-react{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:999px;cursor:pointer;
     border:1px solid #ff203855;background:#1b0410;color:#ffe3e7;font-size:13px;line-height:1.2}
@@ -387,7 +401,18 @@
       ? `<div class="hck-orig" title="النص قبل التعديل"><span>قبل التعديل</span>${esc(m.originalText)}</div>`
       : '';
     const editedTag = edited ? `<span class="hck-edited" title="${esc(new Date(Number(m.editedAt) || Date.now()).toLocaleTimeString('ar', { hour: '2-digit', minute: '2-digit' }))}">✎ عُدّلت</span>` : '';
-    const text = m.text ? `<div class="hck-txt">${esc(m.text)}</div>${original}` : original;
+    // [TRANSLATE v8.60.0] الترجمة تظهر أولاً، والأصل تحتها بخط صغير
+    const translatedOf = m.translated && m.translated.text && m.translated.text !== m.text
+      ? `<div class="hck-tr" title="اللغة الأصلية: ${esc(m.translated.detected || '—')}"><span>🌐 ${esc(langLabel(m.translated.lang))}</span>${esc(m.translated.text)}</div>
+         <button class="hck-origbtn" data-origbtn="${esc(m.id)}">👁 الأصل</button>
+         <div class="hck-origtrans" data-orig="${esc(m.id)}" hidden title="النص الأصلي"><span>الأصل</span>${esc(m.translated.source || '')}</div>`
+      : '';
+    // [TRANSLATE v8.60.0] عند وجود ترجمة: النص المترجم هو الظاهر فقط،
+    // والأصل يظهر بالضغط على «الأصل» (طلب المستخدم: تصل مترجمة فقط).
+    const text = m.translated
+      ? (original || '')
+      : (m.text ? `<div class="hck-txt">${esc(m.text)}</div>${original}` : original);
+    const translated = translatedOf;
     // الرسالة المحذوفة تبقى كما هي + سطر «حُذفت» فقط
     const deletedLine = revoked
       ? `<div class="hck-rev">🚫 <b>حُذفت هذه الرسالة</b></div>`
@@ -403,7 +428,7 @@
       : '';
     return `<article class="hck-msg${mine}${m.pending ? ' pending' : ''}${revoked ? ' revoked' : ''}" data-id="${esc(m.id)}" data-preview="${esc((m.text || labelOf(m) || '').slice(0, 110))}">
       <div class="hck-headline">${profileCircle(m)}<div style="flex:1;min-width:0">${who}${reply}${kind}</div></div>
-      ${text}${deletedLine}${mediaBlock(m)}${revoked ? '' : reactionsBlock(m)}
+      ${text}${translated}${deletedLine}${mediaBlock(m)}${revoked ? '' : reactionsBlock(m)}
       <div class="hck-meta"><span>${esc(m.time || nowTime())}</span>${editedTag}${dl}${editBtn}${reactBtn}${ticksFor(m)}</div>
     </article>`;
   }
@@ -427,6 +452,15 @@
       return;
     }
     body.innerHTML = list.map(bubble).join('');
+    body.querySelectorAll('[data-origbtn]').forEach((button) => {
+      button.onclick = () => {
+        const target = body.querySelector(`[data-orig="${button.dataset.origbtn}"]`);
+        if (!target) return;
+        const show = target.hasAttribute('hidden');
+        if (show) target.removeAttribute('hidden'); else target.setAttribute('hidden', '');
+        button.textContent = show ? '🙈 أخفِ الأصل' : '👁 الأصل';
+      };
+    });
     body.querySelectorAll('.hck-msg').forEach((node) => {
       const message = state.messages.find((m) => String(m.id) === String(node.dataset.id));
       if (message) wireMessage(node, message);
@@ -630,6 +664,7 @@
     bg.querySelectorAll('[data-close]').forEach((button) => {
       button.addEventListener('click', () => {
         if (button.dataset.close === 'hck-group') closeGroupSheet();
+        else if (button.dataset.close === 'hck-chatopts') closeOptionsSheet();
         else closeMemberSheet();
       });
     });
@@ -638,6 +673,37 @@
   function closeMemberSheet() { state.memberRequest += 1; const bg = el('hck-member'); if (bg) bg.className = ''; }
   // [GROUP-PROFILE v8.59.0] بطاقة المجموعة مستقلة عن بطاقة العضو
   function closeGroupSheet() { const bg = el('hck-group'); if (bg) bg.className = ''; }
+  // [CHAT-OPTIONS v8.60.0] ورقة خيارات المحادثة (ترجمة/سبام/صورة البروفايل)
+  function closeOptionsSheet() { const bg = el('hck-chatopts'); if (bg) bg.className = ''; }
+
+  // إجراءات صورة البروفايل من ورقة الخيارات — تعمل للفردي والمجموعة
+  async function chatOptionsAction(action, button) {
+    const disabled = Boolean(button?.disabled);
+    if (disabled) return;
+    if (button) button.disabled = true;
+    try {
+      if (action === 'pic-telegram') {
+        const out = await api('/api/wa/chat/profile/pic/telegram', { jid: state.jid, phoneNumber: state.phoneNumber, name: state.name });
+        sheetMsg(out.message || '✅ أُرسلت صورة البروفايل', 'ok', 'hck-opts-msg');
+      } else if (action === 'pic-download') {
+        const url = '/api/wa/chat/profile/pic?jid=' + encodeURIComponent(state.jid) +
+          '&token=' + encodeURIComponent(tokenOf()) + '&v=' + Date.now() +
+          (state.phoneNumber ? '&phoneNumber=' + encodeURIComponent(state.phoneNumber) : '');
+        const response = await fetch(url, { headers: { 'x-webapp-token': tokenOf() } });
+        if (!response.ok) throw Error('لا توجد صورة بروفايل ظاهرة لهذا الحساب');
+        const blob = await response.blob();
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(blob);
+        link.download = 'profile-' + String(state.jid).split('@')[0] + '.jpg';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(link.href), 4000);
+        sheetMsg('✅ جارٍ تنزيل الصورة', 'ok', 'hck-opts-msg');
+      }
+    } catch (error) { sheetMsg('❌ ' + error.message, 'err', 'hck-opts-msg'); }
+    finally { if (button) button.disabled = false; }
+  }
 
   function memberBody(card, id) {
     const face = card.pictureUrl
@@ -727,6 +793,123 @@
     }
   }
 
+  // [TRANSLATE v8.60.0] اسم عربي قصير للغة
+  const LANG_NAMES = { ar: 'العربية', en: 'الإنجليزية', fr: 'الفرنسية', de: 'الألمانية', es: 'الإسبانية',
+    it: 'الإيطالية', pt: 'البرتغالية', tr: 'التركية', ru: 'الروسية', zh: 'الصينية', ja: 'اليابانية',
+    ko: 'الكورية', hi: 'الهندية', ur: 'الأردية', fa: 'الفارسية', id: 'الإندونيسية', sw: 'السواحيلية',
+    am: 'الأمهرية', so: 'الصومالية', bn: 'البنغالية' };
+  const langLabel = (code) => LANG_NAMES[String(code || '').toLowerCase()] || String(code || '—');
+
+  /* [CHAT-OPTIONS v8.60.0] «خيارات المحادثة»: ترجمة الرسائل الواردة بلغة واحدة،
+     وترجمة رسائلي الصادرة إلى لغة أو أكثر، وزر السبام. تعمل في الفردي والمجموعة
+     لأنها تعتمد على jid فقط. */
+  let optionsState = null;
+  async function openChatOptions() {
+    if (!state.jid) return;
+    optionsState = { langs: [], incoming: { enabled: false, lang: null }, outgoing: { enabled: false, langs: [] }, spam: { count: 5, text: '' } };
+    memberShell('<div class="hm-load"><div class="hm-scan"></div><div>// جارٍ قراءة إعدادات المحادثة…</div></div>', 'hck-chatopts', 'CHAT_OPTIONS');
+    try {
+      const out = await api('/api/wa/chat/options?jid=' + encodeURIComponent(state.jid));
+      optionsState.langs = out.languages || [];
+      optionsState.incoming = out.options.incoming || optionsState.incoming;
+      optionsState.outgoing = out.options.outgoing || optionsState.outgoing;
+      optionsState.spam.count = out.options.spam?.lastCount || 5;
+      optionsState.spam.text = out.options.spam?.lastText || '';
+    } catch (error) { toast('❌ ' + error.message); return; }
+    renderChatOptions();
+  }
+
+  function renderChatOptions() {
+    const st = optionsState;
+    const langSelect = (id, value, multiple) => `<select id="${id}" ${multiple ? 'multiple size="6"' : ''} class="hm-input">
+      ${st.langs.map((row) => `<option value="${esc(row.code)}" ${(multiple ? st.outgoing.langs.includes(row.code) : value === row.code) ? 'selected' : ''}>${esc(row.name || langLabel(row.code))}</option>`).join('')}
+    </select>`;
+    memberShell(`
+      <div class="hm-sec"><h4><span>◇ TRANSLATE_IN</span><span>ترجمة الواردة</span></h4>
+        ${toggleRow('in.on', 'ترجمة الرسائل الواردة', 'كل رسالة غير لغتك تصل مترجمة', st.incoming.enabled)}
+        <label class="hm-lbl">اللغة التي أريد استلام الرسائل بها</label>
+        ${langSelect('in-lang', st.incoming.lang, false)}
+        <div class="hm-hint">عند التفعيل: الرسالة غير العربية تُترجم قبل عرضها، ويظهر الأصل تحتها.</div>
+      </div>
+      <div class="hm-sec"><h4><span>◇ TRANSLATE_OUT</span><span>ترجمة رسائلي</span></h4>
+        ${toggleRow('out.on', 'ترجمة رسائلي قبل الإرسال', 'تُرسل بلغات مختارة (حتى 4)', st.outgoing.enabled)}
+        <label class="hm-lbl">لغات الإرسال (اضغط Ctrl لاختيار أكثر من لغة)</label>
+        ${langSelect('out-langs', null, true)}
+      </div>
+      <div class="hm-sec"><h4><span>◇ SPAM</span><span>تكرار رسالة</span></h4>
+        <label class="hm-lbl">العدد (1 – 50)</label>
+        <input id="spam-count" class="hm-input" type="number" min="1" max="50" value="${esc(String(st.spam.count || 5))}">
+        <label class="hm-lbl">الرسالة</label>
+        <textarea id="spam-text" class="hm-input" rows="3">${esc(st.spam.text || '')}</textarea>
+        <button class="hm-btn acid" id="spam-send">🚀 أرسل الرسالة بالعدد المطلوب</button>
+      </div>
+      <div class="hm-msg" id="hck-opts-msg"></div>`,
+      'hck-chatopts', 'CHAT_OPTIONS');
+    const root = el('hck-chatopts');
+    if (!root) return;
+    const acts = el('hck-chatopts-acts');
+    if (acts) {
+      acts.innerHTML = [
+        '<button class="hm-btn acid" id="opts-save">💾 حفظ إعدادات الترجمة</button>',
+        '<button class="hm-btn" id="opts-close">✕ إغلاق</button>',
+        '<button class="hm-btn" data-act="pic-telegram">📩 أرسل صورة البروفايل لتيليجرام</button>',
+        '<button class="hm-btn" data-act="pic-download">⬇ تنزيل صورة البروفايل</button>',
+      ].join('');
+      acts.querySelector('#opts-save').onclick = () => saveChatOptions();
+      acts.querySelector('#opts-close').onclick = () => closeOptionsSheet();
+      acts.querySelectorAll('[data-act]').forEach((button) => {
+        button.onclick = () => chatOptionsAction(button.dataset.act, button);
+      });
+    }
+    root.querySelector('[data-toggle="in.on"]').onclick = (event) => {
+      optionsState.incoming.enabled = !optionsState.incoming.enabled;
+      event.currentTarget.classList.toggle('on', optionsState.incoming.enabled);
+    };
+    root.querySelector('[data-toggle="out.on"]').onclick = (event) => {
+      optionsState.outgoing.enabled = !optionsState.outgoing.enabled;
+      event.currentTarget.classList.toggle('on', optionsState.outgoing.enabled);
+    };
+    root.querySelector('#in-lang').onchange = (event) => { optionsState.incoming.lang = event.target.value; };
+    root.querySelector('#out-langs').onchange = (event) => {
+      optionsState.outgoing.langs = Array.from(event.target.selectedOptions).map((o) => o.value).slice(0, 4);
+    };
+    root.querySelector('#spam-send').onclick = () => runSpam(root);
+    const save = (el('hck-chatopts') || document).querySelector('#opts-save');
+    if (save) save.onclick = () => saveChatOptions();
+  }
+
+  async function saveChatOptions() {
+    try {
+      const out = await api('/api/wa/chat/options', {
+        jid: state.jid,
+        incoming: { enabled: optionsState.incoming.enabled, lang: optionsState.incoming.lang },
+        outgoing: { enabled: optionsState.outgoing.enabled, langs: optionsState.outgoing.langs },
+      });
+      sheetMsg('✅ حُفظت إعدادات الترجمة', 'ok', 'hck-opts-msg');
+      optionsState.incoming = out.options.incoming;
+      optionsState.outgoing = out.options.outgoing;
+    } catch (error) { sheetMsg('❌ ' + error.message, 'err', 'hck-opts-msg'); }
+  }
+
+  async function runSpam(root) {
+    const count = Number(root.querySelector('#spam-count')?.value || 0);
+    const text = String(root.querySelector('#spam-text')?.value || '').trim();
+    if (!text) { sheetMsg('❌ اكتب الرسالة أولاً', 'err', 'hck-opts-msg'); return; }
+    if (!count || count < 1 || count > 50) { sheetMsg('❌ العدد من 1 إلى 50', 'err', 'hck-opts-msg'); return; }
+    const button = root.querySelector('#spam-send');
+    button.disabled = true;
+    button.textContent = '⏳ جارٍ الإرسال…';
+    try {
+      const out = await api('/api/wa/chat/spam', { jid: state.jid, text, count, phoneNumber: state.phoneNumber });
+      sheetMsg(`✅ أُرسلت ${out.sent} من ${out.requested} رسالة`, 'ok', 'hck-opts-msg');
+      optionsState.spam = { count, text };
+      load(true);
+    } catch (error) { sheetMsg('❌ ' + error.message, 'err', 'hck-opts-msg'); }
+    finally {
+      if (button) { button.disabled = false; button.textContent = '🚀 أرسل الرسالة بالعدد المطلوب'; }
+    }
+  }
+
   function toggleRow(key, label, hint, on) {
     return `<div class="hm-toggle"><div><b>${esc(label)}</b><small>${esc(hint || '')}</small></div>
       <div class="hm-sw${on ? ' on' : ''}" data-toggle="${esc(key)}" role="switch" aria-checked="${on ? 'true' : 'false'}"></div></div>`;
@@ -778,7 +961,9 @@
 
   function groupProfileActions(profile) {
     return `
-      <button class="hm-btn acid" data-act="invite">🔗 ${profile.inviteLink ? 'انسخ رابط الدعوة' : 'اجلب رابط الدعوة'}</button>
+      <button class="hm-btn acid" data-act="pic-telegram">📩 أرسل صورة البروفايل لتيليجرام</button>
+      <button class="hm-btn" data-act="pic-download">⬇ تنزيل صورة البروفايل</button>
+      <button class="hm-btn" data-act="invite">🔗 ${profile.inviteLink ? 'انسخ رابط الدعوة' : 'اجلب رابط الدعوة'}</button>
       <button class="hm-btn" data-act="rename">✏️ غيّر اسم المجموعة</button>
       <button class="hm-btn" data-act="desc">📝 عدّل الوصف</button>
       <button class="hm-btn" data-act="refresh">↻ تحديث البيانات</button>
@@ -810,6 +995,34 @@
   }
 
   async function groupProfileAction(action, button, profile) {
+    if (action === 'pic-telegram') {
+      button.disabled = true;
+      try {
+        const out = await api('/api/wa/chat/profile/pic/telegram', { jid: state.jid, phoneNumber: state.phoneNumber, name: profile?.name || state.name });
+        sheetMsg(out.message || '✅ أُرسلت', 'ok', 'hck-group-msg');
+      } catch (error) { sheetMsg('❌ ' + error.message, 'err', 'hck-group-msg'); }
+      finally { button.disabled = false; }
+      return;
+    }
+    if (action === 'pic-download') {
+      try {
+        const url = '/api/wa/chat/profile/pic?jid=' + encodeURIComponent(state.jid) +
+          '&token=' + encodeURIComponent(tokenOf()) + '&v=' + Date.now() +
+          (state.phoneNumber ? '&phoneNumber=' + encodeURIComponent(state.phoneNumber) : '');
+        const response = await fetch(url, { headers: { 'x-webapp-token': tokenOf() } });
+        if (!response.ok) throw Error('لا توجد صورة بروفايل ظاهرة');
+        const blob = await response.blob();
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(blob);
+        link.download = 'group-' + String(state.jid).split('@')[0] + '.jpg';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(link.href), 4000);
+        sheetMsg('✅ جارٍ تنزيل الصورة', 'ok', 'hck-group-msg');
+      } catch (error) { sheetMsg('❌ ' + error.message, 'err', 'hck-group-msg'); }
+      return;
+    }
     if (action === 'invite') {
       if (profile?.inviteLink) { try { await navigator.clipboard.writeText(profile.inviteLink); sheetMsg('✅ نُسخ رابط الدعوة', 'ok', 'hck-group-msg'); } catch { sheetMsg('🔗 ' + profile.inviteLink, 'ok', 'hck-group-msg'); } return; }
       try {
@@ -1307,6 +1520,7 @@
         <div class="hck-av" id="hck-av">☠</div>
         <div class="hck-title"><b id="hck-title">المحادثة</b><small id="hck-sub">// SECURE_CHANNEL</small></div>
         <span class="hck-pill" id="hck-state"><i></i><span>جارٍ الاتصال</span></span>
+        <button class="hck-ico" id="hck-chatopts-btn" title="خيارات المحادثة: ترجمة · سبام · صورة البروفايل">⋯</button>
         <button class="hck-ico" id="hck-settings" title="إعدادات الشخص" style="display:none">⚙</button>
         <button class="hck-ico" id="hck-test" title="فحص">🩺</button>
         <button class="hck-ico" id="hck-reload" title="تحديث">↻</button>
@@ -1330,10 +1544,10 @@
     </div>`;
     document.body.appendChild(bg);
     el('hck-close').onclick = close;
-    el('hck-settings').onclick = () => {
-      if (state.kind === 'direct' && window.ChatsUI && window.ChatsUI.openSettings) window.ChatsUI.openSettings(state.jid);
-      else openGroupProfile();
-    };
+    // [CHAT-OPTIONS v8.60.0] «خيارات المحادثة»: ترجمة + سبام + صورة البروفايل
+    el('hck-settings').onclick = () => openChatOptions();
+    const chatOptsBtn = el('hck-chatopts-btn');
+    if (chatOptsBtn) chatOptsBtn.onclick = () => openChatOptions();
     // [GROUP-PROFILE v8.59.0] الضغط على الاسم أو على الصورة فوق «الهيك» يفتح
     // بروفايل المجموعة وخياراتها (وفي الفردي يفتح إعدادات الشخص).
     el('hck-title').onclick = () => {
@@ -1455,7 +1669,7 @@
   }
 
   window.ChatUI = {
-    open, close, load, openMemberSheet, openGroupProfile,
+    open, close, load, openMemberSheet, openGroupProfile, openChatOptions,
     react: (message, emoji) => (emoji ? sendReaction(message, emoji) : openReactionSheet(message)),
     setFilter: (value) => { state.filter = String(value || '').toLowerCase(); render(state.messages, true); },
   };

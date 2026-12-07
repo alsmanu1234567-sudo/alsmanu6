@@ -97,7 +97,8 @@ function thumbBase64(buf) {
   } catch { return null; }
 }
 
-function textOf(m) {
+/** [TRANSLATE v8.60.0] نص الرسالة كما يظهر (يُستخدم للترجمة). */
+export function textOf(m) {
   try {
     let cur = m?.message || m || {};
     for (let i = 0; i < 10 && cur; i++) {
@@ -427,6 +428,8 @@ function entryFor(jid, msg, { sock = null, groupName = null, tsOverride = null }
     edited: false,
     editedAt: null,
     originalText: null,
+    translated: null,
+    translatedAt: null,
     replyTo: ctx?.quotedMessageId || ctx?.stanzaId || null,
     replyPreview: ctx?.quotedMessage ? (textOf(ctx.quotedMessage) || classifyMessage(ctx.quotedMessage).type) : null,
     // 0 لا شيء · 1 أُرسلت · 2 وصلت · 3 قُرئت · 4 شُغّلت
@@ -546,6 +549,24 @@ export function setReaction(uid, jid, targetId, { emoji = "", sender = "", name 
     if (!applyReaction(chat, String(targetId), { emoji, sender, name, fromMe, at: Date.now() })) return false;
     const entry = chat.msgs.find((x) => x.id === String(targetId));
     if (entry) emitEntryUpdate(uid, chatJid, entry);
+    return true;
+  } catch { return false; }
+}
+
+/** [TRANSLATE v8.60.0] نضع الترجمة مكان النص ونحفظ الأصل (يُعرض تحتها).
+ *  لا يُطبَّق إن كانت الرسالة محذوفة، ويحترم التعديل: الأصل هنا هو نص الترجمة. */
+export function setTranslated(uid, jid, targetId, { text = "", lang = null, detected = null, source = null } = {}) {
+  try {
+    const chatJid = canonJid(jid);
+    const chat = bucket(uid).get(chatJid);
+    if (!chat || !targetId || !text) return false;
+    const entry = chat.msgs.find((x) => x.id === String(targetId));
+    if (!entry || entry.revoked) return false;
+    entry.translated = { lang, detected, text: String(text), source: source || entry.text || null };
+    if (!entry.edited) entry.originalText = entry.translated.source;
+    entry.text = String(text);
+    entry.translatedAt = Date.now();
+    emitEntryUpdate(uid, chatJid, entry);
     return true;
   } catch { return false; }
 }
