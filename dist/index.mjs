@@ -298890,14 +298890,20 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
           // [NUMBER-INFO v8.76.0] 🎯 ردّ على رسالة أي شخص بـ /من بلا رقم ⇒ نأخذ رقم المرسل
           // من سياق الرسالة (participant / remoteJid) ونحوّله لصيغة تروكولر (+E164).
           let _niFromReply = null;
+          // [v8.79.1] 🎯 تشخيص: ماذا وصل فعلاً؟ يُطبع للمستخدم عند الفشل بدل رسالة عامة.
+          let _niDiag = "";
           if (!_niArg) {
             try {
-              const _ctx = msg.message?.extendedTextMessage?.contextInfo
-                || msg.message?.imageMessage?.contextInfo
-                || msg.message?.videoMessage?.contextInfo
-                || msg.message?.documentMessage?.contextInfo
-                || msg.message?.stickerMessage?.contextInfo
-                || {};
+              // [v8.79.1] نفحص **كل** أنواع الرسائل لا خمسة فقط: الصوت/جهة الاتصال/الملصق…
+              // كان الردّ على رسالة صوتية أو جهة اتصال يعطي contextInfo فارغاً ⇒ «رد على شخص».
+              const _m = msg.message || {};
+              const _ctx = (_m.extendedTextMessage || _m.imageMessage || _m.videoMessage || _m.documentMessage
+                || _m.stickerMessage || _m.audioMessage || _m.ptvMessage || _m.contactMessage
+                || _m.contactsArrayMessage || _m.locationMessage || _m.liveLocationMessage
+                || _m.reactionMessage || _m.viewOnceMessage?.message?.imageMessage
+                || _m.viewOnceMessageV2?.message?.imageMessage || _m.viewOnceMessageV2Extension?.message?.videoMessage
+                || _m.ephemeralMessage?.message?.extendedTextMessage
+                || _m.documentWithCaptionMessage?.message?.documentMessage || {})?.contextInfo || {};
               const _quotedParticipant = _ctx.participant || _ctx.remoteJid || null;
               let _targetJid = _quotedParticipant;
               // في الخاص: الردّ على رسالة الشخص ⇒ العدد هو remoteJid للمحادثة
@@ -298906,9 +298912,37 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
               if (_targetJid && String(_targetJid).includes("@s.whatsapp.net")) {
                 _niFromReply = String(_targetJid).split("@")[0].replace(/\D/g, "");
               } else if (_targetJid && String(_targetJid).includes("@lid")) {
-                // معرّفات LID الجديدة: نحاول استخراج الرقم من participantAlt / senderPn
-                const _alt = _ctx.participantAlt || _ctx.senderPn || msg.key?.participantAlt || msg.key?.senderPn || "";
+                // [v8.79.1] 🔑 معرّفات LID: واتساب يخفي الرقم ويرسل معرّفاً داخلياً.
+                // ①先从 السياق (participantAlt/senderPn)
+                const _alt = _ctx.participantAlt || _ctx.senderPn || msg.key?.participantAlt
+                  || msg.key?.senderPn || msg.key?.remoteJidAlt || _ctx.remoteJidAlt || "";
                 if (_alt) _niFromReply = String(_alt).split("@")[0].replace(/\D/g, "");
+                // ② ثم من مخزن خرائط واتساب نفسه (LID ⇄ رقم حقيقي)
+                if (!_niFromReply) {
+                  try {
+                    const _lidMap = activeSock?.signalRepository?.lidMapping || sock?.signalRepository?.lidMapping;
+                    const _pn = _lidMap?.getPNForLID ? await _lidMap.getPNForLID(String(_targetJid)) : null;
+                    if (_pn) _niFromReply = String(_pn).split("@")[0].replace(/\D/g, "");
+                  } catch { }
+                }
+                // ③ أخيراً: الشخص قد يكون في جهات اتصالك (الاسم محفوظ ⇒ الرقم عندك)
+                if (!_niFromReply) {
+                  try {
+                    const _lidOnly = String(_targetJid).split("@")[0];
+                    const _hit = (getContacts(String(userId)) || []).find((c) => {
+                      const _cjid = String(c?.jid || c?.id || "");
+                      return _cjid.split("@")[0] === _lidOnly && _cjid.includes("@s.whatsapp.net");
+                    });
+                    if (_hit) _niFromReply = String(_hit.jid || _hit.id).split("@")[0].replace(/\D/g, "");
+                  } catch { }
+                }
+                if (_niFromReply && String(_niFromReply).length >= 7) {
+                  // 🔑 الإسناد الحاسم: كان ناقصاً ⇒ يُستخرج الرقم ثم يُهمل!
+                  _niArg = `+${_niFromReply}`;
+                }
+                if (!_niFromReply) {
+                  _niDiag = `⚠️ وصلني *معرّف داخلي* (LID) لا رقم — واتساب يخفي رقمه ولا أملك خريطته بعد.\n\nما بدك تعمله: اكتب رقمه بيدك\n\`${_niCmd} +249912345678\``;
+                }
               }
               if (_niFromReply && _niFromReply.length >= 7) {
                 // صيغة تروكولر: دولي بلا + (249114375739) — يُضاف + داخلياً
@@ -298917,7 +298951,9 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
             } catch { }
           }
           const _niNum = /^\+?\d{6,20}$/.test(_niArg) ? [_niArg] : null;
-          if (!_niNum) {
+          if (!_niNum && _niDiag) {
+            await activeSock.sendMessage(jid, { text: _niDiag });
+          } else if (!_niNum) {
             await activeSock.sendMessage(jid, { text: `🛰️ *معلومات الرقم*\n\n① اكتب الرقم مباشرة:\n\`${_niCmd} +249912345678\`\n\n② أو **ردّ على رسالة أي شخص** واكتب:\n\`${_niCmd}\`\nوسآخذ رقمه تلقائياً وأبحث عنه في تروكولر.` });
           } else {
             try {

@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 const bundle = readFileSync(new URL("../../dist/index.mjs", import.meta.url), "utf8");
 const block = (() => {
   const i = bundle.indexOf("NUMBER-INFO v8.76.0");
-  return bundle.slice(i, i + 2600);
+  return bundle.slice(i, i + 7000);
 })();
 
 test("يُستخرج الرقم من سياق الردّ", () => {
