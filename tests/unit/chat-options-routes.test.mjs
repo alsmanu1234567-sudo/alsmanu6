@@ -51,9 +51,9 @@ test("الحفظ يستخدم المسار الصحيح مع اللغات", () =
   assert.match(ui, /incoming: \{ enabled: optionsState\.incoming\.enabled, lang: optionsState\.incoming\.lang \}/);
 });
 
-test("وسوم الإصدار محدّثة إلى 8.60.0", () => {
+test("وسوم الإصدار محدّثة إلى 8.62.0", () => {
   const root = new URL("../../", import.meta.url).pathname;
   const html = readFileSync(root + "dist/webapp.mjs", "utf8");
-  assert.match(html, /chats-web\.js\?v=8\.60\.0/);
-  assert.match(html, /group-chat-web\.js\?v=8\.60\.0/);
+  assert.match(html, /chats-web\.js\?v=8\.62\.0/);
+  assert.match(html, /group-chat-web\.js\?v=8\.62\.0/);
 });

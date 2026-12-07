@@ -71,7 +71,8 @@ test("أمر الملصق بصوت يمرّر المدة المختارة ويع
   assert.match(cmd, /convertVideoToStickerWithAudio/);
   assert.match(cmd, /fromVideoAudio/);
   const idx = readFileSync(ROOT + "dist/index.mjs", "utf8");
-  assert.match(idx, /stickerSeconds: Number\(myS\.stickerMins\) \|\| 10/);
+  assert.match(idx, /stickerSeconds: _asSeconds/);
+  assert.match(idx, /let _asSeconds = Number\(myS\.stickerMins\) \|\| 10/);
 });
 
 test("ملصق الفيديو لا يستبدل صوته بالصوت المحفوظ", async () => {

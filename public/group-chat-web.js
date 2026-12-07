@@ -150,15 +150,22 @@
     background:#000000f2}.hck-lb>*{max-width:100%;max-height:92vh;border-radius:12px}
 
   /* ══════ بطاقة العضو: تملأ الشاشة — طابع هاكر ══════ */
-  #hck-member,#hck-group{position:fixed;inset:0;z-index:10030;display:none;direction:rtl;color:var(--bone);overflow:hidden;
+  /* [CHAT-OPTIONS v8.62.0] كانت القاعدة #hck-member,#hck-group تُكتب في CSS
+     بينما العقدة تُنشأ بعد الحقن ⇒ القاعدة لا تصل للـDOM إطلاقاً، والضغط على
+     ⋯ أو ⚙ لا يظهر شيئاً. الآن الحاوية تحمل class ثابت .hm-overlay دائماً. */
+  .hm-overlay{position:fixed;inset:0;z-index:10050;display:none;direction:rtl;color:var(--bone);overflow:hidden;
     background:#04060a;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Tahoma,Arial,sans-serif}
-  #hck-member.open,#hck-group.open{display:block;animation:hck-fade .2s ease-out}
+  .hm-overlay.open{display:block !important;animation:hck-fade .2s ease-out}
+  #hck-member,#hck-group,#hck-chatopts{position:fixed;inset:0;z-index:10050;display:none;direction:rtl;color:var(--bone);overflow:hidden;
+    background:#04060a;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Tahoma,Arial,sans-serif}
+  #hck-member.open,#hck-group.open,#hck-chatopts.open{display:block !important;animation:hck-fade .2s ease-out}
   @keyframes hck-fade{from{opacity:0}to{opacity:1}}
-  #hck-member::before,#hck-group::before{content:"";position:absolute;inset:0;background-image:url(${BG_IMAGE});background-size:cover;
+  .hm-overlay::before,#hck-member::before,#hck-group::before,#hck-chatopts::before{content:"";position:absolute;inset:0;background-image:url(${BG_IMAGE});background-size:cover;
     background-position:center;opacity:.5;filter:saturate(1.4) contrast(1.2)}
-  #hck-member::after,#hck-group::after{content:"";position:absolute;inset:0;
+  .hm-overlay::after,#hck-member::after,#hck-group::after,#hck-chatopts::after{content:"";position:absolute;inset:0;
     background:radial-gradient(120% 80% at 50% 0%,rgba(255,32,56,.22),transparent 60%),linear-gradient(180deg,rgba(4,4,8,.9),rgba(6,2,6,.97)),
       repeating-linear-gradient(180deg,rgba(255,32,56,.05) 0 1px,transparent 1px 3px)}
+  body.hck-sheet-open{overflow:hidden}
   .hm-shell{position:relative;z-index:2;height:100%;display:grid;grid-template-rows:auto 1fr auto;min-height:0}
   .hm-top{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid #ff20383d;
     background:linear-gradient(180deg,rgba(30,3,10,.9),transparent)}
@@ -647,6 +654,27 @@
       return d.toLocaleDateString('ar', { day: '2-digit', month: 'short' }) + ' · ' + d.toLocaleTimeString('ar', { hour: '2-digit', minute: '2-digit' });
     } catch { return ''; }
   }
+  // [CHAT-OPTIONS v8.62.0] يربط زراً في الترويسة مباشرةً + تفويضاً على الحاوية،
+  // ويُرجع دالة لإعادة الربط. لا يفشل لو كان العنصر مفقوداً وقت البناء.
+  function bindHeaderButton(id, handler) {
+    const attach = () => {
+      const node = el(id) || document.getElementById(id);
+      if (!node) return false;
+      node.onclick = (event) => { try { event?.preventDefault?.(); } catch { } handler(); };
+      node.style.pointerEvents = 'auto';
+      return true;
+    };
+    if (!attach()) setTimeout(attach, 120);
+    const layer = document.querySelector('.hck-head') || document;
+    if (layer && layer.addEventListener) {
+      layer.addEventListener('click', (event) => {
+        const hit = event?.target?.closest?.('#' + id);
+        if (hit) handler();
+      });
+    }
+    return attach;
+  }
+
   function memberShell(inner, shellId = 'hck-member', tag = 'MEMBER_INTEL') {
     let bg = el(shellId);
     if (!bg) {
@@ -654,6 +682,11 @@
       bg.id = shellId;
       document.body.appendChild(bg);
     }
+    // [CHAT-OPTIONS v8.62.0] class ثابت + display صريح: البطاقة تظهر حتى لو
+    // فشل أي CSS خارجي أو تغيّر ترتيب الحقن.
+    bg.classList.add('hm-overlay');
+    bg.style.display = 'block';
+    try { document.body.classList.add('hck-sheet-open'); } catch { }
     bg.innerHTML = `<div class="hm-shell">
       <div class="hm-top"><button class="hm-x" data-close="${esc(shellId)}" aria-label="إغلاق">✕</button>
         <div class="hm-tag">// ${esc(tag)} · WhatsApp</div><span style="font-size:15px">◈</span></div>
@@ -670,11 +703,15 @@
     });
     return bg;
   }
-  function closeMemberSheet() { state.memberRequest += 1; const bg = el('hck-member'); if (bg) bg.className = ''; }
+  function closeMemberSheet() { state.memberRequest += 1; const bg = el('hck-member'); if (bg) { bg.className = 'hm-overlay'; bg.style.display = 'none'; } releaseBody(); }
   // [GROUP-PROFILE v8.59.0] بطاقة المجموعة مستقلة عن بطاقة العضو
-  function closeGroupSheet() { const bg = el('hck-group'); if (bg) bg.className = ''; }
+  function closeGroupSheet() { const bg = el('hck-group'); if (bg) { bg.className = 'hm-overlay'; bg.style.display = 'none'; } releaseBody(); }
+  function releaseBody() {
+    const anyOpen = ['hck-member', 'hck-group', 'hck-chatopts'].some((id) => el(id)?.style?.display === 'block');
+    if (!anyOpen) { try { document.body.classList.remove('hck-sheet-open'); } catch { } }
+  }
   // [CHAT-OPTIONS v8.60.0] ورقة خيارات المحادثة (ترجمة/سبام/صورة البروفايل)
-  function closeOptionsSheet() { const bg = el('hck-chatopts'); if (bg) bg.className = ''; }
+  function closeOptionsSheet() { const bg = el('hck-chatopts'); if (bg) { bg.className = 'hm-overlay'; bg.style.display = 'none'; } releaseBody(); }
 
   // إجراءات صورة البروفايل من ورقة الخيارات — تعمل للفردي والمجموعة
   async function chatOptionsAction(action, button) {
@@ -855,27 +892,34 @@
         '<button class="hm-btn" data-act="pic-telegram">📩 أرسل صورة البروفايل لتيليجرام</button>',
         '<button class="hm-btn" data-act="pic-download">⬇ تنزيل صورة البروفايل</button>',
       ].join('');
-      acts.querySelector('#opts-save').onclick = () => saveChatOptions();
-      acts.querySelector('#opts-close').onclick = () => closeOptionsSheet();
+      const saveBtn = acts.querySelector('#opts-save');
+      if (saveBtn) saveBtn.onclick = () => saveChatOptions();
+      const closeBtn = acts.querySelector('#opts-close');
+      if (closeBtn) closeBtn.onclick = () => closeOptionsSheet();
       acts.querySelectorAll('[data-act]').forEach((button) => {
         button.onclick = () => chatOptionsAction(button.dataset.act, button);
       });
     }
-    root.querySelector('[data-toggle="in.on"]').onclick = (event) => {
+    // [CHAT-OPTIONS v8.62.0] أي عنصر مفقود لا يوقف بناء البطاقة
+    const pick = (selector) => { try { return root.querySelector(selector); } catch { return null; } };
+    const inToggle = pick('[data-toggle="in.on"]');
+    if (inToggle) inToggle.onclick = (event) => {
       optionsState.incoming.enabled = !optionsState.incoming.enabled;
       event.currentTarget.classList.toggle('on', optionsState.incoming.enabled);
     };
-    root.querySelector('[data-toggle="out.on"]').onclick = (event) => {
+    const outToggle = pick('[data-toggle="out.on"]');
+    if (outToggle) outToggle.onclick = (event) => {
       optionsState.outgoing.enabled = !optionsState.outgoing.enabled;
       event.currentTarget.classList.toggle('on', optionsState.outgoing.enabled);
     };
-    root.querySelector('#in-lang').onchange = (event) => { optionsState.incoming.lang = event.target.value; };
-    root.querySelector('#out-langs').onchange = (event) => {
+    const inLang = pick('#in-lang');
+    if (inLang) inLang.onchange = (event) => { optionsState.incoming.lang = event.target.value; };
+    const outLangs = pick('#out-langs');
+    if (outLangs) outLangs.onchange = (event) => {
       optionsState.outgoing.langs = Array.from(event.target.selectedOptions).map((o) => o.value).slice(0, 4);
     };
-    root.querySelector('#spam-send').onclick = () => runSpam(root);
-    const save = (el('hck-chatopts') || document).querySelector('#opts-save');
-    if (save) save.onclick = () => saveChatOptions();
+    const spamBtn = pick('#spam-send');
+    if (spamBtn) spamBtn.onclick = () => runSpam(root);
   }
 
   async function saveChatOptions() {
@@ -1544,10 +1588,13 @@
     </div>`;
     document.body.appendChild(bg);
     el('hck-close').onclick = close;
-    // [CHAT-OPTIONS v8.60.0] «خيارات المحادثة»: ترجمة + سبام + صورة البروفايل
-    el('hck-settings').onclick = () => openChatOptions();
-    const chatOptsBtn = el('hck-chatopts-btn');
-    if (chatOptsBtn) chatOptsBtn.onclick = () => openChatOptions();
+    // [CHAT-OPTIONS v8.62.0] أزرار الترويسة — ربط مباشر + مستمع على الحاوية
+    // حتى لو أُعيد بناء الترويسة أو أُضيف الزر بعد البناء.
+    bindHeaderButton('hck-chatopts-btn', () => openChatOptions());
+    bindHeaderButton('hck-settings', () => {
+      if (state.kind === 'group') openGroupProfile();
+      else openChatOptions();
+    });
     // [GROUP-PROFILE v8.59.0] الضغط على الاسم أو على الصورة فوق «الهيك» يفتح
     // بروفايل المجموعة وخياراتها (وفي الفردي يفتح إعدادات الشخص).
     el('hck-title').onclick = () => {

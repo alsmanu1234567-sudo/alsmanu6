@@ -43,6 +43,26 @@ function contextInfoOf(message) {
   return null;
 }
 
+/**
+ * [STICKER v8.62.0] يقرأ عدد الثواني المكتوب **بعد الكود نفسه** في نص الأمر.
+ * أمثلة: "!as 8" ⇒ 8 · "!as8" ⇒ 8 · "!as 12s" ⇒ 12 · "!as" ⇒ null.
+ * لا يلتقط أرقاماً في وسط نص آخر، ولا يعتبر الأمر نفسه رقماً.
+ */
+export function parseSecondsArg(text, command = "!as") {
+  const body = String(text || "").trim();
+  const cmd = String(command || "!as").trim();
+  if (!body || !cmd) return null;
+  const lower = body.toLowerCase();
+  if (!lower.startsWith(cmd.toLowerCase())) return null;
+  const rest = body.slice(cmd.length).trim();
+  if (!rest) return null;
+  const m = rest.match(/^(\d{1,2})\s*(?:s|sec|secs|ث|ثانية|ثواني|ثوانٍ)?$/i);
+  if (!m) return null;
+  const value = Number(m[1]);
+  if (!Number.isFinite(value) || value <= 0) return null;
+  return Math.max(AUDIO_STICKER_LIMITS.minVideoSeconds, Math.min(AUDIO_STICKER_LIMITS.hardMaxVideoSeconds, value));
+}
+
 /** يجد الوسائط (ملصق/صورة/فيديو) في الرسالة نفسها أو في المقتبس. */
 export function findMediaSource(msg) {
   const direct = MEDIA_KEYS.map((k) => msg?.message?.[k] && { key: k, media: msg.message[k], source: "message" });

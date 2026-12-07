@@ -299035,6 +299035,14 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
         if ((myS.audioStickerEnabled ?? false) && trimmed.startsWith((myS.audioStickerCmd || "!as"))) {
           try {
             const { handleAudioStickerCommand } = await import("./lib/audio-sticker-command.mjs");
+            // [STICKER v8.62.0] «!as 8» ⇒ 8 ثوانٍ. الرقم بعد الكود يتقدّم على
+            // الإعداد المحفوظ، وإن لم يُكتب رقم يُستخدم الإعداد.
+            let _asSeconds = Number(myS.stickerMins) || 10;
+            try {
+              const { parseSecondsArg } = await import("./lib/audio-sticker-command.mjs");
+              const _argSec = parseSecondsArg(trimmed, myS.audioStickerCmd || "!as");
+              if (_argSec) _asSeconds = _argSec;
+            } catch { }
             const res = await handleAudioStickerCommand({
               sock: activeSock,
               msg,
@@ -299042,7 +299050,7 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
               baileys: installedBaileys,
               logger,
               dataDir: path3.join(process.cwd(), "bot-data", "audio-sticker"),
-              stickerSeconds: Number(myS.stickerMins) || 10,   // [STICKER v8.61.0] المدة المختارة
+              stickerSeconds: _asSeconds,   // [STICKER v8.61.0] المدة المختارة أو المكتوبة بعد الأمر
             });
             if (res?.ok && res.action === "audio-saved") {
               await activeSock.sendMessage(jid, { text: `\u2705 \u062D\u0641\u0637\u062A \u0627\u0644\u0635\u0648\u062A (${(res.bytes / 1024).toFixed(1)}KB) \u2014 \u0623\u0631\u0633\u0644 \u0627\u0644\u0622\u0646 \u0645\u0644\u0635\u0642\u0627\u064B \u0623\u0648 \u0635\u0648\u0631\u0629 \u0645\u0639 \u0627\u0644\u0623\u0645\u0631 \u0644\u062A\u0635\u064A\u0631\u0647 \u0645\u0644\u0635\u0642\u0627\u064B \u0628\u0635\u0648\u062A.` });
@@ -299056,7 +299064,7 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
               } catch { }
             } else if (!res?.ok) {
               const reasons = {
-                "no-media": "\u0623\u0631\u0633\u0644 \u0627\u0644\u0623\u0645\u0631 \u0645\u0639 \u0645\u0644\u0635\u0642/\u0635\u0648\u0631\u0629/\u0641\u064A\u062F\u064A\u0648 \u0623\u0648 \u0631\u062F\u0651 \u0639\u0644\u064A\u0647\u0627\u060C \u0648\u0623\u0631\u0633\u0644 \u0635\u0648\u062A\u0627\u064B \u0645\u0631\u0629 \u0648\u0627\u062D\u062F\u0629 \u0644\u062D\u0641\u0638\u0647.",
+                "no-media": "\u0623\u0631\u0633\u0644 \u0627\u0644\u0623\u0645\u0631 \u0645\u0639 \u0645\u0644\u0635\u0642/\u0635\u0648\u0631\u0629/\u0641\u064A\u062F\u064A\u0648 \u0623\u0648 \u0631\u062F\u0651 \u0639\u0644\u064A\u0647\u0627\u060C \u0648\u0623\u0631\u0633\u0644 \u0635\u0648\u062A\u0627\u064B \u0645\u0631\u0629 \u0648\u0627\u062D\u062F\u0629 \u0644\u062D\u0641\u0638\u0647.\n\u23F1 \u0644\u062A\u062D\u062F\u064A\u062F \u0627\u0644\u0645\u062F\u0629 \u0627\u0643\u062A\u0628 \u0627\u0644\u062B\u0648\u0627\u0646\u064A \u0628\u0639\u062F \u0627\u0644\u0623\u0645\u0631 \u0645\u0628\u0627\u0634\u0631\u0629\u064B \u0645\u062B\u0644: !as 8",
                 "too-large": "\u0627\u0644\u0645\u0644\u0641 \u0643\u0628\u064A\u0631 \u062C\u062F\u0627\u064B.",
                 "library": "\u0645\u0643\u062A\u0628\u0629 \u0648\u0627\u062A\u0633\u0627\u0628 \u063A\u064A\u0631 \u0645\u062A\u0627\u062D\u0629 \u0644\u0644\u062A\u0639\u062F\u064A\u0644.",
               };
