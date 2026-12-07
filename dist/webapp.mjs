@@ -12,7 +12,8 @@ import { createZip, readZip } from "../services/zip-lite.mjs";
 import { userForToken, resolveUid, webappOpenWithoutToken, ownerUid, webappBaseUrl } from "./webapp-auth.mjs";
 import * as MemberCard from "./lib/member-card.mjs";
 import * as AutoJoinRT from "../services/wa-auto-join-runtime.mjs";   // [AUTO-JOIN v8.56.0] محرّك الانضمام + سوكت حيّ
-import { createLiveHub, makeSameBucket } from "./lib/chat-live.mjs";   // [LIVE-HUB v8.55.0] بثّ لا يضيع رسالة
+import { createLiveHub, makeSameBucket } from "./lib/chat-live.mjs";
+import * as Receipts from "./lib/receipts.mjs";   // [RECEIPTS v8.57.0] علامات صح حقيقية من واتساب   // [LIVE-HUB v8.55.0] بثّ لا يضيع رسالة
 import * as TgSend from "./lib/tg-send.mjs";
 import {
   webGetOverview,
@@ -790,7 +791,16 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   }));
 
   // ── [GROUP-CHAT v8.39.0] «فتح المحادثة»: عرض رسائل المجموعة بكل أنواعها + الردّ على أي رسالة ──
-  // [AUTO-JOIN v8.56.0] واجهة قسم الانضمام التلقائي (ملف عام يُقرأ وقت الطلب)
+  // [HACKER-UI v8.57.0] خلفية الواجهة (لا يوجد express.static في هذا المشروع)
+  app.get("/hacker-bg.jpg", (_req, res) => {
+    try {
+      const buffer = readFileSync(fileURLToPath(new URL("../public/hacker-bg.jpg", import.meta.url)));
+      res.setHeader("Content-Type", "image/jpeg");
+      res.setHeader("Cache-Control", "public, max-age=86400");
+      res.end(buffer);
+    } catch { res.status(404).end(); }
+  });
+  // [AUTO-JOIN v8.56.0] واجهة قسم الانضمام التلقائي (ملف عام يُقرأ عند الطلب)
   app.get("/auto-join-web.js", (_req, res) => {
     res.setHeader("Content-Type", "application/javascript; charset=utf-8");
     res.setHeader("Cache-Control", "no-store");
@@ -855,16 +865,27 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
       events.on("ack", (payload = {}) => {
         try { liveHub.push({ kind: "ack", uid: String(payload.uid || ""), jid: canonChatJid(payload.jid), id: payload.id, ack: payload.ack }); } catch { }
       });
+      // [RECEIPTS v8.57.0] إيصال عضو أو حالة مجمّعة ⇒ حدث لحظي للواجهة
+      events.on("receipt", (payload = {}) => {
+        try {
+          liveHub.push({
+            kind: "receipt", uid: String(payload.uid || ""), jid: canonChatJid(payload.jid), id: payload.id,
+            receipt: { ack: payload.ack, label: payload.label, delivered: payload.delivered, read: payload.read, played: payload.played },
+          });
+        } catch { }
+      });
     } catch { _liveAttached = false; }
   };
   const liveMatch = (uid, jid) => (event) => event && event.jid === jid && sameLiveUid(event.uid, uid);
-  const liveEncode = (event) => (event.kind === "ack"
-    ? { type: "ack", id: event.id, ack: event.ack, seq: event.seq }
-    : { type: "message", message: event.message, seq: event.seq });
+  const liveEncode = (event) => {
+    if (event.kind === "ack") return { type: "ack", id: event.id, ack: event.ack, seq: event.seq };
+    if (event.kind === "receipt") return { type: "receipt", id: event.id, receipt: event.receipt, seq: event.seq };
+    return { type: "message", message: event.message, seq: event.seq };
+  };
   // ما فات العميل منذ آخر seq رآه (يعيده SSE عند إعادة الاتصال أو long-poll)
   const liveCatch = (uid, jid, afterSeq, limit = 80) => liveHub
     .since(Number(afterSeq) || 0, liveMatch(uid, jid))
-    .filter((event) => event.kind === "message" || event.kind === "ack")
+    .filter((event) => event.kind === "message" || event.kind === "ack" || event.kind === "receipt")
     .slice(-limit)
     .map(liveEncode);
 
@@ -893,6 +914,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
       since,
       cursor: liveHub.seq,
       lastTs,
+      receipts: (() => { try { return Receipts.snapshot(uid, jid, messages.map((m) => m.id)); } catch { return {}; } })(),
     };
   }));
   // ══════════ [v8.51.0] بطاقة العضو: بيانات + إجراءات ══════════
@@ -1036,7 +1058,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     const timeoutMs = Math.min(25000, Math.max(2000, Number(req.query?.timeout) || 20000));
     try {
       const out = await liveHub.wait({ after: cursor, match: liveMatch(uid, jid), timeoutMs });
-      const events = out.events.filter((event) => event.kind === "message" || event.kind === "ack").map(liveEncode);
+      const events = out.events.filter((event) => event.kind === "message" || event.kind === "ack" || event.kind === "receipt").map(liveEncode);
       if (!res.headersSent) res.json({ ok: true, events, cursor: out.seq, timedOut: out.timedOut, now: Date.now() });
     } catch (error) {
       if (!res.headersSent) res.status(500).json({ error: String(error?.message || error) });
@@ -1230,6 +1252,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
       sample: first ? store.listMessages(uid, first.jid, 5).map((m) => ({ id: m.id, type: m.type, viewOnce: m.viewOnce, text: (m.text || "").slice(0, 40), ts: m.ts })) : [],
       tap: typeof globalThis.__WA_TAP_STATS__ === "function" ? globalThis.__WA_TAP_STATS__() : null,
       live: (() => { try { liveAttach(); return { ...liveHub.snapshot(), attached: _liveAttached, canonUid: _liveCanonUid(uid), aliases: _liveOwnerIds() }; } catch { return null; } })(),
+      receipts: (() => { try { return Receipts.stats_(); } catch { return null; } })(),
     };
   }));
 
@@ -2757,6 +2780,6 @@ async function delRule(){
 load();
 setInterval(()=>{if(!document.hidden)load()}, 30000);
 </script>
-<script defer src="/group-chat-web.js?v=8.55.0"></script>
+<script defer src="/group-chat-web.js?v=8.57.0"></script>
 </body>
 </html>`;

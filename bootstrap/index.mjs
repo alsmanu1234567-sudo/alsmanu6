@@ -16,6 +16,7 @@ import { spawnBot } from "../infrastructure/process-manager.mjs";
 import { ensureNodeCompatibility } from "./compat.mjs";
 import { applyPairingLifecyclePatch } from "./pairing-lifecycle.mjs";
 import { applyAutoJoinPatch } from "./auto-join.mjs";   // [AUTO-JOIN v8.56.0] توصيل محرّك الانضمام بالباندل
+import { applyReceiptsWire } from "./receipts-wire.mjs";   // [RECEIPTS v8.57.0] إيصالات واتساب الحقيقية
 import { startMemoryGuard, readMemoryLimitMb, heapFlagsForLimit } from "./memory-guard.mjs";
 import {
   getExternalDepsDir,
@@ -280,6 +281,15 @@ async function main() {
     else ok("الانضمام التلقائي موصول مسبقاً");
   } catch (error) {
     wrn(`تعذّر توصيل الانضمام التلقائي: ${error.message}`);
+  }
+  // [RECEIPTS] علامات الصح كانت مبنية على قيمة ابتدائية فقط. نسمع الآن
+  // message-receipt.update أيضاً حتى تصبح ✓/✓✓/أزرق حقيقية من واتساب.
+  try {
+    const receiptsWire = applyReceiptsWire(BASE_DIR);
+    if (receiptsWire.changed) ok("تم توصيل إيصالات واتساب: علامات الصح حقيقية");
+    else ok("إيصالات واتساب موصولة مسبقاً");
+  } catch (error) {
+    wrn(`تعذّر توصيل إيصالات واتساب: ${error.message}`);
   }
   // [NODE19-COMPAT] ترقيع توافق الباندل مع Node 18/19 تلقائياً قبل التشغيل
   try {

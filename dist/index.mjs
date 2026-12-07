@@ -63,6 +63,7 @@ import * as _rcStoreMod from './lib/react-copy-store.mjs'; // [VIEW-ONCE v8.37.0
 import * as _waMediaMod from './lib/wa-media.mjs';         // [VIEW-ONCE v8.37.0] تنزيل ذاتي بلا مكتبة
 import * as _chatLogMod from './lib/chat-log.mjs';          // [GROUP-CHAT v8.39.0] سجل رسائل للمحادثة في الويب آب
 import * as _autoJoinRT from "../services/wa-auto-join-runtime.mjs"; // AUTO_JOIN_PATCH_V1 الانضمام التلقائي للمجموعات
+import * as _receiptsMod from "./lib/receipts.mjs"; // RECEIPTS_WIRE_V1 علامات صح حقيقية من واتساب
 try { globalThis.__CHATLOG__ = _chatLogMod; } catch { }
 // [v8.53.0] مُعرّف واحد لسجل المحادثة: كل رسالة (واردة أو صادرة) تُخزَّن وتُقرأ
 // بمُعرّف المالك نفسه، فلا تختفي رسائل الأعضاء.
@@ -296353,6 +296354,9 @@ function registerMessageHandler(sock, userId) {
         }
       });
     } catch (e) { try { logger.warn({ err: String(e?.message || e) }, "[ACK] تعذّر تثبيت مستمع حالة الرسائل"); } catch {} }
+    // [RECEIPTS v8.57.0] إيصال لكل عضو (وصل/قرأ/شغّل) على نفس السوكت.
+    // attachReceipts محمي بـWeakSet فلا يتكرر المستمع عند إعادة الربط.
+    try { _receiptsMod.attachReceipts(sock, String(userId)); } catch { }
 
     globalThis.__WA_RAW_TAP__ = (tapSock, tapUserId, messages, type) => {
       const uid = String(tapUserId || userId);

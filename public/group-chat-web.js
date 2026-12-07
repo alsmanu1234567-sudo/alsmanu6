@@ -1,321 +1,570 @@
-// public/group-chat-web.js — [GROUP-CHAT v8.54.0]
-// واجهة دردشة عربية RTL كاملة: سجل حي، اختيار سوكت المجموعة، وسائط view-once،
-// ردود، إرسال ملفات/صوت، وإعادة اتصال SSE بلا حفظ وسائط مؤقتة على القرص.
+/* group-chat-web.js — [HACKER-UI v8.57.0]
+   إعادة بناء كاملة: دردشة بطابع «هاكر» (أحمر دم + أخضر حمضي + خلفية هكر)،
+   بطاقة عضو تملأ الشاشة، وعلامات صح حقيقية مبنية على إيصالات واتساب
+   (messages.update + message-receipt.update) لا على قيمة ابتدائية. */
 (function () {
   'use strict';
   if (window.ChatUI) return;
 
-  const STYLE_ID = 'gcw-style';
-  const CSS = `
-  .gcw-bg{position:fixed;inset:0;z-index:9998;display:none;flex-direction:column;background:#07101d;color:#edf5ff;direction:rtl;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Tahoma,Arial,sans-serif}
-  .gcw-bg.open{display:flex;animation:gcw-in .18s ease-out}
-  @keyframes gcw-in{from{opacity:0}to{opacity:1}}
-  .gcw-head{display:flex;align-items:center;gap:10px;padding:13px max(14px,calc((100vw - 1040px)/2));border-bottom:1px solid #203149;background:linear-gradient(180deg,#11223aee,#0d1a2ddd);box-shadow:0 8px 26px #02061755;flex:none}
-  .gcw-head .t{flex:1;min-width:0}.gcw-head .t b{display:block;font-size:16px;font-weight:900;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.gcw-head .t span{display:block;margin-top:3px;font-size:11px;color:#91a7c4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .gcw-head .group-mark{width:39px;height:39px;display:grid;place-items:center;flex:none;border-radius:13px;background:linear-gradient(135deg,#2563eb,#7c3aed);font-size:19px;box-shadow:0 7px 20px #2563eb38}
-  .gcw-state{display:inline-flex;align-items:center;gap:6px;max-width:126px;padding:7px 9px;border-radius:999px;border:1px solid #ffffff18;background:#ffffff0a;color:#b9c9df;font-size:10.5px;font-weight:800;white-space:nowrap}.gcw-state i{width:7px;height:7px;border-radius:50%;background:#fbbf24;box-shadow:0 0 0 3px #fbbf2420}.gcw-state.live{color:#a7f3d0;border-color:#34d3994d}.gcw-state.live i{background:#34d399;box-shadow:0 0 0 3px #34d39922}.gcw-state.bad{color:#fecaca;border-color:#f871714d}.gcw-state.bad i{background:#f87171;box-shadow:0 0 0 3px #f8717122}
-  .gcw-x{display:grid;place-items:center;width:36px;height:36px;flex:none;border:1px solid #ffffff14;background:#ffffff0b;color:#e7f0ff;border-radius:12px;font-size:16px;cursor:pointer;transition:transform .14s,background .14s}.gcw-x:hover{background:#ffffff18}.gcw-x:active{transform:scale(.94)}
-  .gcw-tools{display:flex;align-items:center;gap:7px;padding:9px max(14px,calc((100vw - 1040px)/2));background:#0c192a;border-bottom:1px solid #1a2b43;flex:none}.gcw-find{flex:1;min-width:0;border:1px solid #243854;border-radius:12px;background:#071321;color:#eaf3ff;padding:9px 11px;font:inherit;font-size:12px;outline:none}.gcw-find:focus{border-color:#38bdf8}.gcw-tools .hint{font-size:11px;color:#7f96b5;white-space:nowrap}
-  .gcw-body{width:min(100%,1040px);margin:0 auto;flex:1;overflow-y:auto;overscroll-behavior:contain;padding:20px max(14px,calc((100vw - 1040px)/2)) 26px;display:flex;flex-direction:column;gap:9px;background:radial-gradient(80% 50% at 50% 0%,#12305220,transparent 70%),#07101d;scroll-behavior:smooth}
-  .gcw-empty{width:100%;text-align:center;color:#8fa5c1;padding:54px 14px;font-size:13px;line-height:1.9}.gcw-empty .empty-icon{font-size:42px;display:block;margin-bottom:7px}.gcw-empty .empty-title{font-weight:900;color:#dbeafe;font-size:15px}.gcw-empty button{margin-top:14px}
-  .gcw-msg{position:relative;max-width:min(84%,640px);align-self:flex-start;padding:10px 12px 7px;border:1px solid #20344e;border-radius:18px 18px 18px 6px;background:linear-gradient(150deg,#14263d,#101d30);box-shadow:0 7px 18px #0206172e;font-size:14px;line-height:1.55;color:#e7f0fd;word-wrap:break-word;cursor:pointer;touch-action:pan-y;user-select:none;transition:transform .12s,filter .12s,border-color .12s}.gcw-msg.me{align-self:flex-end;border-color:#16654f;background:linear-gradient(150deg,#0c4c3a,#0d332c);border-radius:18px 18px 6px 18px}.gcw-msg:hover{border-color:#3b82f666}.gcw-msg.pending{opacity:.58}.gcw-msg.failed{border-color:#f87171aa;background:#4c1d2544}.gcw-msg.pressing{transform:scale(.975);filter:brightness(1.18);box-shadow:0 0 0 2px #34d39988}
-  .mbr-card>.mbr-shell-x{position:absolute;top:12px;left:12px;z-index:3;display:grid;place-items:center;width:36px;height:36px;border-radius:12px;background:#ffffff12;border:1px solid #ffffff2b;color:#f8fbff;font-size:18px;font-weight:900;box-shadow:0 6px 18px #02061766}.mbr-card>.mbr-shell-x:hover{background:#ffffff24;transform:rotate(90deg)}
-  .mbr-kicker{margin-bottom:5px;color:#67e8f9;font-size:10px;font-weight:900;letter-spacing:.04em}.mbr-name{padding-left:34px}.gcw-msg .who{margin-bottom:3px;color:#67e8f9;font-size:11px;font-weight:900}.gcw-msg.me .who{color:#a7f3d0}.gcw-msg .tm{display:flex;align-items:center;justify-content:flex-start;gap:6px;margin-top:7px;color:#86a0bd;font-size:10px;direction:ltr;min-height:16px}.gcw-msg .kind{display:inline-flex;align-items:center;gap:5px;margin-bottom:6px;padding:4px 8px;border:1px solid #fbbf2438;border-radius:8px;background:#f59e0b16;color:#fcd34d;font-size:11px;font-weight:800}.gcw-msg .kind.vo{border-color:#fb718555;background:#be123c24;color:#fecdd3}.gcw-msg .rep{max-width:100%;margin-bottom:7px;padding:5px 8px;border-right:3px solid #38bdf8;border-radius:9px;background:#071321aa;color:#9cb1ca;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.gcw-msg .txt{white-space:normal}.gcw-tick{display:inline-block;font-size:12px;color:#a4b5c9;letter-spacing:-2px}.gcw-tick.read{color:#55c7f3}
-  .gcw-media{display:block;max-width:min(330px,70vw);max-height:330px;margin-top:7px;border-radius:13px;border:1px solid #ffffff16;object-fit:cover;background:#020617;cursor:zoom-in}.gcw-media.audio{width:min(290px,68vw);height:39px;cursor:default}.gcw-media.video{cursor:zoom-in}.gcw-file{display:flex;align-items:center;gap:9px;min-width:min(270px,64vw);margin-top:7px;padding:11px;border-radius:13px;background:#07132199;border:1px solid #ffffff16}.gcw-file .file-info{flex:1;min-width:0}.gcw-file b{display:block;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.gcw-file span{display:block;margin-top:2px;color:#8da3bf;font-size:10.5px}.gcw-file .gcw-dl{margin:0}.gcw-vo{display:flex;align-items:center;gap:10px;min-width:min(300px,72vw);margin-top:7px;padding:11px;border-radius:15px;background:linear-gradient(135deg,#4c1d3a88,#1e293b99);border:1px solid #fb718555;box-shadow:inset 0 1px 0 #ffffff12}.gcw-vo .vo-icon{width:43px;height:43px;display:grid;place-items:center;flex:none;border-radius:13px;background:#be123c33;color:#fecdd3;font-size:22px}.gcw-vo .vo-info{flex:1;min-width:0}.gcw-vo b{display:block;color:#ffe4e6;font-size:12px}.gcw-vo span{display:block;margin-top:3px;color:#fda4af;font-size:10.5px;line-height:1.5}.gcw-vo-thumb{width:42px;height:42px;border-radius:11px;object-fit:cover;flex:none}.gcw-dl{border:1px solid #34d39966;background:#064e3b66;color:#a7f3d0;border-radius:9px;padding:7px 9px;font:inherit;font-size:10.5px;font-weight:900;cursor:pointer;white-space:nowrap}.gcw-dl:hover{background:#05966966}.gcw-dl:disabled{opacity:.55;cursor:wait}
-  .gcw-foot{width:min(100%,1040px);margin:0 auto;border-top:1px solid #203149;background:linear-gradient(180deg,#0e1b2c,#0b1727);padding:9px max(12px,calc((100vw - 1040px)/2)) 13px;flex:none;box-shadow:0 -12px 28px #02061744}.gcw-replybar{display:none;align-items:center;gap:8px;margin-bottom:8px;padding:8px 10px;border:1px solid #38bdf855;border-radius:12px;background:#08243a;color:#bdd4eb;font-size:11.5px}.gcw-replybar.on{display:flex}.gcw-replybar span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.gcw-replybar button{width:27px;height:27px;border:0;border-radius:8px;background:#ffffff12;color:#e5efff;cursor:pointer}.gcw-row{display:flex;align-items:flex-end;gap:7px}.gcw-in{flex:1;min-width:0;min-height:44px;max-height:130px;resize:none;border:1px solid #29415f;border-radius:14px;background:#071321;color:#eff7ff;padding:11px 12px;font:inherit;font-size:14px;line-height:1.45;outline:none}.gcw-in:focus{border-color:#38bdf8;box-shadow:0 0 0 3px #38bdf81a}.gcw-send{height:44px;padding:0 17px;border:0;border-radius:13px;background:linear-gradient(135deg,#34d399,#22c55e);color:#042f24;font:inherit;font-size:13px;font-weight:900;cursor:pointer;box-shadow:0 8px 20px #10b98135}.gcw-send:disabled{opacity:.5;cursor:wait}.gcw-ico{width:44px;height:44px;display:grid;place-items:center;flex:none;border:1px solid #ffffff18;border-radius:13px;background:#ffffff0a;color:#e7f1ff;font-size:18px;cursor:pointer}.gcw-ico:hover{background:#ffffff16}.gcw-ico.rec{background:#7f1d1d;border-color:#ef4444;animation:gcw-pulse 1s infinite}.gcw-note{text-align:center;margin-top:7px;color:#7f96b5;font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.gcw-note.ok{color:#86efac}.gcw-note.err{color:#fda4af}.gcw-note.warn{color:#fcd34d}
-  .gcw-toast{position:fixed;right:50%;bottom:22px;z-index:10010;max-width:calc(100% - 28px);transform:translate(50%,18px);opacity:0;pointer-events:none;padding:11px 15px;border:1px solid #ffffff20;border-radius:13px;background:#10233aee;color:#ecf5ff;box-shadow:0 14px 30px #020617aa;font-size:12px;font-weight:800;transition:opacity .2s,transform .2s}.gcw-toast.on{opacity:1;transform:translate(50%,0)}
-  @keyframes gcw-pulse{0%,100%{opacity:1}50%{opacity:.48}}
-  .gcw-lb{position:fixed;inset:0;z-index:10000;display:flex;align-items:center;justify-content:center;padding:14px;background:#02040aee}.gcw-lb>*{max-width:100%;max-height:92vh;border-radius:15px;box-shadow:0 20px 70px #000}.gcw-lb video{background:#000}
-  .mbr-bg{position:fixed;inset:0;z-index:10001;display:none;align-items:center;justify-content:center;padding:16px;background:#020617aa;backdrop-filter:blur(14px);direction:rtl;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Tahoma,Arial,sans-serif}.mbr-bg.open{display:flex;animation:gcw-in .16s ease-out}.mbr-card{position:relative;width:min(450px,100%);max-height:90vh;overflow:auto;border:1px solid #ffffff20;border-radius:24px;background:linear-gradient(160deg,#17283e,#0c1728 65%,#101a31);color:#e7f0fd;box-shadow:0 30px 85px #00000099}.mbr-top{display:flex;align-items:flex-start;gap:12px;padding:19px 17px 14px}.mbr-av{width:70px;height:70px;flex:none;padding:3px;border-radius:23px;background:conic-gradient(#34d399,#38bdf8,#a78bfa,#34d399)}.mbr-av img,.mbr-av .ph{width:100%;height:100%;display:grid;place-items:center;border-radius:19px;object-fit:cover;background:#081321;color:#8fa5c1;font-size:28px}.mbr-id{flex:1;min-width:0}.mbr-name{font-size:17px;font-weight:900;word-break:break-word}.mbr-num{margin-top:3px;color:#99aec9;font-size:12px;direction:ltr;text-align:right}.mbr-badges{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}.mbr-badge{padding:3px 8px;border:1px solid #ffffff18;border-radius:999px;background:#ffffff0b;color:#cbd9eb;font-size:10.5px;font-weight:800}.mbr-badge.admin{color:#a7f3d0;background:#34d3991b;border-color:#34d39955}.mbr-badge.super{color:#ddd6fe;background:#8b5cf61f;border-color:#a78bfa66}.mbr-badge.warn{color:#fde68a;background:#f59e0b1c;border-color:#fbbf2455}.mbr-x{width:32px;height:32px;border:1px solid #ffffff18;background:#ffffff0b;border-radius:10px;color:#e5efff;cursor:pointer}.mbr-sec{margin:5px 15px 0;padding:11px 12px;border:1px solid #ffffff12;border-radius:15px;background:#ffffff08}.mbr-sec h4{display:flex;justify-content:space-between;margin:0 0 6px;color:#9fb2cb;font-size:11px}.mbr-about{color:#dfebfa;font-size:12.5px;line-height:1.65;white-space:pre-wrap}.mbr-empty{color:#8fa5c1;font-size:12px}.mbr-vio{display:flex;gap:7px;padding:7px 0;border-top:1px dashed #ffffff14;color:#dbeafe;font-size:11.5px}.mbr-vio:first-of-type{border-top:0}.mbr-vio b{color:#fca5a5}.mbr-vio span{color:#8296b0;font-size:10px}.mbr-acts{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:13px 15px 17px}.mbr-btn{min-height:42px;border:1px solid #ffffff18;border-radius:12px;background:#ffffff0b;color:#e9f2ff;font:inherit;font-size:11px;font-weight:800;cursor:pointer}.mbr-btn:hover{background:#ffffff15}.mbr-btn.tg{color:#bae6fd;border-color:#38bdf855}.mbr-btn.pic{color:#ddd6fe;border-color:#a78bfa55}.mbr-btn.name{color:#a7f3d0;border-color:#34d39955}.mbr-btn.kick{grid-column:1/-1;color:#fecaca;border-color:#f8717155;background:#7f1d1d22}.mbr-btn:disabled{opacity:.5}.mbr-msg{display:none;margin:0 15px 11px;padding:9px 11px;border-radius:11px;font-size:11.5px;line-height:1.55}.mbr-msg.on{display:block}.mbr-msg.ok{color:#a7f3d0;background:#064e3b55;border:1px solid #34d39955}.mbr-msg.err{color:#fecaca;background:#7f1d1d55;border:1px solid #f8717155}.mbr-load{display:flex;align-items:center;justify-content:center;gap:9px;min-height:180px;padding:25px;color:#a9bad0;font-size:12px}.mbr-spin{width:18px;height:18px;border:2px solid #ffffff25;border-top-color:#34d399;border-radius:50%;animation:gcw-rotate .8s linear infinite}@keyframes gcw-rotate{to{transform:rotate(360deg)}}
-  @media(max-width:560px){.gcw-head{padding-inline:10px}.gcw-head .t b{font-size:14px}.gcw-state{max-width:92px}.gcw-state span{max-width:55px;overflow:hidden;text-overflow:ellipsis}.gcw-tools{padding-inline:10px}.gcw-tools .hint{display:none}.gcw-body{padding-top:14px}.gcw-msg{max-width:91%;font-size:13.5px}.gcw-media{max-width:74vw}.gcw-row{gap:5px}.gcw-ico{width:40px;height:40px}.gcw-send{height:40px;padding-inline:13px}.gcw-in{min-height:40px}.mbr-acts{grid-template-columns:1fr}.mbr-btn.kick{grid-column:auto}}
-  `;
-
-  function ensureStyle() {
-    if (document.getElementById(STYLE_ID)) return;
-    const style = document.createElement('style');
-    style.id = STYLE_ID;
-    style.textContent = CSS;
-    document.head.appendChild(style);
-  }
-
-  const esc = (value) => String(value == null ? '' : value).replace(/[&<>"']/g, (c) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
-  const normalizeJid = (value) => {
-    const raw = String(value || '').trim();
-    const at = raw.lastIndexOf('@');
-    if (at < 1) return raw;
-    const left = raw.slice(0, at).replace(/:(?:device|\d+)$/i, '');
-    const domain = raw.slice(at + 1).toLowerCase();
-    return domain === 'g.us' ? left + '@g.us' : raw;
-  };
+  const BG_IMAGE = '/hacker-bg.jpg';
+  const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const tokenOf = () => {
     try { return new URLSearchParams(location.search).get('token') || localStorage.getItem('fw_token') || window.TOKEN || ''; }
     catch { return window.TOKEN || ''; }
   };
+  const nowTime = () => { try { return new Date().toLocaleTimeString('ar', { hour: '2-digit', minute: '2-digit' }); } catch { return ''; } };
 
   async function api(path, body) {
-    if (typeof window.api === 'function') return window.api(path, body);
     const headers = { 'x-webapp-token': tokenOf() };
-    const opts = body
-      ? { method:'POST', headers:{...headers, 'content-type':'application/json'}, body:JSON.stringify(body) }
+    const init = body
+      ? { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body) }
       : { headers };
-    const response = await fetch(path, opts);
+    const response = await fetch(path, init);
     const json = await response.json().catch(() => ({}));
-    if (!response.ok || json.error) throw new Error(json.error || ('HTTP ' + response.status));
+    if (!response.ok || json.error) throw Error(json.error || ('HTTP ' + response.status));
     return json;
   }
 
-  const KIND_ICON = {
-    image:'🖼️ صورة', video:'🎬 فيديو', audio:'🎧 صوت', ptt:'🎙️ رسالة صوتية', sticker:'🧩 ملصق',
-    document:'📄 ملف', location:'📍 موقع', contact:'👤 جهة اتصال', poll:'📊 استبيان', reaction:'❤️ تفاعل',
-    text:'💬 نص', album:'🖼️ ألبوم صور', product:'🛍️ منتج', interactive:'🔘 أزرار/قائمة', system:'⚙️ نظام',
-    event:'📅 مناسبة', media:'📎 وسائط', 'view-once':'👁️ عرض مرة واحدة', unknown:'❔ نوع آخر', empty:'␀ فارغة'
-  };
-  const labelOf = (message) => {
-    const base = KIND_ICON[message.type] || ('❔ ' + (message.type || 'نوع آخر'));
-    return (message.type === 'unknown' || !KIND_ICON[message.type]) && (message.rawKeys || []).length
-      ? base + ' · ' + message.rawKeys.join(', ')
-      : base;
-  };
-
   const state = {
-    jid:'', name:'', phoneNumber:'', reply:null, messages:[], filter:'', lastCount:-1,
-    loading:false, sending:false, es:null, streamTimer:null, reconnectDelay:1200, streamGeneration:0,
-    pollTimer:null, rec:null, pending:new Map(), memberRequest:0,
-    // [LIVE v8.55.0] مؤشرات التسليم: آخر حدث فعلي، آخر seq، وحالة البث البديل
-    cursor:0, lastEventAt:0, lpBusy:false, watchdog:null, catchUps:0, lastCatch:0
+    jid: '', name: '', phoneNumber: '', messages: [], receipts: {}, filter: '', reply: null,
+    sending: false, loading: false, es: null, streamTimer: null, streamGeneration: 0,
+    reconnectDelay: 1200, cursor: 0, lastEventAt: 0, lpBusy: false, watchdog: null,
+    lastCatch: 0, memberRequest: 0, pending: new Map(), rec: null,
   };
-  const el = (id) => document.getElementById(id);
-  const isAudio = (m) => m.type === 'audio' || m.type === 'ptt' || String(m.mimetype || '').startsWith('audio/');
-  const isImage = (m) => m.type === 'image' || m.type === 'sticker' || String(m.mimetype || '').startsWith('image/');
-  const isVideo = (m) => m.type === 'video' || m.type === 'ptv' || String(m.mimetype || '').startsWith('video/');
-  const isMedia = (m) => isAudio(m) || isImage(m) || isVideo(m) || m.type === 'document';
-  const nowTime = () => new Date().toLocaleTimeString('ar', { hour:'2-digit', minute:'2-digit' });
-  const quality = (m) => Number(Boolean(m?.text)) + Number(Boolean(m?.hasMedia)) * 3 + Number(Boolean(m?.thumb)) * 2 + Number(Boolean(m?.mimetype)) + Number(Boolean(m?.viewOnce)) * 2;
 
-  function notify(message, kind) {
-    if (typeof window.toast === 'function') { window.toast(message); return; }
-    let node = el('gcw-toast');
-    if (!node) { node = document.createElement('div'); node.id = 'gcw-toast'; node.className = 'gcw-toast'; document.body.appendChild(node); }
-    node.textContent = message; node.className = 'gcw-toast on';
-    clearTimeout(node._timer); node._timer = setTimeout(() => node.classList.remove('on'), 3000);
+  /* ────────────────────────── الثيم ────────────────────────── */
+  const CSS = `
+  :root{--ink:#05070a;--blood:#ff2038;--blood-2:#8d0d1f;--acid:#8bff3d;--bone:#f4ece8;--smoke:#a98f95}
+  #hck-bg{position:fixed;inset:0;z-index:9990;display:flex;flex-direction:column;background:#04060a;color:var(--bone);direction:rtl;
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Tahoma,Arial,sans-serif;overflow:hidden}
+  #hck-bg::before{content:"";position:absolute;inset:0;background-image:url(${BG_IMAGE});background-size:cover;background-position:center;
+    opacity:.42;filter:saturate(1.25) contrast(1.15);z-index:0}
+  #hck-bg::after{content:"";position:absolute;inset:0;z-index:1;pointer-events:none;
+    background:linear-gradient(180deg,rgba(4,4,8,.86),rgba(10,3,8,.94) 55%,rgba(3,3,6,.97)),
+      repeating-linear-gradient(180deg,rgba(255,32,56,.045) 0 1px,transparent 1px 3px)}
+  .hck-layer{position:relative;z-index:2;display:flex;flex-direction:column;flex:1;min-height:0}
+
+  /* الرأس */
+  .hck-head{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid #ff20382e;
+    background:linear-gradient(180deg,rgba(24,4,10,.92),rgba(8,4,8,.86));backdrop-filter:blur(6px);flex:none}
+  .hck-av{width:44px;height:44px;flex:none;border-radius:12px;display:grid;place-items:center;font-size:21px;
+    background:radial-gradient(circle at 30% 20%,#ff2038,#3a0510 70%);border:1px solid #ff203866;
+    box-shadow:0 0 18px #ff203855,inset 0 0 12px #00000088}
+  .hck-title{flex:1;min-width:0}
+  .hck-title b{display:block;font-size:15.5px;font-weight:900;letter-spacing:.2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+    text-shadow:0 0 12px #ff203899,0 0 26px #ff203844}
+  .hck-title small{display:block;margin-top:3px;font-family:ui-monospace,Consolas,monospace;font-size:10px;color:#ff8b99;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;direction:ltr;text-align:right}
+  .hck-pill{display:inline-flex;align-items:center;gap:6px;padding:6px 9px;border-radius:8px;font-size:10px;font-weight:900;
+    border:1px solid #ff20384d;background:#1a0308;color:#ff9aa6;white-space:nowrap}
+  .hck-pill i{width:6px;height:6px;border-radius:50%;background:var(--blood);box-shadow:0 0 8px var(--blood);animation:hck-pulse 1.5s infinite}
+  .hck-pill.live{color:#a9ff7a;border-color:#8bff3d4d;background:#0a1805}.hck-pill.live i{background:var(--acid);box-shadow:0 0 8px var(--acid)}
+  .hck-pill.bad{color:#ffb3b3;border-color:#ff20388c;background:#25040a}
+  @keyframes hck-pulse{0%,100%{opacity:1}50%{opacity:.25}}
+  .hck-ico{width:38px;height:38px;flex:none;display:grid;place-items:center;border-radius:10px;cursor:pointer;font-size:16px;
+    border:1px solid #ff203833;background:#14040988;color:#ffd9de}
+  .hck-ico:hover{background:#2a0710;border-color:#ff203880}
+
+  /* أدوات */
+  .hck-tools{display:flex;gap:8px;padding:9px 12px;flex:none;background:#0a0509cc;border-bottom:1px solid #ff20381f}
+  .hck-find{flex:1;min-width:0;padding:9px 11px;border-radius:9px;font:inherit;font-size:12px;outline:none;
+    border:1px solid #ff203830;background:#08050a;color:#f4ece8;font-family:ui-monospace,monospace}
+  .hck-find:focus{border-color:#ff2038aa;box-shadow:0 0 0 3px #ff20381f}
+
+  /* الجسم */
+  .hck-body{flex:1;min-height:0;overflow-y:auto;padding:14px 12px 20px;display:flex;flex-direction:column;gap:10px;overscroll-behavior:contain}
+  .hck-body::-webkit-scrollbar{width:7px}.hck-body::-webkit-scrollbar-thumb{background:#ff20386b;border-radius:9px}
+  .hck-empty{text-align:center;color:#b58f96;padding:60px 16px;font-size:13px;line-height:2}
+  .hck-empty b{display:block;font-size:17px;color:#ffd6dc;margin-bottom:6px;text-shadow:0 0 18px #ff203888}
+
+  /* فقاعة الرسالة */
+  .hck-msg{position:relative;max-width:min(86%,660px);align-self:flex-start;padding:10px 12px 8px;cursor:pointer;
+    border:1px solid #ff203836;border-right:3px solid var(--blood);border-radius:4px 14px 14px 14px;
+    background:linear-gradient(165deg,rgba(38,6,14,.9),rgba(9,5,9,.93));
+    box-shadow:0 8px 22px #00000066,inset 0 1px 0 #ff20381f;user-select:none;touch-action:pan-y;transition:transform .12s,border-color .12s}
+  .hck-msg:hover{border-color:#ff2038aa}
+  .hck-msg.me{align-self:flex-end;border-right-color:#8bff3d55;border-right-width:1px;border-left:3px solid var(--acid);
+    border-radius:14px 4px 14px 14px;background:linear-gradient(165deg,rgba(6,22,8,.92),rgba(6,5,8,.94))}
+  .hck-msg.pressing{transform:scale(.975);border-color:var(--acid);box-shadow:0 0 0 2px #8bff3d55}
+  .hck-msg.pending{opacity:.6}
+  .hck-msg.failed{border-color:#ff2038cc;background:#3a0510cc}
+  .hck-who{display:inline-flex;align-items:center;gap:5px;margin-bottom:4px;font-family:ui-monospace,monospace;font-size:10.5px;
+    font-weight:900;color:#ff8b99;letter-spacing:.3px}
+  .hck-msg.me .hck-who{color:#a9ff7a}
+  .hck-who:hover{color:#fff;text-shadow:0 0 10px var(--blood)}
+  .hck-txt{font-size:14px;line-height:1.62;color:#f6efec;word-break:break-word;white-space:pre-wrap}
+  .hck-rep{margin-bottom:6px;padding:5px 8px;border-right:2px solid var(--acid);border-radius:4px;background:#00000055;
+    color:#b9c9bb;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .hck-kind{display:inline-flex;align-items:center;gap:5px;margin-bottom:5px;padding:3px 7px;border-radius:4px;
+    border:1px solid #ff203855;background:#2a030c;color:#ffb3bd;font-family:ui-monospace,monospace;font-size:10px;font-weight:900}
+  .hck-meta{display:flex;align-items:center;gap:7px;margin-top:6px;font-family:ui-monospace,monospace;font-size:9.5px;
+    color:#9d7f86;direction:ltr}
+  .hck-meta .hck-ticks{margin-left:auto;display:inline-flex;align-items:center;gap:3px;font-size:11px;letter-spacing:-1.5px;color:#9d7f86}
+  .hck-ticks.delivered{color:#efe4e2}
+  .hck-ticks.read{color:#5ec8ff;text-shadow:0 0 8px #5ec8ff77}
+  .hck-ticks.played{color:#8bff3d;text-shadow:0 0 8px #8bff3d66}
+  .hck-count{font-family:ui-monospace,monospace;font-size:9px;letter-spacing:0;color:#8f7a80;margin-left:4px}
+
+  /* وسائط */
+  .hck-media{display:block;max-width:min(330px,72vw);max-height:330px;margin-top:7px;border-radius:10px;
+    border:1px solid #ff203833;object-fit:cover;background:#000;cursor:zoom-in}
+  .hck-media.audio{width:min(290px,68vw);height:38px;cursor:default}
+  .hck-file{display:flex;align-items:center;gap:9px;min-width:min(250px,62vw);margin-top:7px;padding:10px;border-radius:10px;
+    background:#00000066;border:1px solid #ff203830}
+  .hck-file .fi{flex:1;min-width:0}.hck-file b{display:block;font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .hck-file span{display:block;margin-top:2px;color:#a1838a;font-size:10px;direction:ltr}
+  .hck-dl{border:1px solid #8bff3d55;background:#0d2007;color:#a9ff7a;border-radius:6px;padding:6px 8px;font:inherit;
+    font-size:10px;font-weight:900;cursor:pointer;white-space:nowrap}
+  .hck-dl:disabled{opacity:.5;cursor:wait}
+
+  /* الإدخال */
+  .hck-foot{flex:none;padding:9px 11px 12px;border-top:1px solid #ff20382e;background:linear-gradient(180deg,rgba(12,4,9,.95),rgba(4,4,7,.98));
+    backdrop-filter:blur(6px)}
+  .hck-reply{display:none;align-items:center;gap:8px;margin-bottom:8px;padding:7px 9px;border-radius:8px;
+    border-right:2px solid var(--acid);background:#0b1a08;color:#c9d8c9;font-size:11px}
+  .hck-reply.on{display:flex}.hck-reply span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .hck-reply button{width:26px;height:26px;border:0;border-radius:6px;background:#ffffff12;color:#eee;cursor:pointer}
+  .hck-row{display:flex;align-items:flex-end;gap:7px}
+  .hck-in{flex:1;min-width:0;min-height:44px;max-height:120px;resize:none;padding:11px 12px;border-radius:10px;font:inherit;
+    font-size:14px;line-height:1.45;outline:none;border:1px solid #ff20383d;background:#070509;color:#f6efec}
+  .hck-in:focus{border-color:#ff2038b3;box-shadow:0 0 0 3px #ff20381f}
+  .hck-send{height:44px;padding:0 18px;border:0;border-radius:10px;cursor:pointer;font:inherit;font-size:13px;font-weight:900;
+    color:#0a0507;background:linear-gradient(135deg,#ff2038,#ff5a3c);box-shadow:0 8px 22px #ff203855}
+  .hck-send:disabled{opacity:.5;cursor:wait}
+  .hck-note{margin-top:7px;text-align:center;font-family:ui-monospace,monospace;font-size:10px;color:#8b7077;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .hck-note.ok{color:#a9ff7a}.hck-note.err{color:#ff9aa6}.hck-note.warn{color:#ffd166}
+
+  /* توست */
+  .hck-toast{position:fixed;right:50%;bottom:22px;z-index:10020;max-width:calc(100% - 28px);transform:translate(50%,18px);opacity:0;
+    pointer-events:none;padding:10px 15px;border-radius:9px;border:1px solid #ff203866;background:#120309f2;color:#ffe3e7;
+    font-size:12px;font-weight:800;box-shadow:0 16px 36px #000000cc;transition:opacity .2s,transform .2s}
+  .hck-toast.on{opacity:1;transform:translate(50%,0)}
+
+  /* معاينة الصورة */
+  .hck-lb{position:fixed;inset:0;z-index:10015;display:flex;align-items:center;justify-content:center;padding:14px;
+    background:#000000f2}.hck-lb>*{max-width:100%;max-height:92vh;border-radius:12px}
+
+  /* ══════ بطاقة العضو: تملأ الشاشة — طابع هاكر ══════ */
+  #hck-member{position:fixed;inset:0;z-index:10030;display:none;direction:rtl;color:var(--bone);overflow:hidden;
+    background:#04060a;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Tahoma,Arial,sans-serif}
+  #hck-member.open{display:block;animation:hck-fade .2s ease-out}
+  @keyframes hck-fade{from{opacity:0}to{opacity:1}}
+  #hck-member::before{content:"";position:absolute;inset:0;background-image:url(${BG_IMAGE});background-size:cover;
+    background-position:center;opacity:.5;filter:saturate(1.4) contrast(1.2)}
+  #hck-member::after{content:"";position:absolute;inset:0;
+    background:radial-gradient(120% 80% at 50% 0%,rgba(255,32,56,.22),transparent 60%),linear-gradient(180deg,rgba(4,4,8,.9),rgba(6,2,6,.97)),
+      repeating-linear-gradient(180deg,rgba(255,32,56,.05) 0 1px,transparent 1px 3px)}
+  .hm-shell{position:relative;z-index:2;height:100%;display:grid;grid-template-rows:auto 1fr auto;min-height:0}
+  .hm-top{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid #ff20383d;
+    background:linear-gradient(180deg,rgba(30,3,10,.9),transparent)}
+  .hm-top .hm-tag{flex:1;font-family:ui-monospace,monospace;font-size:10.5px;color:#ff8b99;letter-spacing:.6px}
+  .hm-x{width:38px;height:38px;border-radius:10px;border:1px solid #ff203855;background:#1a0308;color:#ffd9de;
+    font-size:17px;cursor:pointer}
+  .hm-x:hover{background:#2c0510;transform:rotate(90deg);transition:transform .2s}
+  .hm-scroll{overflow-y:auto;padding:16px 14px 20px;display:flex;flex-direction:column;gap:13px;min-height:0}
+  .hm-hero{display:flex;flex-direction:column;align-items:center;text-align:center;gap:9px;padding:6px 0 2px}
+  .hm-ring{position:relative;width:132px;height:132px;display:grid;place-items:center;border-radius:50%;
+    background:conic-gradient(from 140deg,var(--blood),#5a0714,var(--blood),#2a0309,var(--blood));
+    padding:4px;box-shadow:0 0 34px #ff203866,inset 0 0 22px #000000aa;animation:hck-spin 9s linear infinite}
+  @keyframes hck-spin{to{transform:rotate(360deg)}}
+  .hm-ring>.hm-face{width:100%;height:100%;border-radius:50%;overflow:hidden;display:grid;place-items:center;
+    background:#08050a;font-size:46px;color:#ff6b7d;animation:hck-spin 9s linear infinite reverse}
+  .hm-face img{width:100%;height:100%;object-fit:cover}
+  .hm-name{font-size:20px;font-weight:900;letter-spacing:.3px;text-shadow:0 0 16px #ff2038aa,2px 0 #8bff3d55,-2px 0 #ff203855}
+  .hm-num{font-family:ui-monospace,monospace;font-size:12px;color:#ffb3bd;direction:ltr}
+  .hm-badges{display:flex;flex-wrap:wrap;gap:6px;justify-content:center}
+  .hm-badge{padding:4px 9px;border-radius:5px;font-family:ui-monospace,monospace;font-size:10px;font-weight:900;
+    border:1px solid #ff20384d;background:#1a0308;color:#ffb3bd}
+  .hm-badge.ok{color:#a9ff7a;border-color:#8bff3d55;background:#0a1805}
+  .hm-badge.gold{color:#ffd166;border-color:#ffd16655;background:#1f1603}
+  .hm-badge.bad{color:#ff8b99;border-color:#ff2038aa;background:#2a040b}
+  .hm-sec{border:1px solid #ff20382e;border-radius:10px;background:rgba(6,4,8,.72);padding:12px}
+  .hm-sec h4{margin:0 0 8px;display:flex;justify-content:space-between;gap:8px;font-family:ui-monospace,monospace;
+    font-size:10px;letter-spacing:.7px;color:#ff8b99;font-weight:900}
+  .hm-sec h4 span:last-child{color:#8b7077;font-weight:400}
+  .hm-about{font-size:12.5px;line-height:1.75;color:#eadfdc;white-space:pre-wrap}
+  .hm-kv{display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-top:1px dashed #ff203822;font-size:12px}
+  .hm-kv:first-of-type{border-top:0}.hm-kv b{color:#f4ece8;font-weight:800}.hm-kv span{color:#a1838a;font-family:ui-monospace,monospace;direction:ltr}
+  .hm-vio{display:flex;gap:8px;padding:7px 0;border-top:1px dashed #ff203822;font-size:11.5px}
+  .hm-vio:first-of-type{border-top:0}.hm-vio b{color:#ff8b99;white-space:nowrap}.hm-vio span{margin-right:auto;color:#8b7077;font-size:10px}
+  .hm-empty{color:#8b7077;font-size:12px}
+  .hm-acts{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:12px 14px 16px;border-top:1px solid #ff20383d;
+    background:linear-gradient(0deg,rgba(24,3,9,.95),rgba(6,3,7,.9))}
+  .hm-btn{min-height:44px;border-radius:9px;border:1px solid #ff203840;background:#14040999;color:#f4ece8;
+    font:inherit;font-size:11.5px;font-weight:800;cursor:pointer;transition:background .15s,border-color .15s}
+  .hm-btn:hover{background:#26060f;border-color:#ff2038aa}
+  .hm-btn:disabled{opacity:.45;cursor:wait}
+  .hm-btn.acid{color:#a9ff7a;border-color:#8bff3d55;background:#0a1805}
+  .hm-btn.kick{grid-column:1/-1;color:#ffd0d6;border-color:#ff2038cc;background:linear-gradient(135deg,#3a0510,#1a0207)}
+  .hm-load{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;min-height:52vh;
+    font-family:ui-monospace,monospace;font-size:12px;color:#ff8b99}
+  .hm-scan{width:78%;height:2px;background:linear-gradient(90deg,transparent,var(--blood),transparent);animation:hck-scan 1.2s infinite}
+  @keyframes hck-scan{0%{transform:translateX(-40%)}100%{transform:translateX(40%)}}
+  .hm-msg{display:none;margin:0 14px 10px;padding:9px 11px;border-radius:8px;font-size:11.5px;line-height:1.6}
+  .hm-msg.on{display:block}
+  .hm-msg.ok{color:#a9ff7a;background:#0a1805;border:1px solid #8bff3d44}
+  .hm-msg.err{color:#ffb3bd;background:#2a040b;border:1px solid #ff203866}
+  @media(min-width:760px){.hm-shell{max-width:720px;margin:0 auto;border-inline:1px solid #ff20382e}}
+  @media(max-width:560px){.hck-msg{max-width:92%;font-size:13.5px}.hck-av{width:40px;height:40px}.hm-acts{grid-template-columns:1fr}.hm-btn.kick{grid-column:auto}}
+  `;
+
+  function ensureStyle() {
+    if (document.getElementById('hck-style')) return;
+    const style = document.createElement('style');
+    style.id = 'hck-style';
+    style.textContent = CSS;
+    (document.head || document.body)?.appendChild(style);
+  }
+
+  const el = (id) => { try { return document.getElementById(id); } catch { return null; } };
+  const q = (sel) => { try { return document.querySelector(sel); } catch { return null; } };
+
+  function toast(message) {
+    try {
+      if (typeof window.toast === 'function') { window.toast(message); return; }
+      let node = el('hck-toast');
+      if (!node) {
+        node = document.createElement('div');
+        node.id = 'hck-toast'; node.className = 'hck-toast';
+        document.body.appendChild(node);
+      }
+      node.textContent = message;
+      node.className = 'hck-toast on';
+      clearTimeout(node._t);
+      node._t = setTimeout(() => { node.className = 'hck-toast'; }, 2800);
+    } catch { }
   }
   function setNote(text, kind) {
-    const node = el('gcw-note'); if (!node) return;
-    node.textContent = text; node.className = 'gcw-note' + (kind ? ' ' + kind : '');
+    const node = el('hck-note');
+    if (node) { node.textContent = text; node.className = 'hck-note' + (kind ? ' ' + kind : ''); }
   }
   function setState(text, kind) {
-    const node = el('gcw-state'); if (!node) return;
-    node.className = 'gcw-state ' + (kind || ''); node.innerHTML = '<i></i><span>' + esc(text) + '</span>';
+    const node = el('hck-state');
+    if (node) node.className = 'hck-pill' + (kind ? ' ' + kind : '');
+    const label = q('#hck-state span');
+    if (label) label.textContent = text;
+    else if (node) node.innerHTML = '<i></i><span>' + esc(text) + '</span>';
   }
-  function mediaUrl(message, download) {
+
+  /* ─────────────────────── علامات الصح الحقيقية ─────────────────────── */
+  const TICK_LABEL = { 0: '⏳', 1: '✓', 2: '✓✓', 3: '✓✓', 4: '✓✓' };
+  function receiptOf(message) {
+    return state.receipts[String(message?.id)] || message?.receipt || null;
+  }
+  function ticksFor(message) {
+    if (!message?.fromMe) return '';
+    const receipt = receiptOf(message);
+    const ack = Math.max(Number(message.ack) || 0, Number(receipt?.ack) || 0);
+    const cls = ack >= 4 ? 'played' : ack >= 3 ? 'read' : ack >= 2 ? 'delivered' : '';
+    const title = ack >= 4 ? 'شُغّلت' : ack >= 3 ? 'قُرئت' : ack >= 2 ? 'وصلت' : ack >= 1 ? 'أُرسلت' : 'قيد الإرسال';
+    // الأعداد تأتي من إيصالات الأعضاء الحقيقية فقط (لا تخمين)
+    const counts = receipt && (receipt.read || receipt.delivered)
+      ? `<span class="hck-count">${receipt.read ? 'قرأ ' + receipt.read : ''}${receipt.read && receipt.delivered ? ' · ' : ''}${receipt.delivered ? 'وصل ' + receipt.delivered : ''}</span>`
+      : '';
+    return `<span class="hck-ticks ${cls}" title="${title}">${TICK_LABEL[Math.min(4, ack)] || '✓'}</span>${counts}`;
+  }
+
+  /* ───────────────────────────── الوسائط ───────────────────────────── */
+  const isAudio = (m) => m.type === 'audio' || m.type === 'ptt' || String(m.mimetype || '').startsWith('audio/');
+  const isImage = (m) => m.type === 'image' || m.type === 'sticker' || String(m.mimetype || '').startsWith('image/');
+  const isVideo = (m) => m.type === 'video' || String(m.mimetype || '').startsWith('video/');
+  const KIND = { image: 'صورة', video: 'فيديو', audio: 'صوت', ptt: 'رسالة صوتية', sticker: 'ملصق', document: 'ملف', viewOnce: 'عرض مرة', 'view-once': 'عرض مرة', location: 'موقع', contact: 'جهة اتصال', text: 'نص' };
+  const labelOf = (m) => KIND[m.type] || (m.type ? m.type : 'وسائط');
+  function mediaUrl(message) {
     const query = new URLSearchParams({ jid: message.jid || state.jid, id: message.id });
     if (state.phoneNumber) query.set('phoneNumber', state.phoneNumber);
-    if (download) query.set('dl', '1');
-    const token = tokenOf(); if (token) query.set('token', token);
+    if (tokenOf()) query.set('token', tokenOf());
     return '/api/wa/chat/media?' + query.toString();
   }
-  function fileKindLabel(m) { return m.type === 'document' ? 'ملف' : (KIND_ICON[m.type] || 'وسيط'); }
-
-  function build() {
-    if (el('gcw-bg')) return;
-    const bg = document.createElement('div'); bg.id = 'gcw-bg'; bg.className = 'gcw-bg';
-    bg.innerHTML =
-      '<div class="gcw-head"><button class="gcw-x" id="gcw-close" aria-label="إغلاق">✕</button><span class="group-mark">👥</span>' +
-      '<div class="t"><b id="gcw-title">المحادثة</b><span id="gcw-sub">تهيئة المحادثة…</span></div>' +
-      '<span class="gcw-state" id="gcw-state"><i></i><span>جارٍ الاتصال</span></span><button class="gcw-x" id="gcw-test" title="فحص السجل">🩺</button><button class="gcw-x" id="gcw-reload" title="تحديث الرسائل">↻</button></div>' +
-      '<div class="gcw-tools"><input class="gcw-find" id="gcw-find" type="search" placeholder="ابحث داخل الرسائل…"><span class="hint">اضغط اسم العضو أو اضغط مطوّلاً على رسالته لفتح بطاقته</span></div>' +
-      '<div class="gcw-body" id="gcw-body"><div class="gcw-empty"><span class="empty-icon">💬</span><span class="empty-title">جارٍ تحميل المحادثة</span></div></div>' +
-      '<div class="gcw-foot"><div class="gcw-replybar" id="gcw-replybar"><span id="gcw-replytxt"></span><button id="gcw-replycancel" aria-label="إلغاء الرد">✕</button></div>' +
-      '<div class="gcw-row"><button class="gcw-ico" id="gcw-pic" title="إرسال صورة أو فيديو أو ملف">📎</button><button class="gcw-ico" id="gcw-mic" title="تسجيل رسالة صوتية">🎤</button><textarea class="gcw-in" id="gcw-in" rows="1" placeholder="اكتب رسالة… Enter للإرسال"></textarea><button class="gcw-send" id="gcw-send">إرسال</button></div>' +
-      '<input type="file" id="gcw-file" accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.zip" style="display:none"><div class="gcw-note" id="gcw-note">🟡 يبدأ البث اللحظي عند فتح المحادثة · لا تُحفظ الوسائط المؤقتة على القرص</div></div>';
-    document.body.appendChild(bg);
-    el('gcw-close').onclick = close;
-    el('gcw-reload').onclick = () => load(true);
-    el('gcw-test').onclick = () => selftest(true);
-    el('gcw-replycancel').onclick = () => setReply(null);
-    el('gcw-send').onclick = send;
-    el('gcw-pic').onclick = () => el('gcw-file').click();
-    el('gcw-file').onchange = (event) => { const file = event.target.files && event.target.files[0]; event.target.value = ''; if (file) uploadFile(file); };
-    el('gcw-mic').onclick = recordVoice;
-    el('gcw-find').oninput = (event) => { state.filter = event.target.value.trim().toLowerCase(); render(state.messages, true); };
-    el('gcw-in').addEventListener('keydown', (event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send(); } });
-    el('gcw-in').addEventListener('input', () => { const node = el('gcw-in'); node.style.height = 'auto'; node.style.height = Math.min(130, node.scrollHeight) + 'px'; });
-    bg.addEventListener('keydown', (event) => { if (event.key === 'Escape' && !el('mbr-bg')?.classList.contains('open')) close(); });
-    // لا نعتمد على تركيز عنصر داخل البطاقة: Escape يجب أن يغلقها حتى لو كان
-    // التركيز بقي على الرسالة أو على حقل البحث.
-    document.addEventListener('keydown', (event) => {
-      if (event.key !== 'Escape') return;
-      const sheet = el('mbr-bg');
-      if (sheet?.classList.contains('open')) { event.preventDefault(); event.stopPropagation(); closeMemberSheet(); }
-      else if (el('gcw-bg')?.classList.contains('open')) { event.preventDefault(); close(); }
-    }, true);
+  function mediaBlock(m) {
+    if (!m.hasMedia && !m.thumb && m.type !== 'document') return '';
+    const src = mediaUrl(m);
+    if (isAudio(m)) return `<audio controls preload="none" class="hck-media audio" src="${esc(src)}"></audio>`;
+    if (isImage(m)) return `<img class="hck-media" data-media="1" data-kind="img" loading="lazy" src="${esc(src)}" alt="صورة" onerror="this.style.opacity=.35">`;
+    if (isVideo(m)) return `<video controls preload="metadata" class="hck-media" data-media="1" data-kind="video" src="${esc(src)}"></video>`;
+    return `<div class="hck-file"><span>📄</span><div class="fi"><b>${esc(m.fileName || 'ملف مرفق')}</b><span>${esc(m.mimetype || 'ملف')}</span></div><button class="hck-dl" data-dl="${esc(m.id)}">تيليجرام</button></div>`;
   }
 
-  function setReply(message) {
-    state.reply = message || null;
-    const bar = el('gcw-replybar'); if (!bar) return;
-    if (!state.reply) { bar.classList.remove('on'); el('gcw-replytxt').textContent = ''; return; }
-    bar.classList.add('on'); el('gcw-replytxt').textContent = '↩ ردّ على: ' + (state.reply.preview || KIND_ICON[state.reply.type] || 'رسالة'); el('gcw-in').focus();
-  }
-
-  function viewOnceBlock(message) {
-    const thumb = message.thumb ? '<img class="gcw-vo-thumb" src="data:image/jpeg;base64,' + esc(message.thumb) + '" alt="">' : '<div class="vo-icon">👁️</div>';
-    const kind = fileKindLabel(message);
-    return '<div class="gcw-vo">' + thumb + '<div class="vo-info"><b>عرض مرة واحدة · ' + esc(kind) + '</b><span>الوسيط لا يُفتح كرابط مكسور. اضغط للاستلام وإرساله إلى محادثة المالك في تيليجرام.</span></div><button class="gcw-dl" data-dl="' + esc(message.id) + '" data-vo="1">استلام</button></div>';
-  }
-
-  function mediaBlock(message) {
-    if (message.localUrl) {
-      if (isAudio(message)) return '<audio controls class="gcw-media audio" src="' + esc(message.localUrl) + '"></audio>';
-      if (isVideo(message)) return '<video controls class="gcw-media video" src="' + esc(message.localUrl) + '"></video>';
-      if (isImage(message)) return '<img class="gcw-media" data-media="1" data-kind="img" src="' + esc(message.localUrl) + '" alt="">';
-      return '<div class="gcw-file"><span>📄</span><div class="file-info"><b>' + esc(message.fileName || 'ملف') + '</b><span>جارٍ الإرسال…</span></div></div>';
-    }
-    if (message.viewOnce) return viewOnceBlock(message);
-    if (!message.hasMedia && !message.thumb && message.type !== 'document') return '';
-    const src = mediaUrl(message, false);
-    if (isAudio(message)) return '<audio controls class="gcw-media audio" preload="none" data-media="1" src="' + esc(src) + '"></audio>';
-    if (isImage(message)) return '<img class="gcw-media" data-media="1" data-kind="img" data-id="' + esc(message.id) + '" loading="lazy" src="' + esc(src) + '" alt="صورة">';
-    if (isVideo(message)) return '<video controls class="gcw-media video" preload="metadata" data-media="1" data-kind="video" data-id="' + esc(message.id) + '" src="' + esc(src) + '"></video>';
-    return '<div class="gcw-file"><span>📄</span><div class="file-info"><b>' + esc(message.fileName || 'ملف مرفق') + '</b><span>' + esc(message.mimetype || 'ملف') + '</span></div><button class="gcw-dl" data-dl="' + esc(message.id) + '">تيليجرام</button></div>';
-  }
-
-  function bubble(message) {
-    const mine = message.fromMe ? ' me' : '';
-    const kindLabel = message.type && message.type !== 'text' ? esc(labelOf(message)) + (message.fileName ? ' · ' + esc(message.fileName) : '') + (message.seconds ? ' · ' + esc(message.seconds) + 'ث' : '') : '';
-    const kind = (kindLabel || message.viewOnce) ? '<div class="kind' + (message.viewOnce ? ' vo' : '') + '">' + (message.viewOnce ? '👁️ ' : '') + (kindLabel || 'وسائط') + '</div>' : '';
-    const reply = message.replyTo ? '<div class="rep">↩ ' + esc(message.replyPreview || message.replyTo) + '</div>' : '';
-    const text = message.text ? '<div class="txt">' + esc(message.text).replace(/\n/g, '<br>') + '</div>' : '';
-    const who = !message.fromMe && message.name
-      ? '<div class="who" data-member="' + esc(message.id) + '" title="اضغط لفتح بطاقة العضو">' + esc(message.name) + ' ↗</div>'
+  function bubble(m) {
+    const mine = m.fromMe ? ' me' : '';
+    const kind = m.type && m.type !== 'text' ? `<div class="hck-kind">◈ ${esc(labelOf(m))}${m.seconds ? ' · ' + esc(m.seconds) + 'ث' : ''}</div>` : '';
+    const reply = m.replyTo ? `<div class="hck-rep">↩ ${esc(m.replyPreview || m.replyTo)}</div>` : '';
+    const text = m.text ? `<div class="hck-txt">${esc(m.text)}</div>` : '';
+    const who = !m.fromMe && m.name
+      ? `<div class="hck-who" data-member="${esc(m.id)}" title="اضغط لفتح بطاقة العضو">◤ ${esc(m.name)}</div>`
       : '';
-    const media = mediaBlock(message);
-    const canSendToTelegram = !message.viewOnce && (message.hasMedia || message.type === 'document');
-    const tick = message.fromMe ? '<span class="gcw-tick' + (Number(message.ack) >= 3 ? ' read' : '') + '" data-tick="' + esc(message.id) + '" title="' + (Number(message.ack) >= 3 ? 'قُرئت' : Number(message.ack) >= 2 ? 'وصلت' : 'أُرسلت') + '">' + (Number(message.ack) >= 2 ? '✓✓' : '✓') + '</span>' : '';
-    const dl = canSendToTelegram ? '<button class="gcw-dl" data-dl="' + esc(message.id) + '">تيليجرام</button>' : '';
-    return '<div class="gcw-msg' + mine + (message.pending ? ' pending' : '') + (message.failed ? ' failed' : '') + '" data-id="' + esc(message.id) + '" data-preview="' + esc((message.text || labelOf(message) || '').slice(0, 100)) + '">' + who + reply + kind + text + media + '<div class="tm">' + tick + esc(message.time || '') + (dl ? ' ' + dl : '') + '</div></div>';
+    const dl = (!m.fromMe && (m.hasMedia || m.type === 'document')) ? `<button class="hck-dl" data-dl="${esc(m.id)}">⇩ تيليجرام</button>` : '';
+    return `<article class="hck-msg${mine}${m.pending ? ' pending' : ''}" data-id="${esc(m.id)}" data-preview="${esc((m.text || labelOf(m) || '').slice(0, 110))}">
+      ${who}${reply}${kind}${text}${mediaBlock(m)}
+      <div class="hck-meta"><span>${esc(m.time || nowTime())}</span>${dl}${ticksFor(m)}</div>
+    </article>`;
   }
 
-  function visibleMessages(messages) {
-    if (!state.filter) return messages;
-    const needle = state.filter;
-    return messages.filter((message) => [message.text, message.name, message.type, message.fileName].filter(Boolean).join(' ').toLowerCase().includes(needle));
+  /* ───────────────────────────── العرض ───────────────────────────── */
+  function visible() {
+    const needle = String(state.filter || '').toLowerCase();
+    if (!needle) return state.messages;
+    return state.messages.filter((m) => [m.text, m.name, m.type, m.fileName].filter(Boolean).join(' ').toLowerCase().includes(needle));
   }
   function render(messages, preserveScroll) {
-    const body = el('gcw-body'); if (!body) return;
-    const beforeBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 130;
-    state.messages = Array.isArray(messages) ? messages : [];
-    const visible = visibleMessages(state.messages);
-    if (!visible.length) {
-      body.innerHTML = state.messages.length ? '<div class="gcw-empty"><span class="empty-icon">🔎</span><span class="empty-title">لا توجد نتائج</span><br>جرّب كلمة بحث أخرى.</div>' : '<div class="gcw-empty"><span class="empty-icon">💬</span><span class="empty-title">لا توجد رسائل مسجّلة بعد</span><br>ستظهر رسائل الأعضاء هنا فور وصولها، ويمكنك بدء المحادثة الآن.</div>';
-      state.lastCount = state.messages.length; return;
+    const body = el('hck-body');
+    if (!body) return;
+    const beforeBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 140;
+    if (Array.isArray(messages)) state.messages = messages;
+    const list = visible();
+    if (!list.length) {
+      body.innerHTML = state.messages.length
+        ? '<div class="hck-empty"><b>∅ لا نتائج</b>جرّب كلمة بحث أخرى.</div>'
+        : '<div class="hck-empty"><b>// لا رسائل بعد</b>ستظهر رسائل الأعضاء هنا فور وصولها.<br>أرسل أول رسالة لبدء الاقتحام.</div>';
+      return;
     }
-    body.innerHTML = visible.map(bubble).join('');
-    body.querySelectorAll('.gcw-msg').forEach((node) => {
-      const message = state.messages.find((item) => String(item.id) === String(node.dataset.id));
+    body.innerHTML = list.map(bubble).join('');
+    body.querySelectorAll('.hck-msg').forEach((node) => {
+      const message = state.messages.find((m) => String(m.id) === String(node.dataset.id));
       if (message) wireMessage(node, message);
     });
-    body.querySelectorAll('img[data-media]').forEach((image) => image.addEventListener('error', () => { image.alt = 'تعذّر تحميل الوسيط — اضغط تيليجرام للاستلام'; image.style.opacity = '.45'; }));
-    const shouldBottom = !preserveScroll || beforeBottom || state.lastCount < 0 || state.messages.length > state.lastCount;
-    if (shouldBottom) { const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => setTimeout(fn, 0); raf(() => { body.scrollTop = body.scrollHeight; }); }
-    state.lastCount = state.messages.length;
-    const sub = el('gcw-sub'); if (sub) sub.textContent = state.messages.length + ' رسالة · ' + (state.phoneNumber ? '+' + String(state.phoneNumber).replace(/\D/g, '') : 'الرقم يُحدّد تلقائياً');
+    const bottom = !preserveScroll || beforeBottom;
+    if (bottom) {
+      const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => setTimeout(fn, 0);
+      raf(() => { try { body.scrollTop = body.scrollHeight; } catch { } });
+    }
   }
 
   function wireMessage(node, message) {
     longPress(node, message);
     node.onclick = (event) => {
-      if (node.dataset.skip || event.target.closest('[data-media]') || event.target.closest('[data-dl]') || event.target.closest('audio') || event.target.closest('video')) return;
-      setReply({ id:message.id, preview:node.dataset.preview, type:message.type });
+      if (node.dataset.skip) return;
+      if (event.target.closest?.('[data-media]') || event.target.closest?.('[data-dl]')) return;
+      setReply({ id: message.id, preview: node.dataset.preview, type: message.type });
     };
-    // [MEMBER-CARD] الضغط على الاسم يفتح البطاقة مباشرة (بلا انتظار ضغط مطوّل)
     node.querySelectorAll('[data-member]').forEach((label) => label.addEventListener('click', (event) => {
-      event.stopPropagation(); node.dataset.skip = '1'; openMemberSheet(message); setTimeout(() => { delete node.dataset.skip; }, 400);
+      event.stopPropagation();
+      node.dataset.skip = '1';
+      openMemberSheet(message);
+      setTimeout(() => { delete node.dataset.skip; }, 420);
     }));
-    node.querySelectorAll('[data-media][data-kind]').forEach((media) => media.addEventListener('click', (event) => { event.stopPropagation(); openLightbox(media.getAttribute('src'), media.dataset.kind); }));
-    node.querySelectorAll('[data-dl]').forEach((button) => button.addEventListener('click', (event) => { event.stopPropagation(); sendToTelegram(button, message.id); }));
+    node.querySelectorAll('[data-media][data-kind]').forEach((media) => media.addEventListener('click', (event) => {
+      event.stopPropagation();
+      openLightbox(media.getAttribute('src'), media.dataset.kind);
+    }));
+    node.querySelectorAll('[data-dl]').forEach((button) => button.addEventListener('click', (event) => {
+      event.stopPropagation();
+      sendToTelegram(button, message.id);
+    }));
   }
 
-  async function sendToTelegram(button, id) {
-    if (!button || button.disabled) return;
-    button.disabled = true; const old = button.textContent; button.textContent = 'جارٍ الاستلام…';
-    try { await api('/api/wa/chat/to-telegram', { jid:state.jid, id, phoneNumber:state.phoneNumber }); button.textContent = '✅ أُرسل للمالك'; setNote('✅ تم استرجاع الوسيط وإرساله إلى محادثة المالك في تيليجرام', 'ok'); }
-    catch (error) { button.textContent = '❌ تعذّر'; setNote('❌ ' + error.message, 'err'); notify('تعذّر استرجاع الوسيط: ' + error.message); }
-    setTimeout(() => { if (button.isConnected) { button.textContent = old; button.disabled = false; } }, 3000);
+  function longPress(node, message) {
+    let timer = null, fired = false, startX = 0, startY = 0, pointerId = null;
+    const open = () => { fired = true; try { openMemberSheet(message); } catch { } };
+    const cancel = () => { if (timer) { clearTimeout(timer); timer = null; } };
+    const start = (event) => {
+      if (event.pointerType === 'mouse' && event.button !== 0) return;
+      cancel(); fired = false; pointerId = event.pointerId;
+      startX = event.clientX || 0; startY = event.clientY || 0;
+      timer = setTimeout(open, 440);
+    };
+    const move = (event) => {
+      if (pointerId !== null && event.pointerId !== pointerId) return;
+      if (Math.hypot((event.clientX || 0) - startX, (event.clientY || 0) - startY) > 12) cancel();
+    };
+    const end = (event) => {
+      if (pointerId !== null && event.pointerId !== pointerId) return;
+      const wasLong = fired;
+      cancel();
+      if (wasLong) { node.dataset.skip = '1'; setTimeout(() => { delete node.dataset.skip; }, 400); try { event.preventDefault(); } catch { } }
+    };
+    node.addEventListener('pointerdown', start);
+    node.addEventListener('pointermove', move, { passive: true });
+    node.addEventListener('pointerup', end);
+    node.addEventListener('pointercancel', cancel);
+    node.addEventListener('pointerleave', (event) => { if (event.pointerType === 'mouse') cancel(); });
+    node.addEventListener('contextmenu', (event) => { event.preventDefault(); cancel(); fired = true; openMemberSheet(message); });
   }
 
   function openLightbox(src, kind) {
     if (!src) return;
-    const box = document.createElement('div'); box.className = 'gcw-lb';
-    const node = document.createElement(kind === 'video' ? 'video' : 'img'); node.src = src; node.alt = ''; if (kind === 'video') node.controls = true;
-    box.appendChild(node); box.onclick = () => box.remove(); document.body.appendChild(box);
+    try {
+      const box = document.createElement('div');
+      box.className = 'hck-lb';
+      const node = document.createElement(kind === 'video' ? 'video' : 'img');
+      node.src = src;
+      if (kind === 'video') node.controls = true;
+      box.appendChild(node);
+      box.onclick = () => box.remove();
+      document.body.appendChild(box);
+    } catch { }
   }
 
-  function appendOptimistic(message) {
-    state.messages.push(message); render(state.messages, true); return message;
+  /* ───────────────────────── بطاقة العضو ───────────────────────── */
+  const VIO = { warned: 'تحذير', kicked: 'طرد', deleted: 'حذف رسالة', join: 'انضمام', left: 'خروج' };
+  function fmtDate(ts) {
+    try {
+      const n = Number(ts);
+      const d = new Date(Number.isFinite(n) && n > 0 && n < 1e12 ? n * 1000 : ts);
+      return d.toLocaleDateString('ar', { day: '2-digit', month: 'short' }) + ' · ' + d.toLocaleTimeString('ar', { hour: '2-digit', minute: '2-digit' });
+    } catch { return ''; }
   }
-  function replacePending(tempId, message) {
-    const index = state.messages.findIndex((item) => item.id === tempId);
-    if (index >= 0) state.messages.splice(index, 1, message); else state.messages.push(message);
-    render(state.messages, true);
+  function memberShell(inner) {
+    let bg = el('hck-member');
+    if (!bg) {
+      bg = document.createElement('div');
+      bg.id = 'hck-member';
+      document.body.appendChild(bg);
+    }
+    bg.innerHTML = `<div class="hm-shell">
+      <div class="hm-top"><button class="hm-x" id="hm-close" aria-label="إغلاق">✕</button>
+        <div class="hm-tag">// MEMBER_INTEL · WhatsApp</div><span style="font-size:15px">◈</span></div>
+      <div class="hm-scroll" id="hm-scroll">${inner}</div>
+      <div class="hm-acts" id="hm-acts"></div>
+    </div>`;
+    bg.className = 'open';
+    el('hm-close')?.addEventListener('click', closeMemberSheet);
+    return bg;
   }
-  function removeMessage(id) { state.messages = state.messages.filter((item) => item.id !== id); render(state.messages, true); }
-  // دمج نتيجة التحميل مع ما وصل عبر SSE أثناء بقاء الطلب مفتوحاً؛ إعادة
-  // الرسم من نتيجة HTTP وحدها كانت تمحو رسالة وصلت في نفس اللحظة.
-  function mergeMessages(current, incoming) {
-    const map = new Map();
-    const put = (item) => {
-      if (!item || !item.id) return;
-      const key = String(item.id), old = map.get(key);
-      if (!old) { map.set(key, item); return; }
-      const preferred = item.updated || quality(item) >= quality(old) ? item : old;
-      const merged = { ...old, ...preferred };
-      merged.ack = Math.max(Number(old.ack || 0), Number(item.ack || 0));
-      if (old.pending && !item.pending) merged.pending = false;
-      map.set(key, merged);
-    };
-    (Array.isArray(current) ? current : []).forEach(put);
-    (Array.isArray(incoming) ? incoming : []).forEach(put);
-    return [...map.values()].sort((a, b) => Number(a.ts || 0) - Number(b.ts || 0));
+  function closeMemberSheet() { state.memberRequest += 1; const bg = el('hck-member'); if (bg) bg.className = ''; }
+
+  function memberBody(card, id) {
+    const face = card.pictureUrl
+      ? `<img src="${esc(card.pictureUrl)}" alt="">`
+      : '<span>☠</span>';
+    const badge = (text, cls) => `<span class="hm-badge ${cls || ''}">${esc(text)}</span>`;
+    const badges = [
+      card.isSuperAdmin ? badge('👑 OWNER · مالك', 'gold') : card.isAdmin ? badge('🛡 ADMIN · مشرف', 'ok') : badge('◇ MEMBER · عضو'),
+      card.isMe ? badge('أنت', 'ok') : '',
+      card.isBot ? badge('BOT', 'bad') : '',
+      card.warnings ? badge('⚠ ' + card.warnings + ' تحذير', 'bad') : '',
+    ].filter(Boolean).join('');
+    const number = card.number ? '+' + card.number : (card.id || id || '—');
+    const violations = (card.violations || []).length
+      ? card.violations.map((v) => `<div class="hm-vio"><b>${esc(VIO[v.kind] || v.kind || 'حدث')}</b><div style="flex:1">${esc(v.reason || v.text || '—')}</div><span>${esc(fmtDate(v.at))}</span></div>`).join('')
+      : '<div class="hm-empty">لا سجل مخالفات — الملف نظيف ✔</div>';
+    return `
+      <div class="hm-hero">
+        <div class="hm-ring"><div class="hm-face">${face}</div></div>
+        <div class="hm-name">${esc(card.name || 'عضو مجهول')}</div>
+        <div class="hm-num">${esc(number)}</div>
+        <div class="hm-badges">${badges}</div>
+      </div>
+      <div class="hm-sec">
+        <h4><span>◇ IDENT</span><span>${esc(card.jid || state.jid)}</span></h4>
+        <div class="hm-kv"><b>المعرّف</b><span>${esc(id || card.id || '—')}</span></div>
+        <div class="hm-kv"><b>الانضمام</b><span>${esc(card.joinedAt ? fmtDate(card.joinedAt) : '—')}</span></div>
+        <div class="hm-kv"><b>حجم المجموعة</b><span>${esc(card.size || '—')}</span></div>
+      </div>
+      ${card.about ? `<div class="hm-sec"><h4><span>◇ STATUS</span><span>الوصف</span></h4><div class="hm-about">${esc(card.about)}</div></div>` : ''}
+      <div class="hm-sec"><h4><span>◇ RECORD</span><span>${(card.violations || []).length}</span></h4>${violations}
+        ${card.kickedBefore ? '<div class="hm-empty" style="margin-top:8px;color:#ff8b99">سبق تسجيل طرد هذا العضو</div>' : ''}</div>
+      <div class="hm-msg" id="hm-msg"></div>`;
+  }
+  function memberActions(card) {
+    return `
+      <button class="hm-btn acid" data-act="to-telegram">📩 أرسل البروفايل لتيليجرام</button>
+      <button class="hm-btn" data-act="copy-pic">🖼️ انسخ صورته لي</button>
+      <button class="hm-btn" data-act="copy-name">✏️ انسخ اسمه لي</button>
+      ${card.isAdmin && !card.isSuperAdmin ? '<button class="hm-btn" data-act="demote">⬇️ أنزل من الإشراف</button>' : '<button class="hm-btn" data-act="promote">⬆️ ارفع مشرفاً</button>'}
+      <button class="hm-btn kick" data-act="kick">🚪 اطرد من المجموعة</button>`;
+  }
+  function sheetMsg(text, kind) {
+    const node = el('hm-msg');
+    if (!node) return;
+    node.className = 'hm-msg on ' + (kind === 'err' ? 'err' : 'ok');
+    node.textContent = text;
+  }
+  async function openMemberSheet(message) {
+    if (!message) return;
+    if (message.fromMe) { toast('هذه رسالتك — افتح بطاقة أي عضو آخر'); return; }
+    const id = message.participant || message.author;
+    if (!id) { toast('لا يمكن تحديد صاحب الرسالة'); return; }
+    const request = ++state.memberRequest;
+    memberShell('<div class="hm-load"><div class="hm-scan"></div><div>// جارٍ اختراق بطاقة العضو…</div></div>');
+    try {
+      const query = new URLSearchParams({ jid: state.jid, id, name: message.name || '' });
+      if (state.phoneNumber) query.set('phoneNumber', state.phoneNumber);
+      if (tokenOf()) query.set('token', tokenOf());
+      const card = await api('/api/wa/chat/member?' + query.toString());
+      if (request !== state.memberRequest) return;
+      memberShell(memberBody(card, id));
+      const acts = el('hm-acts');
+      if (acts) acts.innerHTML = memberActions(card);
+      acts?.querySelectorAll('[data-act]').forEach((button) => {
+        button.onclick = () => memberAction(card, button.dataset.act, button);
+      });
+    } catch (error) {
+      if (request !== state.memberRequest) return;
+      memberShell(`<div class="hm-sec"><h4><span>◇ ERROR</span><span>فشل</span></h4><div class="hm-empty" style="color:#ff8fb0">${esc(error.message)}</div></div>`);
+    }
+  }
+  async function memberAction(card, action, button) {
+    if (action === 'kick' && !window.confirm('طرد ' + (card.name || 'العضو') + ' من المجموعة؟')) return;
+    const old = button.textContent;
+    button.disabled = true;
+    button.textContent = '⏳ تنفيذ…';
+    try {
+      const out = await api('/api/wa/chat/member/action', { jid: state.jid, id: card.id, phoneNumber: state.phoneNumber, action });
+      sheetMsg(out.message || '✅ تم التنفيذ', 'ok');
+      if (action === 'kick') setTimeout(closeMemberSheet, 1100);
+    } catch (error) { sheetMsg('❌ ' + error.message, 'err'); }
+    finally { button.disabled = false; button.textContent = old; }
   }
 
-  function markLive() { state.lastEventAt = Date.now(); setState('متصل مباشرة', 'live'); }
-  function lastTsOf() { return state.messages.reduce((max, item) => Math.max(max, Number(item.ts || 0)), 0); }
+  /* ───────────────────────── النقل اللحظي ───────────────────────── */
+  function markLive() { state.lastEventAt = Date.now(); setState('LIVE', 'live'); }
+  function lastTsOf() { return state.messages.reduce((max, m) => Math.max(max, Number(m.ts || 0)), 0); }
+  function mergeReceipts(map) {
+    if (!map || typeof map !== 'object') return;
+    Object.assign(state.receipts, map);
+  }
   function onIncoming(message) {
     if (!message || !message.id) return;
+    if (message.jid && String(message.jid) !== state.jid) return;
     markLive();
-    if (normalizeJid(message.jid || state.jid) !== state.jid) return;
-    // messages.upsert قد يرسل نسخة حقيقية بعد optimistic bubble أو stub ثم نسخة غنية.
-    const pending = state.messages.find((item) => item.pending && item.fromMe && message.fromMe && item.text === message.text);
-    if (pending) { state.pending.delete(pending.id); replacePending(pending.id, message); return; }
-    const index = state.messages.findIndex((item) => String(item.id) === String(message.id));
-    if (index >= 0) {
-      if (message.updated || quality(message) > quality(state.messages[index])) { state.messages.splice(index, 1, message); render(state.messages, true); }
+    const pending = state.messages.find((m) => m.pending && m.fromMe && m.text === message.text);
+    if (pending) {
+      state.pending.delete(pending.id);
+      const i = state.messages.findIndex((m) => m.id === pending.id);
+      if (i >= 0) state.messages.splice(i, 1, message); else state.messages.push(message);
+      render(state.messages, true);
       return;
     }
-    state.messages.push(message); render(state.messages, false);
+    const index = state.messages.findIndex((m) => String(m.id) === String(message.id));
+    if (index >= 0) {
+      const current = state.messages[index];
+      const better = Number(message.ts || 0) >= Number(current.ts || 0);
+      state.messages.splice(index, 1, { ...current, ...message, ack: Math.max(Number(current.ack || 0), Number(message.ack || 0)) });
+      if (better) render(state.messages, true);
+      return;
+    }
+    state.messages.push(message);
+    render(state.messages, false);
   }
-  function applyAck(id, ack) {
-    const message = state.messages.find((item) => String(item.id) === String(id));
-    if (message && Number(ack) > Number(message.ack || 0)) { message.ack = Number(ack); render(state.messages, true); }
+  function onReceipt(payload) {
+    if (!payload || !payload.id) return;
+    const id = String(payload.id);
+    const next = { ...(state.receipts[id] || {}), ...(payload.receipt || {}), ack: Math.max(Number(state.receipts[id]?.ack || 0), Number(payload.receipt?.ack || 0), Number(payload.ack || 0)) };
+    state.receipts[id] = next;
+    const message = state.messages.find((m) => String(m.id) === id);
+    if (message) { message.receipt = next; message.ack = Math.max(Number(message.ack || 0), Number(next.ack || 0)); render(state.messages, true); }
+  }
+  function onAck(payload) {
+    const message = state.messages.find((m) => String(m.id) === String(payload.id));
+    if (message && Number(payload.ack) > Number(message.ack || 0)) {
+      message.ack = Number(payload.ack);
+      state.receipts[String(message.id)] = { ...(state.receipts[String(message.id)] || {}), ack: Number(payload.ack) };
+      render(state.messages, true);
+    }
   }
 
-  // ══════════ [LIVE v8.55.0] ثلاث قنوات لتسليم فوري لا يضيع رسالة ══════════
-  // ① SSE يحمل seq لكل حدث + نبض data كل ١٠ ثوانٍ ⇒ نعرف أن القناة حيّة فعلاً
-  //    (لا مجرد اتصال مفتوح يخزّنه وسيط).
-  // ② long-poll على /api/wa/chat/wait يحلّ محلّ SSE لحظياً إذا مات أو تجمّد.
-  // ③ شبكة أمان: تسوية صامتة بـ since= آخر ts ⇒ أسوأ حالة تأخير ثوانٍ معدودة
-  //    حتى لو انقطع كل شيء بلا إشعار.
   function closeStream(clearTimer) {
-    state.streamGeneration++;
-    if (state.es) { try { state.es.close(); } catch {} state.es = null; }
+    state.streamGeneration += 1;
+    if (state.es) { try { state.es.close(); } catch { } state.es = null; }
     if (clearTimer !== false && state.streamTimer) { clearTimeout(state.streamTimer); state.streamTimer = null; }
   }
   function stopWatchdog() { if (state.watchdog) { clearInterval(state.watchdog); state.watchdog = null; } }
   function scheduleReconnect(generation) {
     if (!state.jid || generation !== state.streamGeneration || state.streamTimer) return;
     const wait = state.reconnectDelay;
-    state.reconnectDelay = Math.min(20000, Math.round(state.reconnectDelay * 1.7));
+    state.reconnectDelay = Math.min(15000, Math.round(state.reconnectDelay * 1.6));
     state.streamTimer = setTimeout(() => { state.streamTimer = null; connectStream(); }, wait);
   }
 
@@ -328,15 +577,11 @@
       if (state.phoneNumber) query.set('phoneNumber', state.phoneNumber);
       if (tokenOf()) query.set('token', tokenOf());
       const out = await api('/api/wa/chat/messages?' + query.toString());
-      state.catchUps++;
       if (Number(out.cursor || 0) > state.cursor) state.cursor = Number(out.cursor);
+      mergeReceipts(out.receipts);
       const incoming = out.messages || [];
-      if (incoming.length) {
-        const liveNow = state.messages.filter((item) => !item.pending);
-        render(mergeMessages(liveNow, incoming), true);
-        markLive();
-      }
-    } catch { setState('السجل فقط', 'bad'); }
+      if (incoming.length) { render(mergeLists(state.messages.filter((m) => !m.pending), incoming), true); markLive(); }
+    } catch { setState('سجل فقط', 'bad'); }
   }
 
   async function longPollLoop(generation) {
@@ -349,25 +594,25 @@
         if (tokenOf()) query.set('token', tokenOf());
         let out = null;
         try { out = await api('/api/wa/chat/wait?' + query.toString()); }
-        catch (error) { await new Promise((done) => setTimeout(done, 1500)); continue; }
+        catch { await new Promise((r) => setTimeout(r, 1500)); continue; }
         if (generation !== state.streamGeneration) break;
         const events = out.events || [];
         for (const item of events) {
           if (item.seq) state.cursor = Math.max(state.cursor, Number(item.seq));
           if (item.type === 'message') onIncoming(item.message);
-          else if (item.type === 'ack') applyAck(item.id, item.ack);
+          else if (item.type === 'ack') onAck(item);
+          else if (item.type === 'receipt') onReceipt(item);
         }
+        if (!events.length && Number(out.cursor || 0) > state.cursor) state.cursor = Number(out.cursor);
         if (events.length) markLive();
-        else if (Number(out.cursor || 0) > state.cursor) state.cursor = Number(out.cursor);
       }
     } finally { state.lpBusy = false; }
   }
   function startLongPoll() {
     if (state.lpBusy || !state.jid) return;
-    setNote('🟡 المسار المباشر غير متاح — البث البديل يعمل الآن (بدون تأخير)', 'warn');
+    setNote('🟡 المسار المباشر غير متاح — البث البديل يعمل', 'warn');
     longPollLoop(state.streamGeneration);
   }
-
   function startWatchdog() {
     stopWatchdog();
     if (typeof setInterval !== 'function') return;
@@ -375,241 +620,343 @@
       if (!state.jid || document.hidden) return;
       const idle = Date.now() - (state.lastEventAt || 0);
       const open = Boolean(state.es && state.es.readyState === 1);
-      // النبض كل ١٠ ثوانٍ على القناة السليمة، فالعتبة ١٢ث: لا نلمس شيئاً وهي حيّة
       if (open && idle < 12000) return;
-      if (!open && idle > 5000) startLongPoll();  // لا اتصال ⇒ بديل فوراً
-      if (open && idle > 16000) startLongPoll();  // اتصال مفتوح بلا نبض ⇒ مخزَّن عند وسيط
-      const now = Date.now();
-      if (now - (state.lastCatch || 0) < 4000) return;   // لا نُغرق الخادم بتسويات
-      state.lastCatch = now;
-      catchUp();                                   // تسوية صامتة مع السجل
-    }, 2500);
-    try { state.watchdog.unref?.(); } catch {}
+      if (!open && idle > 4500) startLongPoll();
+      if (open && idle > 16000) startLongPoll();
+      if (Date.now() - (state.lastCatch || 0) < 4000) return;
+      state.lastCatch = Date.now();
+      catchUp();
+    }, 2200);
+    try { state.watchdog.unref?.(); } catch { }
   }
 
   function connectStream() {
     if (!state.jid) return;
     closeStream(false);
     const generation = state.streamGeneration;
-    const query = new URLSearchParams({ jid: state.jid });
+    const query = new URLSearchParams({ jid: state.jid, retry: '1200' });
     if (state.cursor) query.set('since', String(state.cursor));
     if (state.phoneNumber) query.set('phoneNumber', state.phoneNumber);
     if (tokenOf()) query.set('token', tokenOf());
-    let stream;
-    try { stream = new EventSource('/api/wa/chat/stream?' + query.toString()); } catch { startLongPoll(); return; }
-    state.es = stream;
-    stream.onopen = () => {
+    let source = null;
+    try { source = new EventSource('/api/wa/chat/stream?' + query.toString()); }
+    catch { startLongPoll(); return; }
+    state.es = source;
+    source.onopen = () => {
       if (generation !== state.streamGeneration) return;
-      state.reconnectDelay = 1200;
+      state.reconnectDelay = 900;
       markLive();
-      setNote('🟢 متصل مباشرة بواتساب — رسائل الأعضاء تظهر لحظياً', 'ok');
-      if (!state.messages.length) load(false); else catchUp();
+      setNote('🟢 بث مباشر — الرسائل تظهر لحظياً', 'ok');
+      catchUp();
     };
-    stream.onmessage = (event) => {
-      let data; try { data = JSON.parse(event.data); } catch { return; }
+    source.onmessage = (event) => {
+      let data = null;
+      try { data = JSON.parse(event.data); } catch { return; }
       markLive();
       if (data.seq) state.cursor = Math.max(state.cursor, Number(data.seq));
       if (data.type === 'message') onIncoming(data.message);
-      else if (data.type === 'ack') applyAck(data.id, data.ack);
+      else if (data.type === 'ack') onAck(data);
+      else if (data.type === 'receipt') onReceipt(data);
       else if (data.type === 'hello' && !state.cursor && data.cursor) state.cursor = Number(data.cursor) || 0;
     };
-    stream.onerror = () => {
+    source.onerror = () => {
       if (generation !== state.streamGeneration) return;
-      try { stream.close(); } catch {}
-      if (state.es === stream) state.es = null;
-      setState('إعادة الاتصال', '');
-      startLongPoll();                 // البديل يعمل الآن: لا نترك المستخدم بلا بث
+      try { source.close(); } catch { }
+      if (state.es === source) state.es = null;
+      setState('إعادة اتصال', '');
+      startLongPoll();
       scheduleReconnect(generation);
     };
   }
 
+  function mergeLists(current, incoming) {
+    const map = new Map();
+    const put = (item) => {
+      if (!item || !item.id) return;
+      const key = String(item.id);
+      const old = map.get(key);
+      if (!old) { map.set(key, item); return; }
+      map.set(key, { ...old, ...item, ack: Math.max(Number(old.ack || 0), Number(item.ack || 0)) });
+    };
+    (current || []).forEach(put);
+    (incoming || []).forEach(put);
+    return [...map.values()].sort((a, b) => Number(a.ts || 0) - Number(b.ts || 0));
+  }
+
+  /* ─────────────────────────── التحميل والإرسال ─────────────────────────── */
   async function load(force) {
     if (!state.jid || state.loading) return;
     state.loading = true;
-    if (!state.messages.length) { const body = el('gcw-body'); if (body) body.innerHTML = '<div class="gcw-empty"><span class="empty-icon">⏳</span><span class="empty-title">جارٍ تحميل الرسائل</span></div>'; }
+    if (!state.messages.length) {
+      const body = el('hck-body');
+      if (body) body.innerHTML = '<div class="hck-empty"><b>// INITIALIZING</b>جارٍ تحميل سجل المجموعة…</div>';
+    }
     try {
-      const out = await api('/api/wa/chat/messages?jid=' + encodeURIComponent(state.jid) + '&limit=150' + (state.phoneNumber ? '&phoneNumber=' + encodeURIComponent(state.phoneNumber) : ''));
-      if (out.group) { state.name = out.group.name || state.name; state.phoneNumber = out.group.phoneNumber || state.phoneNumber; if (el('gcw-title')) el('gcw-title').textContent = state.name || 'المحادثة'; }
-      const liveMessages = state.messages.slice();
-      const merged = mergeMessages(liveMessages, out.messages || []);
-      render(merged, Boolean(liveMessages.length && !force));
-      if (out.group?.connected === false) { setState('الرقم غير جاهز', 'bad'); setNote('⚠️ المجموعة محفوظة، لكن الرقم المرتبط بها غير متصل حالياً', 'warn'); }
+      const query = new URLSearchParams({ jid: state.jid, limit: '150' });
+      if (state.phoneNumber) query.set('phoneNumber', state.phoneNumber);
+      if (tokenOf()) query.set('token', tokenOf());
+      const out = await api('/api/wa/chat/messages?' + query.toString());
+      if (out.group) {
+        state.name = out.group.name || state.name;
+        state.phoneNumber = out.group.phoneNumber || state.phoneNumber;
+        const title = q('#hck-title b');
+        if (title) title.textContent = state.name || 'المحادثة';
+      }
+      mergeReceipts(out.receipts);
+      if (Number(out.cursor || 0) > state.cursor) state.cursor = Number(out.cursor);
+      const live = state.messages.slice();
+      render(mergeLists(live, out.messages || []), Boolean(live.length && !force));
+      if (out.group?.connected === false) { setState('غير متصل', 'bad'); setNote('⚠️ المجموعة محفوظة لكن الرقم غير متصل', 'warn'); }
     } catch (error) {
-      const body = el('gcw-body'); if (body) body.innerHTML = '<div class="gcw-empty"><span class="empty-icon">⚠️</span><span class="empty-title">تعذّر تحميل المحادثة</span><br>' + esc(error.message) + '<br><button class="gcw-send" id="gcw-retry">إعادة المحاولة</button></div>';
-      el('gcw-retry')?.addEventListener('click', () => load(true)); setState('فشل التحميل', 'bad'); setNote('❌ ' + error.message, 'err');
+      const body = el('hck-body');
+      if (body) body.innerHTML = `<div class="hck-empty"><b>⚠ فشل التحميل</b>${esc(error.message)}<br><br><button class="hck-send" id="hck-retry">إعادة المحاولة</button></div>`;
+      el('hck-retry')?.addEventListener('click', () => load(true));
+      setState('فشل', 'bad'); setNote('❌ ' + error.message, 'err');
     } finally { state.loading = false; }
   }
 
-  async function send() {
-    if (state.sending) return;
-    const input = el('gcw-in'); const text = input.value.trim(); if (!text || !state.jid) return;
-    state.sending = true; el('gcw-send').disabled = true;
-    const tempId = 'tmp-' + Date.now() + '-' + Math.random().toString(16).slice(2);
-    const temp = { id:tempId, jid:state.jid, fromMe:true, type:'text', text, time:nowTime(), ts:Date.now(), ack:0, pending:true };
-    appendOptimistic(temp); state.pending.set(tempId, temp); input.value = ''; input.style.height = 'auto'; const replyId = state.reply?.id || null; setReply(null);
-    try {
-      const out = await api('/api/wa/chat/send', { jid:state.jid, phoneNumber:state.phoneNumber, text, replyTo:replyId });
-      if (out.message) { state.pending.delete(tempId); replacePending(tempId, out.message); } else { const found = state.messages.find((item) => item.id === tempId); if (found) found.pending = false; render(state.messages, true); }
-      setNote('🟢 أُرسلت الرسالة من الرقم المرتبط بالمجموعة', 'ok');
-    } catch (error) { state.pending.delete(tempId); removeMessage(tempId); notify('تعذّر الإرسال: ' + error.message); setNote('❌ ' + error.message, 'err'); }
-    state.sending = false; el('gcw-send').disabled = false;
+  function setReply(reply) {
+    state.reply = reply || null;
+    const bar = el('hck-reply');
+    if (!bar) return;
+    if (!state.reply) { bar.className = 'hck-reply'; const t = q('#hck-reply span'); if (t) t.textContent = ''; return; }
+    bar.className = 'hck-reply on';
+    const t = q('#hck-reply span');
+    if (t) t.textContent = '↩ ردّ على: ' + (state.reply.preview || KIND[state.reply.type] || 'رسالة');
+    el('hck-in')?.focus?.();
   }
 
-  function kindFromFile(file) {
+  async function send() {
+    if (state.sending || !state.jid) return;
+    const input = el('hck-in');
+    const text = (input?.value || '').trim();
+    if (!text) return;
+    state.sending = true;
+    const button = el('hck-send');
+    if (button) button.disabled = true;
+    const tempId = 'tmp-' + Date.now() + '-' + Math.random().toString(16).slice(2);
+    const temp = { id: tempId, jid: state.jid, fromMe: true, type: 'text', text, ts: Date.now(), time: nowTime(), ack: 0, pending: true };
+    state.messages.push(temp);
+    state.pending.set(tempId, temp);
+    render(state.messages, true);
+    if (input) input.value = '';
+    const replyId = state.reply?.id || null;
+    setReply(null);
+    try {
+      const out = await api('/api/wa/chat/send', { jid: state.jid, phoneNumber: state.phoneNumber, text, replyTo: replyId });
+      const index = state.messages.findIndex((m) => m.id === tempId);
+      if (out.message) { if (index >= 0) state.messages.splice(index, 1, out.message); else state.messages.push(out.message); }
+      else if (index >= 0) state.messages[index].pending = false;
+      state.pending.delete(tempId);
+      render(state.messages, true);
+      setNote('🟢 أُرسلت — بانتظار الإيصال', 'ok');
+      setTimeout(() => catchUp(), 900);
+    } catch (error) {
+      const index = state.messages.findIndex((m) => m.id === tempId);
+      if (index >= 0) state.messages.splice(index, 1);
+      state.pending.delete(tempId);
+      render(state.messages, true);
+      toast('تعذّر الإرسال: ' + error.message);
+      setNote('❌ ' + error.message, 'err');
+    } finally {
+      state.sending = false;
+      if (button) button.disabled = false;
+    }
+  }
+
+  async function sendToTelegram(button, id) {
+    if (!button || button.disabled) return;
+    const old = button.textContent;
+    button.disabled = true;
+    button.textContent = '…';
+    try {
+      await api('/api/wa/chat/to-telegram', { jid: state.jid, id, phoneNumber: state.phoneNumber });
+      button.textContent = '✅';
+      setNote('✅ أُرسل الوسيط إلى تيليجرام', 'ok');
+      setTimeout(() => { button.textContent = old; button.disabled = false; }, 2200);
+    } catch (error) { button.textContent = '❌'; toast(error.message); button.disabled = false; }
+  }
+
+  function kindOfFile(file) {
     const mime = String(file.type || '').toLowerCase();
     if (mime.startsWith('image/')) return 'image';
     if (mime.startsWith('video/')) return 'video';
     if (mime.startsWith('audio/')) return 'audio';
     return 'document';
   }
-  async function uploadFile(file) {
-    if (file.size > 16 * 1024 * 1024) { notify('الحجم أكبر من 16 ميجابايت'); return; }
-    const kind = kindFromFile(file); await uploadBlob(file, kind, file.name || 'ملف');
-  }
-  async function uploadBlob(blob, kind, fileName) {
-    if (!state.jid) return;
-    const id = 'tmp-' + Date.now() + '-' + Math.random().toString(16).slice(2); const localUrl = URL.createObjectURL(blob);
-    const local = { id, jid:state.jid, fromMe:true, type:kind === 'audio' ? 'audio' : kind, text:'', time:nowTime(), ts:Date.now(), ack:0, pending:true, hasMedia:true, mimetype:blob.type, localUrl, fileName:fileName || 'وسيط' };
-    appendOptimistic(local); state.pending.set(id, local);
-    const params = new URLSearchParams({ jid:state.jid, phoneNumber:state.phoneNumber, kind, caption:'', replyTo:state.reply?.id || '' });
+  async function uploadBlob(blob, kind, name) {
     try {
-      const headers = { 'content-type':'application/octet-stream', 'x-mime':blob.type || '', 'x-file-name':fileName || '', 'x-webapp-token':tokenOf() };
-      const response = await fetch('/api/wa/chat/send-media?' + params.toString(), { method:'POST', headers, body:blob });
-      const out = await response.json().catch(() => ({})); if (!response.ok || out.error) throw new Error(out.error || ('HTTP ' + response.status));
-      URL.revokeObjectURL(localUrl); state.pending.delete(id); if (out.message) replacePending(id, out.message); else removeMessage(id); setReply(null); setNote('🟢 تم إرسال الوسيط من اتصال المجموعة', 'ok');
-    } catch (error) { URL.revokeObjectURL(localUrl); state.pending.delete(id); removeMessage(id); notify('تعذّر إرسال الملف: ' + error.message); setNote('❌ ' + error.message, 'err'); }
+      setNote('⏳ جارٍ الإرسال…', 'warn');
+      const query = new URLSearchParams({ jid: state.jid, kind, phoneNumber: state.phoneNumber || '', caption: name || '' });
+      if (tokenOf()) query.set('token', tokenOf());
+      const response = await fetch('/api/wa/chat/send-media?' + query.toString(), {
+        method: 'POST',
+        headers: { 'x-webapp-token': tokenOf(), 'content-type': blob.type || 'application/octet-stream' },
+        body: blob,
+      });
+      const json = await response.json().catch(() => ({}));
+      if (!response.ok || json.error) throw Error(json.error || 'HTTP ' + response.status);
+      setNote('🟢 أُرسل الوسيط', 'ok');
+      setTimeout(() => catchUp(), 700);
+    } catch (error) { setNote('❌ ' + error.message, 'err'); toast(error.message); }
   }
-
-  async function recordVoice() {
-    const button = el('gcw-mic');
-    if (state.rec?.state === 'recording') { try { state.rec.stop(); } catch {} return; }
-    if (!navigator.mediaDevices || !window.MediaRecorder) { notify('المتصفح لا يدعم التسجيل الصوتي — استخدم كروم'); return; }
-    let stream; try { stream = await navigator.mediaDevices.getUserMedia({ audio:true }); } catch (error) { notify('تعذّر الوصول للميكروفون: ' + error.message); return; }
-    const types = ['audio/ogg;codecs=opus','audio/webm;codecs=opus','audio/mp4','audio/webm']; const mime = types.find((type) => { try { return MediaRecorder.isTypeSupported(type); } catch { return false; } }) || '';
-    const recorder = new MediaRecorder(stream, mime ? { mimeType:mime } : undefined); const chunks = [];
-    recorder.ondataavailable = (event) => { if (event.data?.size) chunks.push(event.data); };
-    recorder.onstop = async () => { try { stream.getTracks().forEach((track) => track.stop()); } catch {} button.textContent='🎤'; button.classList.remove('rec'); state.rec=null; const blob=new Blob(chunks,{type:mime||'audio/webm'}); if(blob.size<900){notify('التسجيل قصير جداً');return;} await uploadBlob(blob,'ptt','رسالة صوتية'); };
-    state.rec=recorder; recorder.start(); button.textContent='⏹'; button.classList.add('rec'); setNote('🔴 جارٍ التسجيل… اضغط ⏹ للإرسال', 'warn');
+  async function uploadFile(file) {
+    if (file.size > 16 * 1024 * 1024) { toast('الحجم أكبر من 16 ميجابايت'); return; }
+    await uploadBlob(file, kindOfFile(file), file.name || 'ملف');
+  }
+  async function recordVoice(button) {
+    if (state.rec) { try { state.rec.stop(); } catch { } return; }
+    if (!navigator?.mediaDevices?.getUserMedia) { toast('التسجيل غير مدعوم في هذا المتصفح'); return; }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const types = ['audio/ogg;codecs=opus', 'audio/webm;codecs=opus', 'audio/mp4', 'audio/webm'];
+      const mime = types.find((t) => { try { return window.MediaRecorder?.isTypeSupported?.(t); } catch { return false; } }) || '';
+      const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+      const chunks = [];
+      recorder.ondataavailable = (event) => { if (event.data?.size) chunks.push(event.data); };
+      recorder.onstop = async () => {
+        try { stream.getTracks().forEach((t) => t.stop()); } catch { }
+        if (button) { button.textContent = '🎤'; button.classList.remove('rec'); }
+        state.rec = null;
+        const blob = new Blob(chunks, { type: mime || 'audio/webm' });
+        if (blob.size < 900) { toast('التسجيل قصير جداً'); return; }
+        await uploadBlob(blob, 'ptt', 'رسالة صوتية');
+      };
+      state.rec = recorder;
+      recorder.start();
+      if (button) { button.textContent = '⏹'; button.classList.add('rec'); }
+      setNote('🔴 جارٍ التسجيل… اضغط ⏹ للإرسال', 'warn');
+    } catch (error) { toast('تعذّر الوصول للميكروفون: ' + error.message); }
   }
 
   async function selftest(show) {
-    let result, error; try { result = await api('/api/wa/chat/selftest'); } catch (e) { error = e.message; }
+    let result = null, error = null;
+    try { result = await api('/api/wa/chat/selftest'); } catch (e) { error = e.message; }
     if (!show) return result;
-    const lines = ['🩺 فحص الويب آب · سجل المحادثة', '—'.repeat(28)];
+    const lines = ['// DIAGNOSTICS · chat log + live + receipts', '─'.repeat(34)];
     if (error) lines.push('❌ ' + error);
-    if (result) { lines.push('السجل المشترك: ' + (result.sameModule ? '✅' : '❌')); lines.push('المحادثات: ' + result.chats.length + ' · الرسائل: ' + result.totalMessages); if (result.tap) { lines.push('الصنبور: ' + (result.tap.tapInstalled ? '✅' : '❌') + ' · notify: ' + result.tap.types.notify + ' · append: ' + result.tap.types.append); lines.push('آخر ما وصل: ' + ((result.tap.last || []).slice(-3).map((x) => x.type + ':' + (x.keys || []).join(',')).join(' | ') || 'لا شيء')); } lines.push(result.totalMessages ? '✅ السجل يستقبل رسائل واردة وصادرة.' : '⚠️ لا توجد رسالة مسجّلة بعد — أرسل رسالة في المجموعة ثم أعد الفحص.'); }
-    const body = el('gcw-body'); if (body) body.innerHTML = '<pre style="direction:ltr;text-align:left;white-space:pre-wrap;line-height:1.75;color:#cbd5e1;background:#06101d;border:1px solid #203149;border-radius:14px;padding:14px;font:12px ui-monospace,monospace">' + esc(lines.join('\n')) + '</pre>';
+    if (result) {
+      lines.push('shared log: ' + (result.sameModule ? 'OK' : 'NO'));
+      lines.push('chats: ' + (result.chats || []).length + ' · messages: ' + result.totalMessages);
+      if (result.live) {
+        lines.push('live: seq=' + result.live.seq + ' subs=' + result.live.subscribers + ' ring=' + result.live.size + ' attached=' + result.live.attached);
+        lines.push('uid: ' + result.live.canonUid + ' aliases: ' + (result.live.aliases || []).join(','));
+      }
+      if (result.receipts) lines.push('receipts: status=' + result.receipts.statusUpdates + ' member=' + result.receipts.receipts + ' entries=' + result.receipts.entries);
+      if (result.tap) lines.push('tap: ' + (result.tap.tapInstalled ? 'OK' : 'OFF') + ' notify=' + result.tap.types.notify + ' append=' + result.tap.types.append);
+    }
+    const body = el('hck-body');
+    if (body) body.innerHTML = `<pre style="direction:ltr;text-align:left;white-space:pre-wrap;line-height:1.8;color:#ffb3bd;background:#08050a;border:1px solid #ff203844;border-radius:10px;padding:13px;font:11.5px ui-monospace,monospace">${esc(lines.join('\n'))}</pre>`;
     return result;
   }
 
-  function memberSheetShell(inner) {
-    let bg = el('mbr-bg');
-    if (!bg) { bg = document.createElement('div'); bg.id='mbr-bg'; bg.className='mbr-bg'; document.body.appendChild(bg); bg.addEventListener('click',(event)=>{if(event.target===bg)closeMemberSheet();}); }
-    // زر الإغلاق جزء من غلاف البطاقة نفسه، لذلك يبقى موجوداً أثناء التحميل
-    // وحتى عند ظهور رسالة خطأ — لا تتحول البطاقة إلى نافذة بلا مخرج.
-    bg.innerHTML = '<div class="mbr-card" role="dialog" aria-modal="true" aria-label="بطاقة العضو"><button class="mbr-x mbr-shell-x" id="mbr-close" aria-label="إغلاق بطاقة العضو" title="إغلاق">✕</button>' + inner + '</div>';
-    bg.classList.add('open');
-    const closeButton = el('mbr-close');
-    closeButton?.addEventListener('click', closeMemberSheet);
-    try { closeButton?.focus({ preventScroll: true }); } catch { closeButton?.focus?.(); }
-    return bg;
-  }
-  function closeMemberSheet() { state.memberRequest += 1; el('mbr-bg')?.classList.remove('open'); }
-  function fmtDate(ts) { try { const n=Number(ts); const date=new Date(Number.isFinite(n)&&n>0&&n<1e12?n*1000:ts); return date.toLocaleDateString('ar',{day:'2-digit',month:'short'})+' · '+date.toLocaleTimeString('ar',{hour:'2-digit',minute:'2-digit'}); } catch { return ''; } }
-  const VIO_LABEL = { warned:'تحذير', kicked:'طرد', deleted:'حذف رسالة', join:'انضمام', left:'خروج' };
-  function memberCardHTML(card) {
-    const picture = card.pictureUrl ? '<img src="' + esc(card.pictureUrl) + '" alt="" onerror="this.outerHTML=\'<div class=\"ph\">👤</div>\'>' : '<div class="ph">👤</div>';
-    const badge=(text,cls)=>'<span class="mbr-badge '+(cls||'')+'">'+esc(text)+'</span>';
-    const badges=(card.isSuperAdmin?badge('👑 مالك المجموعة','super'):card.isAdmin?badge('🛡️ مشرف','admin'):badge('عضو'))+(card.isMe?badge('هذا أنت'):'')+(card.warnings?badge('⚠️ '+card.warnings+' تحذير','warn'):'');
-    const violations=(card.violations||[]).length?(card.violations||[]).map((item)=>'<div class="mbr-vio"><b>'+esc(VIO_LABEL[item.kind]||item.kind||'حدث')+'</b><div style="flex:1">'+esc(item.reason||item.text||'—')+'</div><span>'+esc(fmtDate(item.at))+'</span></div>').join(''):'<div class="mbr-empty">لا مخالفات مسجّلة على هذا العضو ✅</div>';
-    const number = card.number ? '+' + card.number : 'المعرّف: ' + (card.id || 'غير متاح');
-    const groupMeta = [card.subject, card.size ? card.size + ' عضواً' : '', card.joinedAt ? 'انضم: ' + fmtDate(card.joinedAt) : ''].filter(Boolean).join(' · ');
-    return '<div class="mbr-top"><div class="mbr-av">'+picture+'</div><div class="mbr-id"><div class="mbr-kicker">بطاقة عضو حقيقية · WhatsApp</div><div class="mbr-name">'+esc(card.name||'عضو')+'</div><div class="mbr-num">'+esc(number)+'</div><div class="mbr-badges">'+badges+'</div></div></div>'+(groupMeta?'<div class="mbr-sec"><h4><span>المجموعة</span><span>'+esc(groupMeta)+'</span></h4></div>':'')+(card.about?'<div class="mbr-sec"><h4>الوصف / الحالة</h4><div class="mbr-about">'+esc(card.about)+'</div></div>':'')+'<div class="mbr-sec"><h4><span>المخالفات وسجل الحماية</span><span>'+((card.violations||[]).length)+'</span></h4>'+violations+(card.kickedBefore?'<div class="mbr-empty" style="margin-top:7px;color:#fecaca">سبق تسجيل طرد هذا العضو من المجموعة</div>':'')+'</div><div class="mbr-msg" id="mbr-msg"></div><div class="mbr-acts"><button class="mbr-btn tg" data-act="to-telegram">📩 إرسال البروفايل لتيليجرام</button><button class="mbr-btn pic" data-act="copy-pic">🖼️ نسخ صورته إلى صورتي</button><button class="mbr-btn name" data-act="copy-name">✏️ نسخ اسمه إلى اسمي</button>'+(card.isAdmin&&!card.isSuperAdmin?'<button class="mbr-btn" data-act="demote">⬇️ تنزيل من الإشراف</button>':'<button class="mbr-btn" data-act="promote">⬆️ رفع مشرف</button>')+'<button class="mbr-btn kick" data-act="kick">🚪 طرد من المجموعة</button></div>';
-  }
-  function sheetMsg(text, kind) { const node=el('mbr-msg'); if(!node)return; node.className='mbr-msg on '+(kind==='err'?'err':'ok'); node.textContent=text; }
-  function wireMemberCard(card) {
-    el('mbr-bg').querySelectorAll('[data-act]').forEach((button)=>button.onclick=async()=>{const action=button.dataset.act;if(action==='kick'&&!confirm('طرد '+(card.name||'العضو')+' من المجموعة؟'))return;const old=button.textContent;button.disabled=true;button.textContent='⏳ جارٍ التنفيذ…';try{const out=await api('/api/wa/chat/member/action',{jid:state.jid,id:card.id,phoneNumber:state.phoneNumber,action});sheetMsg(out.message||'تم التنفيذ ✅','ok');if(['promote','demote','kick'].includes(action)&&action==='kick')setTimeout(closeMemberSheet,1200);}catch(error){sheetMsg(error.message||'فشل الإجراء','err');}button.disabled=false;button.textContent=old;});
-  }
-  async function openMemberSheet(message) {
-    if (!message || message.fromMe) { if(message?.fromMe) notify('هذه رسالتك — بطاقة العضو متاحة لرسائل الآخرين'); return; }
-    const id=message.participant||message.author; if(!id){notify('لا يمكن تحديد صاحب الرسالة');return;}
-    const request=++state.memberRequest;
-    memberSheetShell('<div class="mbr-load"><span class="mbr-spin"></span> جارٍ تحميل بطاقة العضو…</div>');
-    try {
-      const hintName=message.name&&message.name!==id?message.name:'';
-      const query='/api/wa/chat/member?jid='+encodeURIComponent(state.jid)+'&id='+encodeURIComponent(id)+(state.phoneNumber?'&phoneNumber='+encodeURIComponent(state.phoneNumber):'')+(hintName?'&name='+encodeURIComponent(hintName):'');
-      const card=await api(query);
-      if(request!==state.memberRequest||!state.jid)return;
-      card.id=id; if(hintName&&!card.name)card.name=hintName; if(card.pictureUrl){card.pictureUrl += (card.pictureUrl.includes('?')?'&':'?')+'token='+encodeURIComponent(tokenOf());} memberSheetShell(memberCardHTML(card)); wireMemberCard(card);
-    } catch(error) {
-      if(request!==state.memberRequest)return;
-      memberSheetShell('<div class="mbr-load">⚠️ '+esc(error.message||'تعذّر تحميل البطاقة')+'</div>');
-    }
-  }
-  function longPress(node, message) {
-    let timer = null, fired = false, pointerId = null, startX = 0, startY = 0;
-    const markSkipClick = () => {
-      node.dataset.skip = '1';
-      clearTimeout(node._skipTimer);
-      node._skipTimer = setTimeout(() => { delete node.dataset.skip; }, 650);
+  /* ───────────────────────────── الهيكل ───────────────────────────── */
+  function build() {
+    if (el('hck-bg')) return;
+    ensureStyle();
+    const bg = document.createElement('div');
+    bg.id = 'hck-bg';
+    bg.innerHTML = `<div class="hck-layer">
+      <header class="hck-head">
+        <div class="hck-av">☠</div>
+        <div class="hck-title"><b id="hck-title">المحادثة</b><small id="hck-sub">// SECURE_CHANNEL</small></div>
+        <span class="hck-pill" id="hck-state"><i></i><span>جارٍ الاتصال</span></span>
+        <button class="hck-ico" id="hck-test" title="فحص">🩺</button>
+        <button class="hck-ico" id="hck-reload" title="تحديث">↻</button>
+        <button class="hck-ico" id="hck-close" title="إغلاق">✕</button>
+      </header>
+      <div class="hck-tools">
+        <input class="hck-find" id="hck-find" type="search" placeholder="// ابحث داخل الرسائل…">
+      </div>
+      <main class="hck-body" id="hck-body"><div class="hck-empty"><b>// INITIALIZING</b>جارٍ الاتصال بالقناة…</div></main>
+      <footer class="hck-foot">
+        <div class="hck-reply" id="hck-reply"><span></span><button id="hck-replycancel" aria-label="إلغاء">✕</button></div>
+        <div class="hck-row">
+          <button class="hck-ico" id="hck-pic" title="صورة/فيديو/ملف">📎</button>
+          <button class="hck-ico" id="hck-mic" title="رسالة صوتية">🎤</button>
+          <textarea class="hck-in" id="hck-in" rows="1" placeholder="// اكتب رسالة… Enter للإرسال"></textarea>
+          <button class="hck-send" id="hck-send">إرسال</button>
+        </div>
+        <input type="file" id="hck-file" accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.zip" style="display:none">
+        <div class="hck-note" id="hck-note">🟡 يبدأ البث اللحظي عند فتح المحادثة</div>
+      </footer>
+    </div>`;
+    document.body.appendChild(bg);
+    el('hck-close').onclick = close;
+    el('hck-reload').onclick = () => load(true);
+    el('hck-test').onclick = () => selftest(true);
+    el('hck-replycancel').onclick = () => setReply(null);
+    el('hck-send').onclick = send;
+    el('hck-pic').onclick = () => el('hck-file')?.click?.();
+    el('hck-file').onchange = (event) => {
+      const file = event.target.files && event.target.files[0];
+      event.target.value = '';
+      if (file) uploadFile(file);
     };
-    const cancel = () => {
-      clearTimeout(timer); timer = null; pointerId = null;
-      node.classList.remove('pressing');
-    };
-    const open = (event) => {
-      fired = true;
-      node.classList.add('pressing');
-      markSkipClick();
-      try { event?.preventDefault?.(); } catch {}
-      try { navigator.vibrate?.(18); } catch {}
-      openMemberSheet(message);
-    };
-    const start = (event) => {
-      if (event.pointerType === 'mouse' && event.button !== 0) return;
-      cancel(); fired = false; pointerId = event.pointerId;
-      startX = event.clientX || 0; startY = event.clientY || 0;
-      timer = setTimeout(() => open(event), 460);
-    };
-    const move = (event) => {
-      if (pointerId !== null && event.pointerId !== pointerId) return;
-      const dx = (event.clientX || 0) - startX, dy = (event.clientY || 0) - startY;
-      if (Math.hypot(dx, dy) > 12) cancel();
-    };
-    const end = (event) => {
-      if (pointerId !== null && event.pointerId !== pointerId) return;
-      const wasLong = fired;
-      cancel();
-      if (wasLong) { markSkipClick(); try { event.preventDefault(); } catch {} }
-    };
-    node.addEventListener('pointerdown', start);
-    node.addEventListener('pointermove', move, { passive: true });
-    node.addEventListener('pointerup', end);
-    node.addEventListener('pointercancel', cancel);
-    node.addEventListener('pointerleave', (event) => { if (event.pointerType === 'mouse') cancel(); });
-    node.addEventListener('contextmenu', (event) => {
-      event.preventDefault(); cancel(); fired = true; markSkipClick(); openMemberSheet(message);
+    el('hck-mic').onclick = () => recordVoice(el('hck-mic'));
+    el('hck-find').oninput = (event) => { state.filter = event.target.value.trim().toLowerCase(); render(state.messages, true); };
+    el('hck-in').addEventListener('keydown', (event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send(); } });
+    el('hck-in').addEventListener('input', () => {
+      const node = el('hck-in');
+      if (!node) return;
+      node.style.height = 'auto';
+      node.style.height = Math.min(120, node.scrollHeight) + 'px';
     });
+    try {
+      document.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape') return;
+        const sheet = el('hck-member');
+        if (sheet?.classList?.contains('open')) { event.preventDefault(); closeMemberSheet(); }
+        else if (el('hck-bg')) { event.preventDefault(); close(); }
+      }, true);
+    } catch { }
   }
 
-  // [GROUP-CHAT-CONTRACT] يستقبل الشكل الكائني ({jid,name,phoneNumber}) من الويب آب
-  // والشكل الموضعي القديم (jid,name,phoneNumber) — أي اختلاف بينهما أسقط الزر سابقاً.
   function open(first = {}, nameArg, phoneArg) {
+    // [GROUP-CHAT-CONTRACT] يقبل {jid,name,phoneNumber} والشكل الموضعي القديم
     const options = (first && typeof first === 'object') ? first : { jid: first, name: nameArg, phoneNumber: phoneArg };
-    const jid = options.jid, name = options.name, phoneNumber = options.phoneNumber;
+    const { jid, name, phoneNumber } = options;
     if (!String(jid || '').endsWith('@g.us')) return;
-    ensureStyle(); build(); closeMemberSheet();
-    state.jid=normalizeJid(jid); state.name=name||''; state.phoneNumber=phoneNumber||''; state.messages=[]; state.lastCount=-1; state.filter=''; state.reconnectDelay=1200; state.loading=false; setReply(null);
-    el('gcw-title').textContent=state.name||'المحادثة'; el('gcw-find').value=''; el('gcw-bg').classList.add('open'); setState('جارٍ الاتصال',''); setNote('🟡 جارٍ تحميل سجل الرسائل…');
-    state.cursor=0; state.lastEventAt=Date.now(); state.catchUps=0;
-    load(true); connectStream(); startWatchdog();
-    // استئناف فوري عند عودة التبويب أو الشبكة: لا انتظار لدورة المراقب
-    try { document.addEventListener?.('visibilitychange', () => { if (!document.hidden && state.jid) catchUp(); }); } catch {}
-    try { window.addEventListener?.('online', () => { if (state.jid) catchUp(); }); } catch {}
-  }
-  function close() {
-    el('gcw-bg')?.classList.remove('open'); closeMemberSheet(); closeStream(true); stopWatchdog(); state.lpBusy=false; try{if(state.rec?.state==='recording')state.rec.stop();}catch{} state.rec=null; state.jid=''; state.messages=[]; state.pending.clear();
+    ensureStyle();
+    build();
+    closeMemberSheet();
+    state.jid = String(jid);
+    state.name = String(name || jid);
+    state.phoneNumber = String(phoneNumber || '');
+    state.messages = [];
+    state.receipts = {};
+    state.filter = '';
+    state.cursor = 0;
+    state.lastEventAt = Date.now();
+    state.pending.clear();
+    const title = q('#hck-title b');
+    if (title) title.textContent = state.name || 'المحادثة';
+    const sub = el('hck-sub');
+    if (sub) sub.textContent = '// ' + state.jid + (state.phoneNumber ? ' · +' + state.phoneNumber : '');
+    const find = el('hck-find');
+    if (find) find.value = '';
+    el('hck-bg')?.classList?.add?.('open');
+    setState('جارٍ الاتصال', '');
+    setNote('🟡 جارٍ تحميل السجل…');
+    load(true);
+    connectStream();
+    startWatchdog();
+    try { document.addEventListener('visibilitychange', () => { if (!document.hidden && state.jid) catchUp(); }); } catch { }
+    try { window.addEventListener('online', () => { if (state.jid) catchUp(); }); } catch { }
   }
 
-  window.ChatUI = { open, close, load, openMemberSheet };
+  function close() {
+    el('hck-bg')?.remove?.();
+    closeMemberSheet();
+    closeStream(true);
+    stopWatchdog();
+    state.lpBusy = false;
+    try { if (state.rec?.state === 'recording') state.rec.stop(); } catch { }
+    state.rec = null;
+    state.jid = '';
+    state.messages = [];
+    state.pending.clear();
+  }
+
+  window.ChatUI = { open, close, load, openMemberSheet, setFilter: (value) => { state.filter = String(value || '').toLowerCase(); render(state.messages, true); } };
 })();
