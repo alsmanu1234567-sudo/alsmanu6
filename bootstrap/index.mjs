@@ -400,6 +400,15 @@ async function main() {
   });
   // [MEMORY-GUARD] حارس الرام: تسجيل دوري + إعادة تشغيل واقية قبل أن يخنق السيرفر
   try {
+    // [PERF v8.78.0] التحرير الاستباقي يُنشأ قبل الحارس حتى يُربط بدورته
+    let _gcHint = null;
+    try {
+      _gcHint = createGcHint({ limitMb: limitMb || cgroupLimitMb(), log: (m) => ok(m) });
+      globalThis.__perfGcHint = _gcHint;
+    } catch (error) {
+      wrn(`تعذّر تجهيز محرّك الأداء: ${error.message}`);
+    }
+
     const guard = startMemoryGuard({
       // [RAM-512] على حاويات صغيرة (512MB) لا نعيد التشغيل عند 85% حتى لا تدخل
       // العملية في حلقة إعادة تشغيل؛ نرفع العتبة إلى 92% ونترك التنظيف يعمل أولاً.
@@ -418,7 +427,11 @@ async function main() {
       // [PANEL-RAM-GUARD] نوقف لوحة السيرفر أولاً (تحرير عملية Node + نفق) قبل أي إعادة تشغيل
       beforeRestart: async () => releaseMemory(),
       // [RAM-PRESSURE] تحرير استباقي بلا إسقاط البوت عند 70%+
-      onPressure: async () => releaseMemory(),
+      // [PERF v8.78.0] عند ضغط الذاكرة: تحرير استباقي أولاً (رخيص) ثم التنظيف الكامل
+      onPressure: async () => {
+        try { _gcHint?.tick?.(Math.round((process.memoryUsage().rss || 0) / 1048576)); } catch { }
+        return releaseMemory();
+      },
     });
     globalThis.__memoryGuard = guard;
     ok(`حارس الذاكرة يعمل — حد الذاكرة المكتشف: ${limitMb ? `${limitMb}MB` : "غير معروف (افتراضي 1200MB)"}`);
@@ -426,9 +439,8 @@ async function main() {
     // [PERF v8.78.0] تقرير الأداء + ربط التحرير الاستباقي بحارس الذاكرة نفسه
     try {
       ok(describePerf(limitMb));
-      const gcHint = createGcHint({ limitMb: limitMb || cgroupLimitMb(), log: (m) => ok(m) });
-      globalThis.__perfGcHint = gcHint;
-      if (gcHint.active) ok("[PERF] التحرير الاستباقي جاهز (يعمل فقط عند تجاوز 72% من الحد)");
+      if (_gcHint?.active) ok("[PERF] التحرير الاستباقي جاهز (يعمل عند تجاوز 72% من الحد)");
+      ok(describePerf(limitMb || cgroupLimitMb()));
     } catch (error) {
       wrn(`تعذّر تجهيز تقرير الأداء: ${error.message}`);
     }
