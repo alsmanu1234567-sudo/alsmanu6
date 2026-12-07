@@ -301937,6 +301937,41 @@ async function fetchWithTimeout(url, options = {}, ms = 8e3) {
   }
 }
 async function scrapeTruecaller(number, iso) {
+  // [TRUECALLER v8.73.1] كان هذا المسار يستخدم search5 + type=4 + Authorization: Token
+  // ⇒ لا يعيد اسماً أبداً (تروكولر يرفضه)، فيقول البوت «لا يوجد اسم» رغم أن الربط سليم.
+  // الآن نستخدم المكتبة الموحّدة: webapi/noneu/search/v2 + type=44 (الطريقة التي تعمل).
+  try {
+    const _tcLib = await import("./lib/truecaller-client.mjs");
+    // [TRUECALLER-FALLBACK v8.73.1] إن لم تُمرَّر uid، نجرّب المالك الحالي ثم أي جلسة محفوظة
+    let _uid = (typeof _resolveTruecallerUid === "function" ? _resolveTruecallerUid() : "") || "";
+    if (!_uid) {
+      try {
+        const _fs = await import("node:fs");
+        const _path = await import("node:path");
+        const _dir = process.env.BOT_DATA_DIR || "bot-data";
+        const _tf = _path.join(_dir, "truecaller");
+        if (_fs.existsSync(_tf)) {
+          const _files = _fs.readdirSync(_tf).filter((f) => f.endsWith(".json"));
+          for (const _f of _files) {
+            const _st = JSON.parse(_fs.readFileSync(_path.join(_tf, _f), "utf8"));
+            if (_st?.token) { _uid = _f.replace(/\.json$/, ""); break; }
+          }
+        }
+      } catch { }
+    }
+    if (_uid) {
+      const _res = await _tcLib.truecallerSearch(_uid, `+${number}`, { iso });
+      if (_res?.ok && _res.found && _res.name) {
+        logger.info({ number, name: _res.name, via: _res.via }, "[TRUECALLER v8.73.1] وجد الاسم");
+        return _res.name;
+      }
+      logger.info({ number, reason: _res?.reason || "no-name" }, "[TRUECALLER v8.73.1] لا اسم من المكتبة");
+    } else {
+      logger.warn({ number }, "[TRUECALLER v8.73.1] لا جلسة تروكولر مربوطة");
+    }
+  } catch (_err) {
+    logger.warn({ err: String(_err?.message || _err) }, "[TRUECALLER v8.73.1] فشل المكتبة");
+  }
   try {
     const instId = process.env.TRUECALLER_INSTALLATION_ID;
     if (instId) {
