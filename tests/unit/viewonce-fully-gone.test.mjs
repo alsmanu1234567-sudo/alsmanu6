@@ -8,10 +8,15 @@ const idx = readFileSync(new URL("../../dist/index.mjs", import.meta.url), "utf8
 const sys = readFileSync(new URL("../../dist/handlers/system-handler.mjs", import.meta.url), "utf8");
 const voRam = readFileSync(new URL("../../dist/lib/vo-ram.mjs", import.meta.url), "utf8");
 
-test("المستمع لا يحفظ رسالة عرض-مرة (سبب شكوى «الحفظ شغّال»)", () => {
+test("المستمع لا يحفظ رسالة عرض-مرة — يتخطى كل مسار حفظ", () => {
   const at = idx.indexOf("recordMessage(uid, jid, m,");
-  const guard = idx.lastIndexOf("if (scan) continue;", at);
-  assert.ok(guard > 0 && at - guard < 700, "يجب تخطّي الحفظ لرسالة عرض-مرة قبل السجل");
+  // [v8.82.0] صار التخطي كتلة } بدل سطر واحد (فيه التقاط /copy في الرام فقط)
+  const guard = idx.lastIndexOf("if (scan) {", at);
+  assert.ok(guard > 0, "يجب أن يسبق السجلَ فرعُ عرض-المرة");
+  const block = idx.slice(guard, at);
+  assert.ok(block.includes("continue;"), "الفرع يجب أن يتخطى الحفظ تماماً");
+  assert.doesNotMatch(block, /recordMessage|saveMessage|_devMediaStore\.put/, "لا حفظ ولا قرص داخل الفرع");
+  assert.ok(at - guard < 1200, "الفرع قريب من السجل");
 });
 
 test("المسار الثاني (history sync) لا يحفظ عرض-مرة أيضاً", () => {

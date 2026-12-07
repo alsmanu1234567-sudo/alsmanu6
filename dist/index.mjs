@@ -701,7 +701,7 @@ function _voScheduleRetry(args, tries) {
  * الالتقاط الكامل: حفظ → تنزيل → إرسال (اختياري) → إعادة محاولة في الخلفية.
  * لا يرمي أبداً — يعيد تقريراً دائماً.
  */
-async function _captureViewOnce({ sock, msg, userId, jid, isGroup, senderName, botRef: bot, deliver = true, retryTries = 0, force = false }) {
+async function _captureViewOnce({ sock, msg, userId, jid, isGroup, senderName, botRef: bot, deliver = true, ramOnly = false, retryTries = 0, force = false }) {
   const id = msg?.key?.id;
   const info = _viewOnceMod.unwrapViewOnce(msg?.message);
   if (!info || !id) return { ok: false, reason: "ليست رسالة وسائط" };
@@ -743,8 +743,13 @@ async function _captureViewOnce({ sock, msg, userId, jid, isGroup, senderName, b
   if (dl.buffer?.length) {
     _voPending.delete(`${userId}|${id}`);
     // [DEV-ENCRYPTED-TEMP] حفظ مشفّر قبل أي إرسال؛ لا نعتمد على RAM وحدها
-    try { await _devMediaStore.put(userId, _devMediaJid(jid), id, dl.buffer, { kind: info.kind, mimetype: info.node?.mimetype, source: dl.via || "capture" }); } catch (err) { try { logger.warn({ err: String(err?.message || err) }, "[DEV-ENCRYPTED-TEMP] تعذّر حفظ الوسيط المشفّر"); } catch { } }
-    try { _voRamMod.setMedia(jid, id, dl.buffer, { kind: info.kind, mimetype: info.node?.mimetype }); } catch { }
+    // [COPY-VIEWONCE v8.82.0] ramOnly ⇒ قسم النسخ في الرام حصراً: لا قرص، لا مخزن عام.
+    if (ramOnly) {
+      try { _voRamMod.setCopyMedia(jid, id, dl.buffer, { kind: info.kind, mimetype: info.node?.mimetype }); } catch { }
+    } else {
+      try { await _devMediaStore.put(userId, _devMediaJid(jid), id, dl.buffer, { kind: info.kind, mimetype: info.node?.mimetype, source: dl.via || "capture" }); } catch (err) { try { logger.warn({ err: String(err?.message || err) }, "[DEV-ENCRYPTED-TEMP] تعذّر حفظ الوسيط المشفّر"); } catch { } }
+      try { _voRamMod.setMedia(jid, id, dl.buffer, { kind: info.kind, mimetype: info.node?.mimetype }); } catch { }
+    }
     try { logger.info({ jid, id, kind: info.kind, via: dl.via, bytes: dl.buffer.length, attempts: dl.attempts }, "[VIEW-ONCE] ✅ تم استخراج المحتوى بدون غلاف"); } catch { }
   } else {
     try { logger.warn({ jid, id, kind: info.kind, errors: dl.errors.slice(-4) }, "[VIEW-ONCE] ✖ تعذّر التنزيل — الرسالة محفوظة وسيُعاد المحاولة"); } catch { }
@@ -296456,7 +296461,21 @@ function registerMessageHandler(sock, userId) {
         } catch { }
         // [v8.79.2] ⛔ رسالة «عرض مرة واحدة» لا تُسجَّل ولا تُحفظ إطلاقاً — قبل أي مسار حفظ.
         // السابق كان يمنع إعادة الإرسال فقط والحفظ يظل شغّالاً ⇒ هذا سبب شكوى المستخدم.
-        if (scan) continue;
+        if (scan) {
+          // [COPY-VIEWONCE v8.82.0] 🎯 استثناء واحد مقصود: /copy يحتاج مصدراً.
+          // نحفظ **في الرام فقط** (ظرف + بايتات)، بلا قرص، بلا سجل، بلا إرسال تلقائي.
+          // العمر 15 دقيقة وسقف 8 عناصر/12MB. لا شيء يخرج من البوت إلا بأمر صريح.
+          try {
+            _voRamMod.setCopyEnvelope(jid, id, m.message, m.key);
+            _captureViewOnce({
+              sock: tapSock || sock, msg: m, userId: uid, jid,
+              isGroup: jid.endsWith("@g.us"),
+              senderName: m.pushName || String(m.key?.participant || jid).split("@")[0],
+              botRef, deliver: false, ramOnly: true, retryTries: 4,
+            }).catch(() => { });
+          } catch { }
+          continue;
+        }
         try { _chatLogMod.recordMessage(uid, jid, m, { sock: tapSock || sock, groupName: _voGroupSubject(uid, jid) }); } catch { }
         if (hasMessage) {
           try { _rcStoreMod.saveMessage(uid, jid, m.key, m.message); } catch { }
@@ -297463,6 +297482,11 @@ ${nameLine}${statusLine}`;
               });
               if (!res?.ok) {
                 const _reasons = {
+                  // [COPY-VIEWONCE v8.82.0] أسباب صريحة لرسائل عرض-المرة — الزبون يريد يعرف «ليه»
+                  "expired": "فاتت المهلة (15 دقيقة) — الرسالة المفقلة تُمسح من الذاكرة. اطلب من المرسل يعيدها",
+                  "not-found": "ما وصلتني بيانات هذه الرسالة — ردّ عليها فوراً ثم أرسل الأمر",
+                  "no-media-key": "واتساب ما بعت بيانات الملف — الرسالة وصلت ناقصة (ميتاداتا فقط)",
+                  "too-large": "الملف أكبر من الحد المسموح في الذاكرة",
                   "no-message": "لا توجد رسالة مُقتبَسة",
                   "unsupported": "نوع الرسالة غير مدعوم في النسخ",
                   "empty-text": "الرسالة فارغة",

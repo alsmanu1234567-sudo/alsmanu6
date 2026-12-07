@@ -22,7 +22,7 @@ import {
   _resetStoreCache,
 } from "./lib/react-copy-store.mjs";
 // [NO-DISK v8.41.0] وسائط «نسخ بالتفاعل» و«عرض مرة واحدة» في الرام فقط — لا ملفات
-import { setMedia as ramSetMedia, getMedia as ramGetMedia, setMessage as ramSetMessage, getMessage as ramGetMessage, _reset as resetVoRam } from "./lib/vo-ram.mjs";
+import { setMedia as ramSetMedia, getMedia as ramGetMedia, setMessage as ramSetMessage, getMessage as ramGetMessage, setCopyEnvelope, setCopyMedia, getCopyMedia, getCopyEnvelope, _reset as resetVoRam } from "./lib/vo-ram.mjs";
 
 // [MEM v8.26.1] خُفِّض من 300 إلى 120 رسالة/مجموعة: المخزن الدائم على القرص يغطي الباقي
 // (كان الكاش الرمادي يستهلك ذاكرة ملحوظة في المجموعات النشطة على حد 589MB).
@@ -765,6 +765,33 @@ async function _dlViewOnceNow({ sock, baileys, original, content, mediaObj, logg
   } catch (error) {
     try { logger?.warn?.({ error: String(error?.message || error).slice(0, 160) }, "[WA-MEDIA] فشل التنزيل الذاتي لحظة النسخ"); } catch { }
   }
+  // [COPY-VIEWONCE v8.82.0] إن غاب الرابط (url/directPath) فالبايتات لا تُنزَّل مباشرة —
+  // نطلب من واتساب إعادة إرسالها الآن عبر mediaKey قبل الاستسلام.
+  const _node = mediaObj || content?.imageMessage || content?.videoMessage || content?.audioMessage
+    || content?.documentMessage || content?.stickerMessage;
+  if (_node && !_node.url && !_node.directPath && _node.mediaKey) {
+    try {
+      const _baseKey = original?.key || {};
+      if (_baseKey.id && sock?.updateMediaMessage) {
+        const _refreshed = await sock.updateMediaMessage({
+          key: {
+            remoteJid: _baseKey.remoteJid, fromMe: Boolean(_baseKey.fromMe), id: _baseKey.id,
+            ...(_baseKey.participant ? { participant: _baseKey.participant } : {}),
+          },
+          message: original?.message,
+        });
+        const _fresh = _refreshed?.message?.imageMessage || _refreshed?.message?.videoMessage
+          || _refreshed?.message?.audioMessage || _refreshed?.message?.documentMessage;
+        if (_fresh?.url) {
+          const r2 = await downloadAndDecryptMedia(_fresh, { type: waMediaTypeOf(_fresh), logger: logger || _deps.logger });
+          if (r2?.buffer?.length > 200) return r2.buffer;
+        }
+      }
+    } catch (e) {
+      try { (logger || _deps.logger)?.warn?.({ e: String(e?.message || e).slice(0, 120) }, "[COPY-VO] تعذّر طلب إعادة إرسال الوسائط"); } catch { }
+    }
+  }
+
   const dm = await resolveDownloader(baileys);
   const baseKey = original?.key || {};
   const ctx = { logger: _deps.logger, reuploadRequest: (m) => sock.updateMediaMessage?.(m) };
@@ -893,7 +920,19 @@ export async function copyToSameChat({ sock, baileys, jid, quoted, quotedKey, us
 
     // البايتات المحفوظة مسبقاً تُقدَّم على أي تنزيل — رابط العرض-مرة يموت بعد الفتح.
     // ابدأ من الكاش المحلي أولاً؛ هذا يحافظ أيضاً على مسار getPrefetchedMedia القديم.
-    let buffer = qid ? _voGet(jid, qid) : null;
+    // [COPY-VIEWONCE v8.82.0] 🎯 أول مصدر: قسم نسخ عرض-المرة في الرام.
+    // هذا ما يُمكّن /copy من العمل بعد منع الحفظ: بايتات محفوظة بأمر صريح فقط.
+    let voReason = null;
+    let buffer = null;
+    if (qid) {
+      for (const cj of [jid, sourceJid]) {
+        if (!cj) continue;
+        const got = getCopyMedia(cj, qid);
+        if (got?.ok && got.buffer?.length) { buffer = got.buffer; break; }
+        if (got?.reason && got.reason !== "not-found") voReason = got.reason;
+      }
+    }
+    if (!buffer && qid) buffer = _voGet(jid, qid);
     if (!buffer && qid && sourceJid !== jid) buffer = _voGet(sourceJid, qid);
     if (!buffer && resolved?.buffer?.length) buffer = resolved.buffer;
     if (!buffer && qid) {
@@ -987,7 +1026,16 @@ export async function copyMessageToTarget({ sock, baileys, destination, original
       if (wasViewOnce) buf = await _dlViewOnceNow({ sock, baileys, original, content, mediaObj, logger });
       if (!buf) buf = await downloadWithFallbacks(sock, baileys, original, mediaObj);
     }
-    if (!buf) return { ok: false, kind, reason: "download-failed", wasViewOnce };
+    if (!buf) {
+      // [COPY-VIEWONCE v8.82.0] نُمرّر سبب قسم النسخ إن كان أدق من "فشل التنزيل"
+      let _voWhy = null;
+      try {
+        const _k = original?.key || {};
+        const g = getCopyMedia(_k.remoteJid || "", _k.id || "");
+        if (g && g.ok === false && g.reason !== "not-found") _voWhy = g.reason;
+      } catch { }
+      return { ok: false, kind, reason: _voWhy || "download-failed", wasViewOnce, voReason: _voWhy };
+    }
 
     const caption = mediaObj?.caption || "";
 
