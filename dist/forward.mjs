@@ -17,6 +17,7 @@ import {
 } from "../engine/rules-cache.mjs";
 
 import { webappUrlFor } from "./webapp-auth.mjs";
+import { destinationsOf, sourcesOf, normalizeTargetList, buildDestinations, checkTargetLimits, findSelfLoop, TARGET_LIMITS } from "../services/forward-targets.mjs";
 import { sortGroups } from "./lib/group-sort.mjs";
 import { listPins, togglePin } from "./lib/group-pins.mjs";
 
@@ -568,8 +569,10 @@ export async function applyForwardRules(sock, msg) {
       if (rule.sourceNumber && receivingNumber && rule.sourceNumber !== receivingNumber) continue;
       // [FIX-PER-USER] قاعدة مستخدم آخر لا تُنفَّذ على سوكت غير سوكته
       if (rule.ownerUid && sockOwner && String(rule.ownerUid) !== String(sockOwner)) continue;
-      const destJid = rule.destination;
-      if (!destJid) continue;
+      // [MULTI-DEST v8.85.0] 🎯 عدة وجهات لكل قاعدة — الحقل القديم destination يعمل كما هو
+      const _dests = destinationsOf(rule);
+      if (!_dests.length) continue;
+      for (const destJid of _dests) {
 
       try {
         let text = extractMsgText(msg);
@@ -671,6 +674,7 @@ export async function applyForwardRules(sock, msg) {
         _fwTrack(rule.id, "failed", { from: fromJid, to: destJid, error: ruleErr?.message || String(ruleErr) });
         console.error(`[FW-ERR] فشل التحويل | من: ${fromJid} | إلى: ${destJid} | خطأ: ${ruleErr?.message || String(ruleErr)}`);
       }
+      }  // نهاية حلقة الوجهات — كل وجهة تُرسل مستقلة
     }
   } catch (err) {
     console.error(`[FW-ERR] خطأ عام في نظام التحويل: ${err?.message || String(err)}`);
@@ -2132,35 +2136,41 @@ export async function webSendGroupMessage(uid, groupId, text, phoneNumber, opts 
 
 // [FW-LIMITS v8.84.0] 🛡️ سقوف تمنع تدهور الأداء: بلاها يستطيع المستخدم إنشاء
 // آلاف القواعد/المصادر ⇒ كل رسالة تمر على حلقة ضخمة ويتباطأ البوت للجميع.
-export const FW_LIMITS = { maxRules: 50, maxSources: 20 };
+// [v8.85.0] السقوف من وحدة forward-targets — عدد حرّ عملياً (200 مصدر · 50 وجهة)
+export const FW_LIMITS = { maxRules: TARGET_LIMITS.maxRules, maxSources: TARGET_LIMITS.maxSources, maxDestinations: TARGET_LIMITS.maxDestinations };
 
 export function webCreateRule(uid, payload) {
   uid = String(uid);
   const { sources, destination, sourceNumber, name } = payload || {};
-  if (!Array.isArray(sources) || !sources.length) throw new Error("اختر مصدراً واحد��ً على الأقل");
-  if (sources.length > FW_LIMITS.maxSources) throw new Error(`الحد ${FW_LIMITS.maxSources} مصدراً في القاعدة الواحدة`);
+  // [NO-OWNERSHIP v8.85.0] 🎯 بلا شرط ملكية: المستخدم يختار ما يريد.
+  // الشرط الوحيد: معرّف صالح الشكل + ألا تحوّل القاعدة إلى نفسها.
+  const _srcList = normalizeTargetList(sources);
+  const _dstList = buildDestinations({ destinations: payload.destinations, destination });
+  if (!_srcList.length) throw new Error("اختر مصدراً واحداً على الأقل");
+  if (!_dstList.length) throw new Error("اختر وجهة واحدة على الأقل");
+  const _limitErr = checkTargetLimits(_srcList, _dstList);
+  if (_limitErr) throw new Error(_limitErr);
+  const _loops = findSelfLoop(_srcList, _dstList);
+  if (_loops.length) throw new Error("المصدر نفسه لا يصلح وجهة — أزل التعارض: " + _loops[0].split("@")[0]);
   if (userRules(uid).length >= FW_LIMITS.maxRules) throw new Error(`بلغت الحد ${FW_LIMITS.maxRules} قاعدة — احذف قاعدة قديمة أولاً`);
-  if (!destination) throw new Error("اختر وجهة");
   const numbers = getConnectedForwardNumbers(uid);
-  if (!sourceNumber || !numbers.some((n) => _samePhone(n, sourceNumber))) throw new Error("اختر رقم واتساب تابعاً لك");
-  const allItems = [...userGroups(uid, sourceNumber), ...userChannels(uid).filter((c) => !c.phoneNumber || _samePhone(c.phoneNumber, sourceNumber))];
-  const allowedIds = new Set(allItems.map((x) => x.id));
-  // [FORWARD-V2] الوجهة قد تكون رقماً شخصياً (@s.whatsapp.net) لا مجموعة/قناة
-  const dstIsPerson = String(destination).endsWith("@s.whatsapp.net");
-  if (!dstIsPerson && !allowedIds.has(destination)) {
-    throw new Error("الوجهة غير موجودة في قنواتك/مجموعاتك — حدّث القائمة أو اختر غيرها");
+  // رقم الناقل اختياري: لا نشترط أن يكون مملوكاً — يكفي أن يكون متصلاً إن حُدِّد
+  if (sourceNumber && numbers.length && !numbers.some((n) => _samePhone(n, sourceNumber))) {
+    throw new Error("رقم الناقل غير متصل بهذا البوت");
   }
-  const _badSrc = sources.filter((id) => !allowedIds.has(id));
-  if (_badSrc.length) throw new Error(`هذه المصادر غير متاحة لك: ${_badSrc.slice(0, 3).join(" · ")}`);
-  if (sources.includes(destination)) throw new Error("لا يمكن التحويل إلى نفس المصدر — اختر وجهة مختلفة");
-  const nm = (id) => allItems.find((x) => x.id === id)?.name || id.split("@")[0];
+  const _nmCache = new Map();
+  for (const x of [...userGroups(uid), ...userChannels(uid)]) _nmCache.set(x.id, x.name);
+  // اسم مقروء للمعرّف: من الذاكرة، وإلا الجزء قبل @
+  const nm = (id) => _nmCache.get(id) || String(id || "").split("@")[0] || String(id || "");
+
   const rule = {
     id: randomUUID(),
-    name: (name && String(name).trim()) || (sources.map(nm).join(" + ") + " → " + nm(destination)),
+    name: (name && String(name).trim()) || (nm(_srcList[0]) + (_srcList.length > 1 ? ` +${_srcList.length - 1}` : "") + " → " + nm(_dstList[0]) + (_dstList.length > 1 ? ` +${_dstList.length - 1}` : "")),
     ownerUid: uid,
-    sources,
-    destination,
-    sourceNumber: sourceNumber || null,
+    sources: _srcList,
+    destinations: _dstList,
+    destination: _dstList[0],   // توافق خلفي مع الحقل القديم
+    sourceNumber: sourceNumber || numbers[0] || null,
     blockLinks: !!payload.blockLinks,
     blockImages: !!payload.blockImages,
     blockVideos: !!payload.blockVideos,
@@ -2187,38 +2197,42 @@ export function webUpdateRule(uid, ruleId, patch) {
   const rules = loadRules();
   const rule = rules.find((r) => r.id === ruleId && String(r.ownerUid) === uid);
   if (!rule) throw new Error("القاعدة غير موجودة");
-  const allowed = ["name", "sources", "destination", "sourceNumber", "blockLinks", "blockImages", "blockVideos", "blockAudios", "noForward", "enabled"];
-  for (const k of allowed) {
+  const allowed = ["name", "sources", "destinations", "destination", "sourceNumber", "blockLinks", "blockImages", "blockVideos", "blockAudios", "noForward", "enabled"];
+  // [MULTI-DEST v8.85.0] الوجهات تُبنى من destinations (جديد) أو destination (قديم)
+  if (patch.destinations !== undefined || patch.destination !== undefined) {
+    const merged = buildDestinations({
+      destinations: patch.destinations !== undefined ? patch.destinations : rule.destinations,
+      destination: patch.destination !== undefined ? patch.destination : undefined,
+    });
+    rule.destinations = merged;
+    rule.destination = merged[0] || "";
+  }
+  if (patch.sources !== undefined) rule.sources = normalizeTargetList(patch.sources);
+  for (const k of ["name", "sourceNumber", "blockLinks", "blockImages", "blockVideos", "blockAudios", "noForward", "enabled"]) {
     if (patch[k] !== undefined) rule[k] = patch[k];
   }
-  if (!Array.isArray(rule.sources) || !rule.sources.length) throw new Error("القاعدة تحتاج مصدراً واحداً على الأقل");
-  if (rule.sources.length > FW_LIMITS.maxSources) throw new Error(`الحد ${FW_LIMITS.maxSources} مصدراً في القاعدة الواحدة`);
-  if (!rule.destination) throw new Error("القاعدة تحتاج وجهة");
-  // [FW-AUTHZ v8.84.0] 🔒 ثغرة مغلقة: كان التعديل يقبل أي مصدر/وجهة بلا تحقق
-  // (webCreateRule يتحقق وwebUpdateRule لم يتحقق) ⇒ المستخدم يستطيع وضع قاعدة
-  // تقرأ من مجموعة لا يملكها أو تكتب في وجهة ليست له. نُطبّق نفس فحص الإنشاء.
-  if (patch.sources !== undefined || patch.destination !== undefined || patch.sourceNumber !== undefined) {
+
+  // [NO-OWNERSHIP v8.85.0] 🎯 لا شرط ملكية — نفس قواعد الإنشاء تماماً.
+  const _srcList = sourcesOf(rule);
+  const _dstList = destinationsOf(rule);
+  if (!_srcList.length) throw new Error("القاعدة تحتاج مصدراً واحداً على الأقل");
+  if (!_dstList.length) throw new Error("القاعدة تحتاج وجهة واحدة على الأقل");
+  const _limitErr = checkTargetLimits(_srcList, _dstList);
+  if (_limitErr) throw new Error(_limitErr);
+  const _loops = findSelfLoop(_srcList, _dstList);
+  if (_loops.length) throw new Error("المصدر نفسه لا يصلح وجهة — أزل التعارض: " + _loops[0].split("@")[0]);
+  if (rule.sourceNumber) {
     const numbers = getConnectedForwardNumbers(uid);
-    const activeNumber = rule.sourceNumber
-      || (numbers.length === 1 ? numbers[0] : null);
-    if (activeNumber && !numbers.some((n) => _samePhone(n, activeNumber))) {
-      throw new Error("رقم واتساب غير تابع لك");
+    if (numbers.length && !numbers.some((n) => _samePhone(n, rule.sourceNumber))) {
+      throw new Error("رقم الناقل غير متصل بهذا البوت");
     }
-    const allItems = [...userGroups(uid, activeNumber || null), ...userChannels(uid).filter((c) => !c.phoneNumber || !activeNumber || _samePhone(c.phoneNumber, activeNumber))];
-    const allowedIds = new Set(allItems.map((x) => x.id));
-    const dstIsPerson = String(rule.destination).endsWith("@s.whatsapp.net");
-    if (!dstIsPerson && !allowedIds.has(rule.destination)) {
-      throw new Error("الوجهة غير موجودة في قنواتك/مجموعاتك — حدّث القائمة أو اختر غيرها");
-    }
-    const _badSrc = rule.sources.filter((id) => !allowedIds.has(id));
-    if (_badSrc.length) throw new Error(`هذه المصادر غير متاحة لك: ${_badSrc.slice(0, 3).join(" · ")}`);
-    if (rule.sources.includes(rule.destination)) throw new Error("لا يمكن التحويل إلى نفس المصدر — اختر وجهة مختلفة");
   }
+
   saveRules(rules);
   const sock = _sockForUser(uid);
   if (sock?.subscribeNewsletterUpdates) {
-    for (const s of rule.sources) {
-      if (s.endsWith("@newsletter")) sock.subscribeNewsletterUpdates(s).catch(() => {});
+    for (const s of [..._srcList, ..._dstList]) {
+      if (String(s).endsWith("@newsletter")) sock.subscribeNewsletterUpdates(s).catch(() => {});
     }
   }
   return rule;

@@ -32,20 +32,22 @@ test("③ لا تكرار: قناة محفوظة تُرجع already بلا خط�
 test("④ عدة مصادر + عدة أهداف مدعومة (مصفوفة)", () => {
   const at = fw.indexOf("export function webCreateRule");
   const block = fw.slice(at, at + 1600);
-  assert.match(block, /Array\.isArray\(sources\)/);
-  assert.match(block, /sources\.some|sources\.filter|sources\.includes/);
-  assert.match(block, /webPreviewChannel|userChannels\(uid\)/, "القنوات والمجموعات كمصادر");
+  // [v8.85.0] القائمة تُوحَّد بـnormalizeTargetList بدل فحص الملكية القديم
+  assert.match(block, /normalizeTargetList\(sources\)/, "توحيد المصادر");
+  assert.match(block, /buildDestinations\(/, "قائمة وجهات متعددة");
+  assert.match(block, /checkTargetLimits\(/, "السقف الواسع");
 });
 
 test("⑤ الوجهة قد تكون رقماً شخصياً لا مجموعة فقط", () => {
   const at = fw.indexOf("export function webCreateRule");
   const block = fw.slice(at, at + 2000);
-  assert.match(block, /dstIsPerson/);
-  assert.match(block, /@s\.whatsapp\.net/);
+  // [v8.85.0] أي معرّف صالح: مجموعة/قناة/رقم شخصي — بلا شرط ملكية
+  assert.match(block, /buildDestinations\(/);
+  assert.doesNotMatch(block, /dstIsPerson/, "أُزيل فحص الملكية");
 });
 
 test("⑥ لا تحويل إلى نفس المصدر (خطأ كان ممكناً)", () => {
-  assert.match(fw, /لا يمكن التحويل إلى نفس المصدر/);
+  assert.match(fw, /المصدر نفسه لا يصلح وجهة/);
 });
 
 test("⑦ إحصاءات لكل قاعدة: sent / skipped / failed", () => {
@@ -94,9 +96,11 @@ test("⑬ اختيار جماعي للمصادر (الكل/لا شيء/عكس)",
 
 test("⑭ تحقق قبل الحفظ: لا وجهة = لا طلب", () => {
   const at = web.indexOf("async function saveRule");
-  const block = web.slice(at, at + 1400);
-  assert.match(block, /الوجهة لا يمكن أن تكون نفس المصدر/);
+  const block = web.slice(at, at + 3000);   // [v8.85.0] الكتلة كبرت مع قائمة الوجهات
+  // [v8.85.0] الواجهة تمنع الحلقة والتكرار محلياً قبل الإرسال
+  assert.match(block, /_clash/, "منع مصدر=وجهة في الواجهة");
   assert.match(block, /توجد قاعدة مطابقة/, "منع التكرار");
+  assert.match(block, /destinations: SHEET\.dstSel/, "ترسل القائمة كاملة");
 });
 
 test("⑮ نسخ قاعدة (إعادة استخدام الإعدادات)", () => {

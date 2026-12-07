@@ -1999,11 +1999,11 @@ const HTML_PAGE = `<!DOCTYPE html>
 <script defer src="/sitegen-web.js"></script>
 <script defer src="/member-manager.js" onload="if (typeof TAB !== 'undefined' && TAB === 'members') render()"></script>
 <script defer src="/messages-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'messages') render()"></script>
-<script defer src="/number-info-web.js?v=8.84.0"></script>
-<script defer src="/my-msgs-web.js?v=8.84.0" onload="if (typeof TAB !== 'undefined' && TAB === 'mymsgs') render()"></script>
+<script defer src="/number-info-web.js?v=8.85.0"></script>
+<script defer src="/my-msgs-web.js?v=8.85.0" onload="if (typeof TAB !== 'undefined' && TAB === 'mymsgs') render()"></script>
 <script defer src="/ai-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'ai') render()"></script>
 <script defer src="/status-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'status') render()"></script>
-<script defer src="/auto-join-web.js?v=8.84.0" onload="if (typeof TAB !== 'undefined' && TAB === 'autoJoin') render()"></script>
+<script defer src="/auto-join-web.js?v=8.85.0" onload="if (typeof TAB !== 'undefined' && TAB === 'autoJoin') render()"></script>
 <script defer src="/auto-replies.js" onload="if (typeof TAB !== 'undefined' && TAB === 'replies') render()"></script>
 <style>
 :root{
@@ -2551,7 +2551,9 @@ async function cloneRule(id){
   if (!r) return;
   openRuleSheet();
   SHEET.srcSel = [...(r.sources || [])];
-  SHEET.dst = r.destination;
+  // [MULTI-DEST v8.85.0] الوجهات المتعددة — مع دعم الحقل القديم
+  SHEET.dstSel = Array.isArray(r.destinations) && r.destinations.length ? [...r.destinations] : (r.destination ? [r.destination] : []);
+  SHEET.dst = SHEET.dstSel[0] || null;
   SHEET.num = r.sourceNumber || SHEET.num;
   SHEET.flags = {
     blockLinks: !!r.blockLinks, blockImages: !!r.blockImages,
@@ -3382,7 +3384,7 @@ function lazyPics(){
 }
 
 // ─── شاشة إنشاء/تعديل قاعدة ─────────────────────────────────────
-let SHEET = { srcSel:[], dst:null, flags:{}, editing:null, num:null };
+let SHEET = { srcSel:[], dstSel:[], dst:null, flags:{}, editing:null, num:null };
 
 function openRuleSheet(ruleId){
   const r = ruleId ? ST.rules.find(x=>x.id===ruleId) : null;
@@ -3437,16 +3439,25 @@ function drawSheet(){
     ).join("") : '<div class="it" style="color:var(--mut)">لا توجد عناصر — أضف قنوات أو حدّث المجموعات أولاً</div>') +
     '</div></div>' +
 
-    '<div class="fld"><label>📤 الوجهة — اختر واحدة</label>' +
+    '<div class="fld"><label>📤 الوجهات — اختر واحدة أو أكثر <span class="chip" style="margin-inline-start:6px">' + SHEET.dstSel.length + ' محدد</span></label>' +
+    '<div style="display:flex;gap:6px;margin-bottom:8px">' +
+      '<button type="button" class="btn btn-sm" onclick="pickAll(&quot;dst&quot;,true)">✓ الكل</button>' +
+      '<button type="button" class="btn btn-sm" onclick="pickAll(&quot;dst&quot;,false)">✕ لا شيء</button>' +
+      '<button type="button" class="btn btn-sm" onclick="pickInvert(&quot;dst&quot;)">⇄ عكس</button>' +
+    '</div>' +
     '<input type="text" placeholder="🔍 فلترة سريعة…" oninput="filterPick(this,&quot;dstPick&quot;)" style="margin-bottom:8px">' +
     '<div class="pick" id="dstPick">' +
     (dstAll.length ? dstAll.map(x =>
-      '<div class="it '+(SHEET.dst===x.id?"sel":"")+'" data-nm="'+esc((x.name||"").toLowerCase())+'" onclick="SHEET.dst=&quot;'+esc(x.id)+'&quot;;drawSheet()">' +
+      '<div class="it '+(SHEET.dstSel.includes(x.id)?"sel":"")+'" data-nm="'+esc((x.name||"").toLowerCase())+'" onclick="togDst(&quot;'+esc(x.id)+'&quot;)">' +
       '<span class="chk">✓</span>' + (x._t==="ch"?"📺 ":"👥 ") + esc(x.name) + '</div>'
     ).join("") : '<div class="it" style="color:var(--mut)">لا توجد عناصر</div>') +
     '</div>' +
-    '<div style="margin-top:8px"><input type="text" id="dstPhone" placeholder="👤 أو رقم شخص مباشرة: 9665XXXXXXXX" value="' +
-    (SHEET.dst && SHEET.dst.endsWith("@s.whatsapp.net") ? esc(SHEET.dst.split("@")[0]) : "") + '" oninput="dstFromPhone(this.value)"></div></div>' +
+    '<div style="margin-top:8px"><input type="text" id="dstPhone" placeholder="👤 أضف رقماً مباشرة: 9665XXXXXXXX (Enter)" onkeydown="if(event.key===&quot;Enter&quot;){event.preventDefault();addDstPhone(this.value);}"></div>' +
+    (SHEET.dstSel.filter(x=>x.endsWith("@s.whatsapp.net")).length
+      ? '<div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">' + SHEET.dstSel.filter(x=>x.endsWith("@s.whatsapp.net")).map(x=>
+          '<span class="chip">👤 '+esc(x.split("@")[0])+' <b onclick="rmDst(&quot;'+esc(x)+'&quot;)" style="cursor:pointer">✕</b></span>').join("") + '</div>'
+      : '') +
+    '</div>' +
 
     '<div class="fld"><label>⚙️ خيارات التحويل</label><div class="flags">' +
     flagBtn("blockLinks","🚫 حذف الروابط") + flagBtn("noForward","↩️ بدون علامة توجيه") +
@@ -3469,14 +3480,48 @@ function flagBtn(k, label){
 // [FORWARD-V2 v8.81.0] اختيار جماعي للمصادر
 function pickAll(kind, on){
   const all = [...ST.channels.map(c=>c.id), ...ST.groups.map(g=>g.id)];
+  // [MULTI-DEST v8.85.0] اختيار جماعي للمصادر والوجهات
   if (kind === "src") { SHEET.srcSel = on ? [...all] : []; drawSheet(); }
-}
-function pickInvert(kind){
-  if (kind === "src") {
-    const all = [...ST.channels.map(c=>c.id), ...ST.groups.map(g=>g.id)];
-    SHEET.srcSel = all.filter(id => !SHEET.srcSel.includes(id));
+  else if (kind === "dst") {
+    // نُبقي الأرقام الشخصية المضافة يدوياً — «لا شيء» يمسح المعروض فقط
+    const manual = SHEET.dstSel.filter(x => x.endsWith("@s.whatsapp.net"));
+    SHEET.dstSel = on ? [...all] : [];
+    if (!on) SHEET.dstSel = []; else SHEET.dstSel = [...new Set([...SHEET.dstSel, ...manual])];
+    SHEET.dst = SHEET.dstSel[0] || null;
     drawSheet();
   }
+}
+function pickInvert(kind){
+  const all = [...ST.channels.map(c=>c.id), ...ST.groups.map(g=>g.id)];
+  if (kind === "src") {
+    SHEET.srcSel = all.filter(id => !SHEET.srcSel.includes(id));
+    drawSheet();
+  } else if (kind === "dst") {
+    SHEET.dstSel = all.filter(id => !SHEET.dstSel.includes(id));
+    SHEET.dst = SHEET.dstSel[0] || null;
+    drawSheet();
+  }
+}
+// [MULTI-DEST v8.85.0] تبديل وجهة واحدة داخل قائمة متعددة
+function togDst(id){
+  const i = SHEET.dstSel.indexOf(id);
+  if (i >= 0) SHEET.dstSel.splice(i, 1); else SHEET.dstSel.push(id);
+  SHEET.dst = SHEET.dstSel[0] || null;
+  drawSheet();
+}
+function rmDst(id){
+  SHEET.dstSel = SHEET.dstSel.filter(x => x !== id);
+  SHEET.dst = SHEET.dstSel[0] || null;
+  drawSheet();
+}
+// إضافة رقم شخص يدوياً — «غير لازم تكون مالكه»
+function addDstPhone(raw){
+  const d = String(raw||"").replace(/\D/g,"");
+  if (d.length < 7) return toast("⚠️ رقم غير صالح");
+  const jid = d + "@s.whatsapp.net";
+  if (!SHEET.dstSel.includes(jid)) SHEET.dstSel.push(jid);
+  SHEET.dst = SHEET.dstSel[0] || null;
+  drawSheet();
 }
 
 function togSrc(id){
@@ -3486,7 +3531,12 @@ function togSrc(id){
 }
 function dstFromPhone(v){
   const d = v.replace(/\\D/g,"");
-  if (d.length >= 7) SHEET.dst = d + "@s.whatsapp.net";
+  // [MULTI-DEST v8.85.0] الرقم يُضاف للوجهات لا يستبدلها
+  if (d.length >= 7) {
+    const jid = d + "@s.whatsapp.net";
+    if (!SHEET.dstSel.includes(jid)) SHEET.dstSel.push(jid);
+    SHEET.dst = SHEET.dstSel[0] || null;
+  }
 }
 function filterPick(inp, pickId){
   const q = inp.value.trim().toLowerCase();
@@ -3498,26 +3548,33 @@ function filterPick(inp, pickId){
 async function saveRule(){
   const name = document.getElementById("ruleName")?.value?.trim() || "";
   // [FORWARD-V2 v8.81.0] تحقق محلي قبل أي طلب — رسائل واضحة بلا أخطاء غامضة
-  if (!SHEET.srcSel.length) return toast("⚠️ اختر مصدراً واحداً على الأقل (مجموعة أو قناة)");
-  if (!SHEET.dst) return toast("⚠️ اختر وجهة للتحويل");
-  if (SHEET.srcSel.includes(SHEET.dst)) return toast("⚠️ الوجهة لا يمكن أن تكون نفس المصدر");
+  // [MULTI-DEST v8.85.0] 🎯 عدد حرّ من المصادر والوجهات — بلا شرط ملكية
+  if (!SHEET.srcSel.length) return toast("⚠️ اختر مصدراً واحداً على الأقل (مجموعة أو قناة أو رقم)");
+  if (!SHEET.dstSel.length) return toast("⚠️ اختر وجهة واحدة على الأقل");
+  const _clash = SHEET.srcSel.filter(x => SHEET.dstSel.includes(x));
+  if (_clash.length) return toast("⚠️ هذه العناصر مصدر ووجهة معاً: " + _clash[0].split("@")[0]);
   if (!SHEET.num && ST.numbers.length > 1) return toast("⚠️ اختر رقم الواتساب الناقل");
-  // منع التكرار: نفس المصادر ونفس الوجهة
-  const dup = ST.rules.find(r => r.id !== SHEET.editing &&
-    Array.isArray(r.sources) && r.sources.length === SHEET.srcSel.length &&
-    SHEET.srcSel.every(x => r.sources.includes(x)) && r.destination === SHEET.dst);
+  // منع التكرار: نفس المصادر ونفس الوجهات تماماً
+  const _dstKey = [...SHEET.dstSel].sort().join(",");
+  const dup = ST.rules.find(r => {
+    if (r.id === SHEET.editing) return false;
+    const rd = (Array.isArray(r.destinations) && r.destinations.length ? r.destinations : (r.destination ? [r.destination] : []));
+    if ([...rd].sort().join(",") !== _dstKey) return false;
+    return Array.isArray(r.sources) && r.sources.length === SHEET.srcSel.length &&
+      SHEET.srcSel.every(x => r.sources.includes(x));
+  });
   if (dup) return toast("⚠️ توجد قاعدة مطابقة: " + (dup.name || ""));
   const btn = event?.target; if (btn) { btn.disabled = true; btn.textContent = "⏳ جارٍ الحفظ…"; }
   try {
     if (SHEET.editing) {
       await api("/api/fw/rule/update", { id: SHEET.editing, patch: {
-        sources: SHEET.srcSel, destination: SHEET.dst, sourceNumber: SHEET.num,
+        sources: SHEET.srcSel, destinations: SHEET.dstSel, destination: SHEET.dstSel[0], sourceNumber: SHEET.num,
         ...SHEET.flags, ...(name ? {name} : {}),
       }});
       toast("✅ تم حفظ التعديلات");
     } else {
       await api("/api/fw/rule/create", {
-        sources: SHEET.srcSel, destination: SHEET.dst, sourceNumber: SHEET.num,
+        sources: SHEET.srcSel, destinations: SHEET.dstSel, destination: SHEET.dstSel[0], sourceNumber: SHEET.num,
         ...SHEET.flags, ...(name ? {name} : {}),
       });
       toast("✅ تم إنشاء القاعدة");
@@ -3535,7 +3592,7 @@ async function delRule(){
 load();
 setInterval(()=>{if(!document.hidden)load()}, 30000);
 </script>
-<script defer src="/chats-web.js?v=8.84.0" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=8.84.0"></script>
+<script defer src="/chats-web.js?v=8.85.0" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
+<script defer src="/group-chat-web.js?v=8.85.0"></script>
 </body>
 </html>`;
