@@ -17,7 +17,9 @@ test("مسار Telegram في my-msgs يبدأ جلسة pairing الموحدة و
 test("خدمة my-msgs والويب تعتمد على نفس startPairingSession", () => {
   assert.match(myMsgsWeb, /startPairingSession=null/);
   assert.match(myMsgsWeb, /await startPairingSession\(String\(uid\),String\(uid\),number\)/);
-  assert.match(index, /createMyMsgsWebService\(\{getUser,inMemoryDB,metaAiImage:_myMsgsMetaImage,startPairingSession\}\)/);
+  // [NUMBER-INFO v8.67.0] أُضيفت معاملات resolveSock/getContacts بعد startPairingSession —
+  // المطلوب أن يبقى تمرير startPairingSession نفسه (لا نُثبّت قائمة معاملات كاملة)
+  assert.match(index, /createMyMsgsWebService\(\{getUser,inMemoryDB,metaAiImage:_myMsgsMetaImage,startPairingSession/);
   assert.match(webApp, /sessionBridge\.pairAndroid\(uid,req\.body\?\.phone\|\|['"]['"]\)/);
   assert.doesNotMatch(webApp, /myMsgsWeb\(\)\.pairing\(uid,req\.body\?\.phone/);
 });

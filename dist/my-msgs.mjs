@@ -58,6 +58,9 @@ const DEFAULTS = {
   ttsCmd: "/\u0635\u0648\u062A",
   locateCmd: "/locate",
   locateEnabled: false,
+  // [NUMBER-INFO v8.67.0] «معلومات الرقم»: أمر المالك يجلب الاسم والمعلومات
+  numberInfoCmd: "/من",
+  numberInfoEnabled: true,
   linkVideoEnabled: true,
   linkVideoGroupJid: null,
   linkVideoCmd: "/linkvideo",
@@ -93,6 +96,7 @@ export const COMMAND_CONTROL_FEATURES = [
   { id: "joke", name: "النكتة", commandKey: "jokeCmd", defaultCommand: "!joke", enabledKey: "jokeEnabled", defaultEnabled: false, help: "أرسل الكود لجلب نكتة." },
   { id: "wiki", name: "ويكيبيديا", commandKey: "wikiCmd", defaultCommand: "!wiki", enabledKey: "wikiEnabled", defaultEnabled: false, help: "أرسل الكود ثم الموضوع." },
   { id: "sticker", name: "الملصقات", commandKey: "stickerCmd", defaultCommand: "!sticker", enabledKey: "stickerEnabled", defaultEnabled: false, help: "ردّ على صورة بالكود لتحويلها إلى ملصق، أو أرسل الكود مع موضوع." },
+  { id: "numberinfo", name: "معلومات الرقم", commandKey: "numberInfoCmd", defaultCommand: "/من", enabledKey: "numberInfoEnabled", defaultEnabled: true, help: "أرسل الكود ثم الرقم مع رمز الدولة (أو 09…) ليأتيك الاسم من جهات اتصالك وواتساب وتروكولر مع الدولة ونوع الخط ونسبة الثقة. اربط حساب تروكولر من قسم رسائلي في الويب آب." },
   { id: "locate", name: "تتبع الموقع", commandKey: "locateCmd", defaultCommand: "/locate", enabledKey: "locateEnabled", defaultEnabled: false, help: "أرسل الكود ثم رقم الهاتف مع رمز الدولة." },
   { id: "audiosticker", name: "ملصق بصوت", commandKey: "audioStickerCmd", defaultCommand: "!as", enabledKey: "audioStickerEnabled", defaultEnabled: false, help: "ردّ على صوت بالأمر لحفظه كصوت للمحادثة، ثم أرسل الأمر مع ملصق/صورة/فيديو ليُرسل كملصق بصوت." },
   { id: "cod", name: "ربط رقم واتساب", commandKey: "codCmd", defaultCommand: "/cod", enabledKey: "codEnabled", defaultEnabled: true, help: "أرسل الكود ثم الرقم المطلوب ربطه." },

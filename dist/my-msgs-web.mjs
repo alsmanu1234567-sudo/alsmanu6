@@ -3,7 +3,7 @@ import {COMMAND_CONTROL_FEATURES,getMyMsgsSettingsForNumber,saveMyMsgsSettingsFo
 import {sortGroups} from './lib/group-sort.mjs';
 import {listPins} from './lib/group-pins.mjs';
 import {invalidateReactCopySettings,getRecentReactions,viewOnceCacheStats,persistentStoreStats,lastViewOnceMethod} from './react-copy.mjs';
-export function createMyMsgsWebService({getUser,inMemoryDB,metaAiImage=null,pairingCode=null,startPairingSession=null}){
+export function createMyMsgsWebService({getUser,inMemoryDB,metaAiImage=null,pairingCode=null,startPairingSession=null,resolveSock=null,getContacts=null}){
  const user=u=>getUser(String(u));
  async function aiImage(uid,phone,input={}){
   const number=String(phone||'').trim();
@@ -41,5 +41,61 @@ export function createMyMsgsWebService({getUser,inMemoryDB,metaAiImage=null,pair
   const sorted=sortGroups(Array.isArray(list)?list:[],pins);
   return {groups:sorted.map(g=>({id:String(g.id||g.jid||''),subject:String(g.subject||g.name||g.title||g.id||''),size:Number(g.size||(Array.isArray(g.participants)?g.participants.length:0)||0),pinned:pins.has(String(g.id||g.jid||''))})).filter(g=>g.id),total:sorted.length,online:Boolean(sock),fetched};
  }
- return {overview,feature,custom,remove,group,pairing,reactCopy,reactCopyDiag,groups,aiImage};
+ // ═══ [NUMBER-INFO v8.67.0] معلومات الرقم + ربط تروكولر ═══
+ // كل الدوال تفشل بصوت عالٍ برسالة عربية، ولا تُرجع بيانات وهمية.
+ async function sockFor(uid,phone){
+  try{
+   if(typeof resolveSock==='function'){const found=await resolveSock(String(uid),String(phone||''));if(found&&typeof found.onWhatsApp==='function')return found;}
+   const live=globalThis.__LIVE_SOCK_FOR_UID__;if(typeof live==='function'){const found=live(String(uid));if(found&&typeof found.onWhatsApp==='function')return found;}
+  }catch{}
+  return null;
+ }
+ function contactsFor(uid){
+  try{const list=typeof getContacts==='function'?getContacts(String(uid)):null;return Array.isArray(list)?list:[];}catch{return [];}
+ }
+ function numberIntel(){return import('./lib/number-intel.mjs');}
+ function numberInfoMod(){return import('./lib/number-info.mjs');}
+ function truecallerMod(){return import('./lib/truecaller-client.mjs');}
+ async function numberInfo(uid,phone,input={}){
+  const {buildNumberInfo}=await numberInfoMod();
+  const raw=String(input.number||'').trim();
+  if(!raw)throw Error('أدخل رقم الهاتف');
+  const sock=await sockFor(uid,phone);
+  const report=await buildNumberInfo({uid:String(uid),rawNumber:raw,sock,contacts:contactsFor(uid),defaultCountry:String(input.defaultCountry||'249'),useTruecaller:input.useTruecaller!==false});
+  if(!report.ok)throw Error(report.message||'رقم غير صالح');
+  return report;
+ }
+ async function truecallerOverview(uid){
+  const {truecallerStatus}=await truecallerMod();
+  const {cacheStats}=await numberIntel();
+  return {status:truecallerStatus(uid),cache:cacheStats()};
+ }
+ async function truecallerStart(uid,input={}){
+  const {startTruecallerLogin}=await truecallerMod();
+  const res=await startTruecallerLogin(String(uid),input.phoneNumber||input.number||'',{defaultCountry:String(input.defaultCountry||'249')});
+  if(!res.ok)throw Error(res.message||'تعذّر إرسال رمز التحقق');
+  return res;
+ }
+ async function truecallerVerify(uid,input={}){
+  const {verifyTruecallerCode}=await truecallerMod();
+  const res=await verifyTruecallerCode(String(uid),input.code||'');
+  if(!res.ok)throw Error(res.message||'الرمز غير صحيح');
+  return res;
+ }
+ async function truecallerToken(uid,input={}){
+  const {setTruecallerToken}=await truecallerMod();
+  const res=setTruecallerToken(String(uid),input.token||'',{phone:input.phone||''});
+  if(!res.ok)throw Error(res.message||'التوكن غير صالح');
+  return res;
+ }
+ async function truecallerLogout(uid){
+  const {logoutTruecaller}=await truecallerMod();
+  return logoutTruecaller(String(uid));
+ }
+ async function numberInfoText(uid,phone,input={}){
+  const {formatReportForWhatsApp}=await numberInfoMod();
+  const report=await numberInfo(uid,phone,input);
+  return {text:formatReportForWhatsApp(report),report};
+ }
+ return {overview,feature,custom,remove,group,pairing,reactCopy,reactCopyDiag,groups,aiImage,numberInfo,numberInfoText,truecallerOverview,truecallerStart,truecallerVerify,truecallerToken,truecallerLogout};
 }

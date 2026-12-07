@@ -55,6 +55,7 @@
       .mm{display:grid;gap:14px;padding-bottom:35px}.mm-hero{padding:22px;border-radius:18px;background:linear-gradient(135deg,#1e5472,#4e3e91);color:#fff;display:flex;justify-content:space-between;gap:14px;align-items:flex-start}.mm-hero h2{margin:0 0 6px}.mm-card{border:1px solid #8884;border-radius:16px;padding:16px;background:var(--card,transparent)}.mm-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}.mm label{display:block;margin:8px 0 4px;font-size:12px}.mm input:not([type=checkbox]),.mm textarea,.mm select{box-sizing:border-box;width:100%;border:1px solid #8887;border-radius:9px;padding:9px;background:transparent;color:inherit;font:inherit}.mm textarea{min-height:65px}.mm button{border:0;border-radius:9px;background:#6754bc;color:white;padding:9px 12px;cursor:pointer;font:inherit}.mm button.alt{background:#817b9a}.mm .mut{font-size:12px;opacity:.76;line-height:1.7}.mm .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}.mm details{border-top:1px solid #8884;padding-top:10px;margin-top:10px}.mm summary{cursor:pointer}.mm-save{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px}
     </style><div class="mm">
       <header class="mm-hero"><div><h2>📨 رسائلي</h2><div>تحكم في أوامرك الشخصية لكل رقم، واحفظ التعديلات من نفس البطاقة.</div></div><button class="alt" id="mm-refresh" type="button">↻ تحديث</button></header>
+      <section class="mm-card"><div id="mm-number-info" data-phone="${esc(phone)}"></div></section>
       <section class="mm-card"><label>📱 رقم واتساب</label><select id="mm-phone"><option value="">اختر الرقم</option>${(data.numbers || []).map((n) => `<option value="${esc(n.number)}" ${phone === n.number ? 'selected' : ''}>${esc(n.number)}</option>`).join('')}</select><p class="mut">${data.numbers?.length ? 'هذه إعدادات الأوامر الخاصة بالرقم المحدد.' : 'لا توجد أرقام مرتبطة في حسابك.'}</p></section>
       ${phone ? `<section class="mm-card"><h3>🎨 إنشاء صورة عبر Meta AI</h3><p class="mut">لن تُعلن الواجهة النجاح ولن ترسل شيئاً قبل وصول bytes صورة فعلية.</p><label>وصف الصورة</label><textarea id="mm-ai-prompt" maxlength="2000" placeholder="مثال: مدينة مستقبلية فوق السحاب وقت الغروب"></textarea><label>وجهة الإرسال</label><input id="mm-ai-to" value="${esc(phone)}@s.whatsapp.net" dir="ltr"><div class="row"><button id="mm-ai-image" type="button">🖼️ إنشاء وإرسال</button><span id="mm-ai-state" class="mut">بانتظار الطلب.</span></div></section>` : ''}
       ${phone ? `<div class="mm-grid">${features.map((f, i) => `<section class="mm-card"><h3>${esc(f.name)}</h3><p class="mut">${esc(f.help)}</p><label>الكود</label><input id="mm-cmd-${i}" value="${esc(f.command)}" dir="auto"><label><input type="checkbox" id="mm-enabled-${i}" ${f.enabled ? 'checked' : ''}> الميزة مفعّلة</label><button data-feature="${i}" type="button">حفظ</button></section>`).join('')}</div>
@@ -65,7 +66,16 @@
     wire();
   }
 
+  // [NUMBER-INFO v8.67.0] جبل لوحة «معلومات الرقم» داخل قسم رسائلي
+  function mountNumberInfo() {
+    const host = el('mm-number-info');
+    if (!host || !window.NumberInfoUI) return;
+    try { window.NumberInfoUI.mount(host, { phone: host.dataset.phone || phone }); }
+    catch (error) { host.innerHTML = '<p class="mut">❌ تعذّر تحميل معلومات الرقم</p>'; }
+  }
+
   function wire() {
+    mountNumberInfo();
     el('mm-refresh')?.addEventListener('click', () => refresh());
     el('mm-phone')?.addEventListener('change', () => { phone = value('mm-phone'); refresh(); });
     el('mm-ai-image')?.addEventListener('click', async () => {

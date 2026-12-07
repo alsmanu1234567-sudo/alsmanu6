@@ -298816,6 +298816,50 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
           return; // [DISPATCH-FIX]
         }
         // ─── ستيكر (تحويل صورة → webp) ────────────────────────
+        // ── [NUMBER-INFO v8.67.0] «معلومات الرقم»: الاسم + الدولة + واتساب + تروكولر ──
+        const _niCmd = String(myS.numberInfoCmd || "/من");
+        if ((myS.numberInfoEnabled ?? true) && _niCmd && trimmed.startsWith(_niCmd)) {
+          const _niArg = trimmed.slice(_niCmd.length).trim();
+          const _niNum = _niArg.match(/^\+?[\d\s()\-٠-٩۰-۹]{6,20}$/);
+          if (!_niNum) {
+            await activeSock.sendMessage(jid, { text: `🛰️ *معلومات الرقم*\nأرسل: \`${_niCmd} +الرمز الدولة والرقم\`\nمثال: \`${_niCmd} +249912345678\` أو \`${_niCmd} 0912345678\`` });
+          } else {
+            try { await activeSock.sendMessage(jid, { text: "🛰️ جارٍ التحليل…" }); } catch {}
+            try {
+              const { buildNumberInfo, formatReportForWhatsApp } = await import("./lib/number-info.mjs");
+              const _uidStr = String(userId);
+              const _sockForNi = activeSock || sock;
+              const _report = await buildNumberInfo({
+                uid: _uidStr,
+                rawNumber: _niArg,
+                sock: _sockForNi,
+                contacts: (() => { try { return getContacts(_uidStr) || []; } catch { return []; } })(),
+                useTruecaller: true,
+              });
+              const _text = formatReportForWhatsApp(_report);
+              await activeSock.sendMessage(jid, { text: _text });
+              // [NUMBER-INFO] إرسال صورة البروفايل إن وُجدت — دليل بصري على الاسم
+              if (_report?.ok && _report.whatsapp?.photo) {
+                try {
+                  const { downloadMediaMessage } = await Promise.resolve().then(() => (init_lib6(), lib_exports4));
+                  const _ppUrl = await _sockForNi.profilePictureUrl?.(`${_report.number}@s.whatsapp.net`, "image");
+                  if (_ppUrl) {
+                    const _ppRes = await fetch(_ppUrl);
+                    if (_ppRes.ok) {
+                      const _buf = Buffer.from(await _ppRes.arrayBuffer());
+                      if (_buf.length > 0 && _buf.length < 5 * 1024 * 1024) {
+                        await activeSock.sendMessage(jid, { image: _buf, caption: `🖼️ صورة بروفايل ${_report.pretty}` });
+                      }
+                    }
+                  }
+                } catch {}
+              }
+            } catch (_niErr) {
+              try { await activeSock.sendMessage(jid, { text: `❌ تعذّر جلب معلومات الرقم: ${String(_niErr?.message || _niErr).slice(0, 140)}` }); } catch {}
+            }
+          }
+          return;
+        }
         // ── GhostTrack: /locate +رقم ── تتبع موقع رقم الهاتف ─────────────────────
         if ((myS.locateEnabled ?? false) && trimmed.startsWith((myS.locateCmd || "/locate"))) {
           try {
@@ -333545,7 +333589,10 @@ try {
           node: process.version,
         };
       } catch (e) { return { error: String(e?.message || e) }; }
-    }, statusService:_statusMod.getStatusService(), memberService:createGroupMemberManager({inMemoryDB,getUser,getBot:()=>botRef}), messagesService:createMessagesWebService({getUser,saveUser,getContacts,inMemoryDB}), replyService: createAutoReplyWebService({getUserReplies,inMemoryDB,persistReplies,getReplyStat,getUserNumbers,updateNumber,getUser,saveUser}), aiService:aiWebService, myMsgsService:createMyMsgsWebService({getUser,inMemoryDB,metaAiImage:_myMsgsMetaImage,startPairingSession}), siteGenService:createSiteGenWebService({developerId:DEVELOPER_ID}) });
+    }, statusService:_statusMod.getStatusService(), memberService:createGroupMemberManager({inMemoryDB,getUser,getBot:()=>botRef}), messagesService:createMessagesWebService({getUser,saveUser,getContacts,inMemoryDB}), replyService: createAutoReplyWebService({getUserReplies,inMemoryDB,persistReplies,getReplyStat,getUserNumbers,updateNumber,getUser,saveUser}), aiService:aiWebService, myMsgsService:createMyMsgsWebService({getUser,inMemoryDB,metaAiImage:_myMsgsMetaImage,startPairingSession,
+      // [NUMBER-INFO v8.67.0] سوكت حيّ لرقم القسم + جهات الاتصال المحفوظة
+      resolveSock:(uid,phone)=>{try{const found=_waSockMod.resolveSockDetailed(String(uid),{numberSocks:_numberSocks,sessions,memorySessions:inMemoryDB.sessions,phone:String(phone||'')});const sock=found?.sock||_waSockMod.unwrapSock(found?.value);if(sock)return sock;const live=globalThis.__LIVE_SOCK_FOR_UID__;if(typeof live==='function'){const s2=live(String(uid));if(s2)return s2;}}catch{}return null;},
+      getContacts:(uid)=>{try{return inMemoryDB.contacts?.get?.(String(uid))||getContacts?.(String(uid))||[];}catch{return [];}}}), siteGenService:createSiteGenWebService({developerId:DEVELOPER_ID}) });
   // [SESSION-RESOLVER] ربط قسم التحويلات بمخزن جلسات البوت الرئيسي —
   // نفس الطريقة التي تجلب بها بقية أقسام البوت المجموعات (مفاتيح userId و userId_+رقم)
   const { setForwardSessionResolver, setForwardGroupsProvider } = await import("./forward.mjs");
