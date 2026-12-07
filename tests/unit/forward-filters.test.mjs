@@ -36,7 +36,12 @@ test("③ حجب الصور يعمل على المؤقتة (كان يفشل سا
 });
 
 test("④ حجب الصوت يشمل الرسائل الصوتية ptt", () => {
-  assert.match(src, /_um\.audioMessage \|\| _um\.pttMessage/, "يجب فحص pttMessage");
+  // [v8.86.0] الفحص صار على النوع المصنَّف لا على اسم الحقل:
+  // الحقل الحقيقي هو audioMessage.ptt (لا يوجد pttMessage)، والفيديو
+  // الدائري ptvMessage والملصق كانا يمرّان رغم تفعيل الحجب.
+  assert.match(src, /_clsEarly\.kind === "audio" \|\| _clsEarly\.kind === "ptt"/, "ptt مصنَّف لا حقل");
+  assert.match(src, /"ptv"/, "الفيديو الدائري يُحجب مع الفيديو");
+  assert.match(src, /"sticker"/, "الملصق يُحجب مع الصور");
 });
 
 test("⑤ الرسائل العادية لم تتغيّر (لا كسر)", () => {

@@ -18,6 +18,8 @@ import {
 
 import { webappUrlFor } from "./webapp-auth.mjs";
 import { destinationsOf, sourcesOf, normalizeTargetList, buildDestinations, checkTargetLimits, findSelfLoop, TARGET_LIMITS } from "../services/forward-targets.mjs";
+// [ANY-TYPE v8.86.0] تصنيف كل أنواع الرسائل — لا نوع يُسقَط
+import { classifyMessage, buildPayload, textOf, describeKind, isRewritable } from "../services/forward-types.mjs";
 import { sortGroups } from "./lib/group-sort.mjs";
 import { listPins, togglePin } from "./lib/group-pins.mjs";
 
@@ -608,10 +610,13 @@ export async function applyForwardRules(sock, msg) {
         }
         // [FW-UNWRAP v8.84.0] نقرأ من الرسالة المفكوكة: بدونها كانت الصورة/الفيديو
         // داخل رسالة مؤقتة تمرّ رغم تفعيل الحجب.
-        const _um = unwrapForwardMessage(m);
-        if (rule.blockImages && _um.imageMessage) continue;
-        if (rule.blockVideos && _um.videoMessage) continue;
-        if (rule.blockAudios && (_um.audioMessage || _um.pttMessage)) continue;
+        // [ANY-TYPE v8.86.0] الفلاتر على النوع المصنَّف لا على شكل الرسالة الخام
+        // قبلها: الفيديو الدائري (ptv) والملصق المتحرك ونوع pttMessage كانوا
+        // يمرّون رغم تفعيل الحجب لأن الحقل اسمه مختلف.
+        const _clsEarly = classifyMessage(m);
+        if (rule.blockImages && (_clsEarly.kind === "image" || _clsEarly.kind === "sticker")) continue;
+        if (rule.blockVideos && (_clsEarly.kind === "video" || _clsEarly.kind === "gif" || _clsEarly.kind === "ptv")) continue;
+        if (rule.blockAudios && (_clsEarly.kind === "audio" || _clsEarly.kind === "ptt")) continue;
 
         // [NEWSLETTER-FIX] رسائل القنوات تُعاد كتابتها بدل forward مباشر
         const forceResend = isNewsletter || rule.noForward;
@@ -619,43 +624,80 @@ export async function applyForwardRules(sock, msg) {
         let sent = false;
         let skipReason = null;
 
-        if (forceResend) {
-          if (m.conversation || m.extendedTextMessage) {
-            if (text) { await sock.sendMessage(destJid, { text }); sent = true; }
-            else skipReason = "نص فارغ";
-          } else if (m.imageMessage) {
-            const buf = await _downloadMedia(sock, msg);
-            if (buf) { await sock.sendMessage(destJid, { image: buf, caption: text }); sent = true; }
-            else if (!isNewsletter) { await sock.sendMessage(destJid, { forward: msg }); sent = true; }
-            else skipReason = "فشل تنزيل الصورة";
-          } else if (m.videoMessage) {
-            const buf = await _downloadMedia(sock, msg);
-            if (buf) { await sock.sendMessage(destJid, { video: buf, caption: text, mimetype: m.videoMessage.mimetype }); sent = true; }
-            else if (!isNewsletter) { await sock.sendMessage(destJid, { forward: msg }); sent = true; }
-            else skipReason = "فشل تنزيل الفيديو";
-          } else if (m.audioMessage) {
-            const buf = await _downloadMedia(sock, msg);
-            if (buf) { await sock.sendMessage(destJid, { audio: buf, mimetype: m.audioMessage.mimetype || "audio/mp4", ptt: m.audioMessage.ptt }); sent = true; }
-            else if (!isNewsletter) { await sock.sendMessage(destJid, { forward: msg }); sent = true; }
-            else skipReason = "فشل تنزيل الصوت";
-          } else if (m.stickerMessage) {
-            const buf = await _downloadMedia(sock, msg);
-            if (buf) { await sock.sendMessage(destJid, { sticker: buf }); sent = true; }
-            else if (!isNewsletter) { await sock.sendMessage(destJid, { forward: msg }); sent = true; }
-            else skipReason = "فشل تنزيل الملصق";
-          } else if (m.documentMessage) {
-            const buf = await _downloadMedia(sock, msg);
-            if (buf) { await sock.sendMessage(destJid, { document: buf, mimetype: m.documentMessage.mimetype, fileName: m.documentMessage.fileName, caption: text }); sent = true; }
-            else if (!isNewsletter) { await sock.sendMessage(destJid, { forward: msg }); sent = true; }
-            else skipReason = "فشل تنزيل الملف";
-          } else if (!isNewsletter) {
-            await sock.sendMessage(destJid, { forward: msg }); sent = true;
+        // ═══ [ANY-TYPE v8.86.0] 🎯 أي نوع: نص · صوت · صورة · فيديو · صورة مع نص · أي شيء
+        // القديم: سلسلة if/else على أنواع معدودة ⇒ كل نوع خارجها يُسقَط برسالة
+        // «نوع غير مدعوم من القنوات»، ويكشف الرسالة غير المفكوكة فتضيع رسائل
+        // العرض لمرة واحدة والرسائل المؤقتة وفيديو «من جهازي».
+        const _cls = _clsEarly;   // استُنتج في الفلاتر أعلاه
+        if (_cls.kind === "empty") {
+          _fwLog(`⚠️ رسالة بدون محتوى من:\n\`${fromJid}\``);
+          continue;
+        }
+        // التفاعل (👍) ليس رسالة تُحوَّل — يتخطاه بلا ضجيج
+        if (_cls.kind === "reaction") {
+          _fwTrack(rule.id, "skipped", { from: fromJid, to: destJid, reason: "تفاعل" });
+          continue;
+        }
+
+        // [v8.86.0] القاعدة العادية: التوجيه الأصلي أولاً — يحفظ وسم «تم التحويل»
+        // والبيانات الوصفية كما كانت. إعادة الكتابة مسار بديل عند الفشل فقط.
+        let _built = null;
+        if (!forceResend) {
+          try {
+            await sock.sendMessage(destJid, { forward: msg });
+            sent = true;
+          } catch (fwErr) {
+            // التوجيه رفض نوعاً (عرض لمرة واحدة مثلاً) ⇒ نُعيد كتابته
+            _built = null;
+          }
+        }
+        if (sent) { /* أُرسل بالتوجيه */ }
+        else if (isRewritable(_cls.kind)) {
+          if (_cls.kind === "text") {
+            _built = _cls.text ? { payload: { text: _cls.text } } : null;
+            if (!_built) {
+              _fwTrack(rule.id, "skipped", { from: fromJid, to: destJid, reason: "نص فارغ" });
+              continue;
+            }
           } else {
-            const msgType = Object.keys(m).find(k => !["messageContextInfo","messageSecret"].includes(k)) || "غير معروف";
-            skipReason = `نوع غير مدعوم من القنوات: ${msgType}`;
+            const _buf = await _fwGetMedia(sock, msg);
+            _built = buildPayload(_cls, _buf);
+            if (!_built) {
+              // [v8.86.0] فشل التنزيل لا يعني إسقاط الرسالة: نجرّب التوجيه
+              // المباشر أولاً. لو رفضه واتساب نسجّل السبب ولا نصمت.
+              try {
+                await sock.sendMessage(destJid, { forward: msg });
+                sent = true;
+                _fwTrack(rule.id, "sent", { from: fromJid, to: destJid, note: "تنزيل فشل ⇒ توجيه" });
+              } catch (_e) {
+                _fwTrack(rule.id, "skipped", {
+                  from: fromJid, to: destJid,
+                  reason: `تعذّر تحويل ${describeKind(_cls.kind)} (تنزيل وتوجيه)`,
+                });
+              }
+              continue;
+            }
           }
         } else {
-          await sock.sendMessage(destJid, { forward: msg }); sent = true;
+          // أنواع لا تُعاد كتابتها: موقع · جهة اتصال · استبيان · أزرار · غير معروف
+          _built = { payload: { forward: msg } };
+        }
+
+        if (!sent && _built) try {
+          await sock.sendMessage(destJid, _built.payload);
+          sent = true;
+        } catch (sendErr) {
+          // إعادة توجيه فشلت أو وسيط مرفوض ⇒ محاولة أخيرة بإعادة التوجيه
+          if (!_built.payload.forward) {
+            try {
+              await sock.sendMessage(destJid, { forward: msg });
+              sent = true;
+            } catch (e2) {
+              skipReason = `فشل إرسال ${describeKind(_cls.kind)}: ${e2?.message || String(e2)}`;
+            }
+          } else {
+            skipReason = `فشل إرسال ${describeKind(_cls.kind)}: ${sendErr?.message || String(sendErr)}`;
+          }
         }
 
         const chats = _cacheGetChats();
@@ -679,6 +721,15 @@ export async function applyForwardRules(sock, msg) {
   } catch (err) {
     console.error(`[FW-ERR] خطأ عام في نظام التحويل: ${err?.message || String(err)}`);
   }
+}
+
+// [v8.86.0] منفذ قابل للاستبدال في الاختبارات — يسمح بإثبات مسار إعادة
+// الكتابة لكل نوع دون شبكة واتساب حقيقية.
+let _fwDownloader = null;
+export function __setForwardDownloader(fn) { _fwDownloader = typeof fn === "function" ? fn : null; }
+async function _fwGetMedia(sock, msg) {
+  if (_fwDownloader) return _fwDownloader(msg);
+  return _downloadMedia(sock, msg);
 }
 
 async function _downloadMedia(sock, msg) {
