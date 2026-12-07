@@ -33,17 +33,21 @@ test("تشغيل الواجهة فعلياً: النداء الموضعي وال
     const fetched = [];
     const stubEl = () => ({
       style: {}, dataset: {}, className: "", textContent: "", innerHTML: "",
+      classList: { add() {}, remove() {}, contains: () => false, toggle() {} },
       appendChild() {}, remove() {}, addEventListener() {}, querySelector: () => null,
       querySelectorAll: () => [], set onclick(_v) {}, focus() {}, setAttribute() {},
     });
     const document = {
+      hidden: false,
       createElement: stubEl,
       getElementById: () => stubEl(),
       querySelector: () => stubEl(),
       querySelectorAll: () => [],
+      addEventListener() {},
       body: { appendChild() {} },
+      head: { appendChild() {} },
     };
-    const window = {};
+    const window = { addEventListener() {} };
     const location = { search: "" };
     const localStorage = { getItem: () => "", setItem() {} };
     const fetchImpl = async (url) => {
@@ -67,6 +71,9 @@ test("تشغيل الواجهة فعلياً: النداء الموضعي وال
       console,
       setTimeout,
       clearTimeout,
+      setInterval,
+      clearInterval,
+      requestAnimationFrame: (fn) => setTimeout(fn, 0),
     });
     vm.runInContext(read(new URL("../../public/group-chat-web.js", import.meta.url), "utf8"), context);
     dom.window.ChatUI.open(...callArgs);

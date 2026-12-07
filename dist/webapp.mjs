@@ -11,6 +11,7 @@ import { createZip, readZip } from "../services/zip-lite.mjs";
 // ═══════════════════════════════════════════════════════════════════
 import { userForToken, resolveUid, webappOpenWithoutToken, ownerUid, webappBaseUrl } from "./webapp-auth.mjs";
 import * as MemberCard from "./lib/member-card.mjs";
+import { createLiveHub, makeSameBucket } from "./lib/chat-live.mjs";   // [LIVE-HUB v8.55.0] بثّ لا يضيع رسالة
 import * as TgSend from "./lib/tg-send.mjs";
 import {
   webGetOverview,
@@ -810,12 +811,69 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     } catch { return null; }
   };
 
+  // ══════════ [LIVE-HUB v8.55.0] لماذا تأخّرت/ضاعت رسائل الأعضاء؟ ══════════
+  // ① SSE وحده كان بلا ذاكرة: أي حدث لا يصل = ضاع نهائياً بلا أن يعرف العميل.
+  //    الآن كل حدث يأخذ seq ويُخزَّن في حلقة رام ⇒ العميل يعيد الاتصال بـ«آخر seq»
+  //    فيُعاد إليه ما فاته (at-least-once، بلا فجوة).
+  // ② المطابقة كانت بمُعرّف المستخدم الخام؛ البوت يكتب بمُعرّف داخلي والويب يقرأ
+  //    بمُعرّف تيليجرام ⇒ الأحداث تُسقَط بصمت. الآن المطابقة بمجموعة أسماء
+  //    (الخام + المُوحَّد + مُعرّف المالك) فلا تختفي رسالة اختلافُ مُعرّف.
+  // ③ SSE قد يُخزَّن خلف وسيط/نفق ⇒ أُضيف long-poll على نفس الحلقة: يعمل خلف
+  //    أي وسيط ويُرجع فور وصول الرسالة.
+  const _liveOwnerIds = () => {
+    const out = [];
+    try { if (globalThis.__OWNER_UID__) out.push(globalThis.__OWNER_UID__); } catch { }
+    for (const key of ["DEVELOPER_ID", "OWNER_ID", "OWNER_UID"]) {
+      try { if (process.env[key]) out.push(process.env[key]); } catch { }
+    }
+    try { out.push(ownerUid()); } catch { }
+    return out.filter(Boolean);
+  };
+  const _liveCanonUid = (uid) => {
+    try { if (typeof globalThis.__UID_CANON__ === "function") return String(globalThis.__UID_CANON__(uid) || uid); } catch { }
+    return String(uid || "");
+  };
+  const sameLiveUid = makeSameBucket(_liveCanonUid, _liveOwnerIds());
+  const liveHub = createLiveHub({ max: 1200, ttlMs: 10 * 60 * 1000 });
+  let _liveAttached = false;
+  const liveAttach = () => {
+    if (_liveAttached) return;
+    _liveAttached = true;
+    try {
+      const events = CL().chatEvents;
+      if (!events || typeof events.on !== "function") { _liveAttached = false; return; }
+      events.on("entry", (payload = {}) => {
+        try { liveHub.push({ kind: "message", uid: String(payload.uid || ""), jid: canonChatJid(payload.jid), message: payload.entry }); } catch { }
+      });
+      events.on("ack", (payload = {}) => {
+        try { liveHub.push({ kind: "ack", uid: String(payload.uid || ""), jid: canonChatJid(payload.jid), id: payload.id, ack: payload.ack }); } catch { }
+      });
+    } catch { _liveAttached = false; }
+  };
+  const liveMatch = (uid, jid) => (event) => event && event.jid === jid && sameLiveUid(event.uid, uid);
+  const liveEncode = (event) => (event.kind === "ack"
+    ? { type: "ack", id: event.id, ack: event.ack, seq: event.seq }
+    : { type: "message", message: event.message, seq: event.seq });
+  // ما فات العميل منذ آخر seq رآه (يعيده SSE عند إعادة الاتصال أو long-poll)
+  const liveCatch = (uid, jid, afterSeq, limit = 80) => liveHub
+    .since(Number(afterSeq) || 0, liveMatch(uid, jid))
+    .filter((event) => event.kind === "message" || event.kind === "ack")
+    .slice(-limit)
+    .map(liveEncode);
+
   app.get("/api/wa/chat/messages", guard(async (uid, req) => {
+    liveAttach();
     const jid = canonChatJid(req.query?.jid);
     if (!jid.endsWith("@g.us")) throw new Error("اختر مجموعة أولاً");
     const limit = Math.min(150, Math.max(10, Number(req.query?.limit) || 80));
+    // [LIVE-HUB v8.55.0] since=millis ⇒ نُرجع فقط ما هو أحدث (تسوية رخيصة
+    // يستخدمها العميل كشبكة أمان إذا انقطع البث بلا إشعار).
+    const since = Number(req.query?.since) || 0;
     const info = CL().groupInfo(uid, jid);
     const saved = overviewGroupFor(uid, jid);
+    let messages = CL().listMessages(uid, jid, since > 0 ? Math.min(150, Math.max(limit, 60)) : limit);
+    if (since > 0) messages = messages.filter((message) => Number(message.ts || 0) > since);
+    const lastTs = messages.reduce((max, message) => Math.max(max, Number(message.ts || 0)), 0);
     return {
       group: {
         jid,
@@ -824,7 +882,10 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
         count: info.count,
         connected: Boolean(info.sock || saved?.phoneNumber),
       },
-      messages: CL().listMessages(uid, jid, limit),
+      messages,
+      since,
+      cursor: liveHub.seq,
+      lastTs,
     };
   }));
   // ══════════ [v8.51.0] بطاقة العضو: بيانات + إجراءات ══════════
@@ -905,50 +966,74 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     throw new Error("إجراء غير معروف: " + action);
   }));
 
-  // [v8.50.0] بثّ لحظي (SSE): البوت يدفع كل رسالة/حالة قراءة فوراً للويب آب
+  // ══════════ [LIVE-HUB v8.55.0] بثّ لحظي لا يضيع رسالة (SSE + long-poll) ══════════
+  // لكل حدث seq؛ والعميل يرسل آخر seq رآه (?since= أو Last-Event-ID) فيُعاد إليه
+  // ما فاته قبل الالتحاق بالبث الحي ⇒ لا فجوة عند إعادة الاتصال ولا عند انقطاع النفق.
   app.get("/api/wa/chat/stream", (req, res) => {
+    liveAttach();
     const uid = resolveUid(req);
     if (!uid) { res.status(401).json({ error: "غير مصرح" }); return; }
     const jid = canonChatJid(req.query?.jid);
     if (!jid.endsWith("@g.us")) { res.status(400).json({ error: "اختر مجموعة أولاً" }); return; }
+    const lastEventId = Number(req.headers?.["last-event-id"]) || 0;
+    let cursor = Number(req.query?.since) || lastEventId || 0;
     res.writeHead(200, {
       "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "no-cache, no-transform",
       Connection: "keep-alive",
       "X-Accel-Buffering": "no",
     });
-    try { res.flushHeaders?.(); } catch {}
-    const send = (obj) => { try { res.write("data: " + JSON.stringify(obj) + "\n\n"); } catch {} };
-    send({ type: "hello", jid, at: Date.now() });
-    const sameUid = (a, b) => {
-      if (String(a) === String(b)) return true;
-      try { const f = globalThis.__UID_CANON__; return f ? String(f(a)) === String(f(b)) : false; } catch { return false; }
+    try { res.flushHeaders?.(); } catch { }
+    // حشوة أولى: تمنع وسطاء/أنفاقاً من تخزين الاستجابة حتى تمتلئ (سبب شائع لتأخّر SSE)
+    try { res.write(": " + " ".repeat(2048) + "\n\n"); } catch { }
+    try { req.socket?.setNoDelay?.(true); } catch { }
+    const send = (obj, id) => {
+      try { res.write((id ? "id: " + id + "\n" : "") + "data: " + JSON.stringify(obj) + "\n\n"); } catch { }
     };
-    const onEntry = (p) => {
-      if (String(p.jid) !== jid) return;
-      if (!sameUid(p.uid, uid)) return;
-      send({ type: "message", message: p.entry });
-    };
-    const onAck = (p) => {
-      if (String(p.jid) !== jid) return;
-      if (!sameUid(p.uid, uid)) return;
-      send({ type: "ack", id: p.id, ack: p.ack });
-    };
-    let alive = true;
-    try {
-      CL().chatEvents.on("entry", onEntry);
-      CL().chatEvents.on("ack", onAck);
-    } catch {}
-    const hb = setInterval(() => { if (alive) { try { res.write(": ping\n\n"); } catch {} } }, 25000);
-    try { hb.unref?.(); } catch {}
+    const match = liveMatch(uid, jid);
+    send({ type: "hello", jid, at: Date.now(), cursor: liveHub.seq });
+    // ① إعادة ما فات قبل الالتحاق (بلا فجوة)
+    for (const event of liveCatch(uid, jid, cursor)) {
+      send(event, event.seq);
+      cursor = Math.max(cursor, Number(event.seq) || 0);
+    }
+    // ② الالتحاق بالحي
+    const sub = liveHub.subscribe(match, (event) => {
+      const payload = liveEncode(event);
+      send(payload, event.seq);
+      cursor = Math.max(cursor, event.seq);
+    });
+    // ③ نبض «data» لا تعليق: العميل يقيس به حياة القناة (وليس مجرد اتصال مفتوح)
+    const hb = setInterval(() => {
+      try { send({ type: "ping", at: Date.now(), cursor: liveHub.seq }); } catch { }
+    }, 10000);
+    try { hb.unref?.(); } catch { }
     const done = () => {
-      alive = false;
       clearInterval(hb);
-      try { CL().chatEvents.off("entry", onEntry); CL().chatEvents.off("ack", onAck); } catch {}
-      try { res.end(); } catch {}
+      try { sub.unsubscribe(); } catch { }
+      try { res.end(); } catch { }
     };
     req.on("close", done);
     req.on("error", done);
+  });
+
+  // [LIVE-HUB v8.55.0] long-poll: نفس الحلقة لكن عبر طلب HTTP عادي
+  // (يعمل خلف أي وسيط يخزّن SSE، ويُرجع فور وصول الرسالة بدل انتظار انتهاء الطلب)
+  app.get("/api/wa/chat/wait", async (req, res) => {
+    liveAttach();
+    const uid = resolveUid(req);
+    if (!uid) { res.status(401).json({ error: "غير مصرح" }); return; }
+    const jid = canonChatJid(req.query?.jid);
+    if (!jid.endsWith("@g.us")) { res.status(400).json({ error: "اختر مجموعة أولاً" }); return; }
+    const cursor = Number(req.query?.since) || 0;
+    const timeoutMs = Math.min(25000, Math.max(2000, Number(req.query?.timeout) || 20000));
+    try {
+      const out = await liveHub.wait({ after: cursor, match: liveMatch(uid, jid), timeoutMs });
+      const events = out.events.filter((event) => event.kind === "message" || event.kind === "ack").map(liveEncode);
+      if (!res.headersSent) res.json({ ok: true, events, cursor: out.seq, timedOut: out.timedOut, now: Date.now() });
+    } catch (error) {
+      if (!res.headersSent) res.status(500).json({ error: String(error?.message || error) });
+    }
   });
 
   app.post("/api/wa/chat/send", parseJson, guard(async (uid, req) => {
@@ -1137,6 +1222,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
       totalMessages: chats.reduce((n, c) => n + (c.count || 0), 0),
       sample: first ? store.listMessages(uid, first.jid, 5).map((m) => ({ id: m.id, type: m.type, viewOnce: m.viewOnce, text: (m.text || "").slice(0, 40), ts: m.ts })) : [],
       tap: typeof globalThis.__WA_TAP_STATS__ === "function" ? globalThis.__WA_TAP_STATS__() : null,
+      live: (() => { try { liveAttach(); return { ...liveHub.snapshot(), attached: _liveAttached, canonUid: _liveCanonUid(uid), aliases: _liveOwnerIds() }; } catch { return null; } })(),
     };
   }));
 
@@ -2609,6 +2695,6 @@ async function delRule(){
 load();
 setInterval(()=>{if(!document.hidden)load()}, 30000);
 </script>
-<script defer src="/group-chat-web.js?v=8.54.0"></script>
+<script defer src="/group-chat-web.js?v=8.55.0"></script>
 </body>
 </html>`;
