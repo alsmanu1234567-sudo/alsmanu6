@@ -44,7 +44,9 @@ test("⑥ التعديل يمنع الحلقة أيضاً", () => {
 });
 
 test("⑦ رقم الناقل: لا يُشترط أن يكون مملوكاً — فقط متصلاً إن حُدِّد", () => {
-  assert.match(createBlock, /if \(sourceNumber && numbers\.length && !numbers\.some/);
+  // [v8.88.0] الرقم يُطبَّع لنص أولاً (كائن {number,id} يمنع التنفيذ)
+  assert.match(createBlock, /normalizePhone\(sourceNumber\)/, "تطبيع الرقم");
+  assert.match(createBlock, /if \(_srcNum && numbers\.length && !numbers\.some/, "الشرط على النص");
   assert.match(updateBlock, /getConnectedForwardNumbers|numbers\.some/);
 });
 

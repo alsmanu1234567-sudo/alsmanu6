@@ -124,3 +124,20 @@ export function describeTargets(rule) {
     destinationList: destinationsOf(rule),
   };
 }
+
+/**
+ * [FIX-PHONE v8.88.0] رقم الناقل: الواجهة ترسل كائناً `{number,id}` أحياناً.
+ * تخزين الكائن يجعل شرط `rule.sourceNumber !== receivingNumber` يفشل دائماً
+ * ⇒ القاعدة تُحفظ ولا تُنفَّذ أبداً. نُطبّعه إلى نص دائماً.
+ */
+export function normalizePhone(value) {
+  if (value == null) return null;
+  if (typeof value === "object") {
+    const n = value.number ?? value.phone ?? value.id ?? value.value;
+    if (n == null) return null;
+    return normalizePhone(n);
+  }
+  const s = String(value).replace(/[^0-9]/g, "");
+  if (!s) return null;
+  return s.length > 15 ? s.slice(0, 15) : s;
+}

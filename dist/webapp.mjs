@@ -1999,11 +1999,11 @@ const HTML_PAGE = `<!DOCTYPE html>
 <script defer src="/sitegen-web.js"></script>
 <script defer src="/member-manager.js" onload="if (typeof TAB !== 'undefined' && TAB === 'members') render()"></script>
 <script defer src="/messages-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'messages') render()"></script>
-<script defer src="/number-info-web.js?v=8.87.0"></script>
-<script defer src="/my-msgs-web.js?v=8.87.0" onload="if (typeof TAB !== 'undefined' && TAB === 'mymsgs') render()"></script>
+<script defer src="/number-info-web.js?v=8.88.0"></script>
+<script defer src="/my-msgs-web.js?v=8.88.0" onload="if (typeof TAB !== 'undefined' && TAB === 'mymsgs') render()"></script>
 <script defer src="/ai-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'ai') render()"></script>
 <script defer src="/status-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'status') render()"></script>
-<script defer src="/auto-join-web.js?v=8.87.0" onload="if (typeof TAB !== 'undefined' && TAB === 'autoJoin') render()"></script>
+<script defer src="/auto-join-web.js?v=8.88.0" onload="if (typeof TAB !== 'undefined' && TAB === 'autoJoin') render()"></script>
 <script defer src="/auto-replies.js" onload="if (typeof TAB !== 'undefined' && TAB === 'replies') render()"></script>
 <style>
 :root{
@@ -3390,7 +3390,13 @@ function openRuleSheet(ruleId){
   const r = ruleId ? ST.rules.find(x=>x.id===ruleId) : null;
   SHEET = {
     editing: r ? r.id : null,
-    srcSel: r ? [...r.sources] : [],
+    srcSel: r ? [...(r.sources || [])] : [],
+    // [FIX-SHEET v8.88.0] 🐞 نقطة واحدة: كانت هذه لا تُهيّئ dstSel إطلاقاً
+    // ⇒ كل مسار يقرأ SHEET.dstSel.length يرمي «undefined.length» فيموت
+    // الزر بلا أي رسالة. القاعدات القديمة لها destination واحد فقط.
+    dstSel: r ? (Array.isArray(r.destinations) && r.destinations.length
+      ? [...r.destinations]
+      : (r.destination ? [r.destination] : [])) : [],
     dst: r ? r.destination : null,
     num: r ? r.sourceNumber : (ST.numbers[0] || null),
     flags: {
@@ -3592,7 +3598,7 @@ async function delRule(){
 load();
 setInterval(()=>{if(!document.hidden)load()}, 30000);
 </script>
-<script defer src="/chats-web.js?v=8.87.0" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=8.87.0"></script>
+<script defer src="/chats-web.js?v=8.88.0" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
+<script defer src="/group-chat-web.js?v=8.88.0"></script>
 </body>
 </html>`;

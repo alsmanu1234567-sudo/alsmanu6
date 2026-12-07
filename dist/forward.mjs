@@ -17,7 +17,7 @@ import {
 } from "../engine/rules-cache.mjs";
 
 import { webappUrlFor } from "./webapp-auth.mjs";
-import { destinationsOf, sourcesOf, normalizeTargetList, buildDestinations, checkTargetLimits, findSelfLoop, TARGET_LIMITS } from "../services/forward-targets.mjs";
+import { destinationsOf, sourcesOf, normalizeTargetList, buildDestinations, checkTargetLimits, findSelfLoop, TARGET_LIMITS, normalizePhone } from "../services/forward-targets.mjs";
 // [ANY-TYPE v8.86.0] تصنيف كل أنواع الرسائل — لا نوع يُسقَط
 import { classifyMessage, buildPayload, textOf, describeKind, isRewritable } from "../services/forward-types.mjs";
 import { sortGroups } from "./lib/group-sort.mjs";
@@ -2206,7 +2206,8 @@ export function webCreateRule(uid, payload) {
   if (userRules(uid).length >= FW_LIMITS.maxRules) throw new Error(`بلغت الحد ${FW_LIMITS.maxRules} قاعدة — احذف قاعدة قديمة أولاً`);
   const numbers = getConnectedForwardNumbers(uid);
   // رقم الناقل اختياري: لا نشترط أن يكون مملوكاً — يكفي أن يكون متصلاً إن حُدِّد
-  if (sourceNumber && numbers.length && !numbers.some((n) => _samePhone(n, sourceNumber))) {
+  const _srcNum = normalizePhone(sourceNumber);   // [FIX-PHONE v8.88.0] نص دائماً
+  if (_srcNum && numbers.length && !numbers.some((n) => _samePhone(n, _srcNum))) {
     throw new Error("رقم الناقل غير متصل بهذا البوت");
   }
   const _nmCache = new Map();
@@ -2221,7 +2222,7 @@ export function webCreateRule(uid, payload) {
     sources: _srcList,
     destinations: _dstList,
     destination: _dstList[0],   // توافق خلفي مع الحقل القديم
-    sourceNumber: sourceNumber || numbers[0] || null,
+    sourceNumber: _srcNum || normalizePhone(numbers[0]) || null,
     blockLinks: !!payload.blockLinks,
     blockImages: !!payload.blockImages,
     blockVideos: !!payload.blockVideos,
@@ -2262,6 +2263,8 @@ export function webUpdateRule(uid, ruleId, patch) {
   for (const k of ["name", "sourceNumber", "blockLinks", "blockImages", "blockVideos", "blockAudios", "noForward", "enabled"]) {
     if (patch[k] !== undefined) rule[k] = patch[k];
   }
+  // [FIX-PHONE v8.88.0] رقم الناقل نص دائماً — كائن {number,id} يمنع التنفيذ
+  if (rule.sourceNumber != null) rule.sourceNumber = normalizePhone(rule.sourceNumber);
 
   // [NO-OWNERSHIP v8.85.0] 🎯 لا شرط ملكية — نفس قواعد الإنشاء تماماً.
   const _srcList = sourcesOf(rule);

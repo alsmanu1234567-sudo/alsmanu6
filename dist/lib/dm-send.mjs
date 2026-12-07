@@ -67,12 +67,16 @@ export async function localizeOutgoing(uid, jid, text) {
   }
   // [TRANSLATE v8.63.0] طلب المستخدم: تخرج الرسالة **بالترجمة فقط**، لا بالأصل
   // فوقها. اللغات المختارة تُدمج سطراً سطراً (لغة واحدة ⇒ الترجمة وحدها).
-  const merged = translations.length
+  const _merged = translations.length
     ? (translations.length === 1
       ? translations[0].text
       : translations.map((row) => row.text).join("\n"))
     : body;
-  return { text: merged, original: body, translated: translations.length > 0, translations, langs };
+  // [FIX-EMPTY v8.88.0] 🐞 حارس ضد الفقاعة الفارغة:
+  // كان أي مخرَج ترجمة فارغ/مسافات يُرسَل كما هو ⇒ المستلم يستقبل رسالة
+  // فارغة بلا سبب ظاهر. الآن: مخرَج فارغ ⇒ نرجع نص المستخدم الأصلي.
+  const merged = String(_merged || "").trim() ? _merged : body;
+  return { text: merged, original: body, translated: merged !== body, translations, langs };
 }
 
 function languageFlag(code) {
@@ -92,6 +96,8 @@ export async function sendSpam({ uid, jid, text, count = 3, delayMs = 800, sock 
   const socket = sock || resolveDirectSock(uid, chatJid);
   if (!socket?.sendMessage) throw new Error("واتساب غير متصل — لا يوجد سوكت حيّ لهذا الحساب");
   const localized = await localizeOutgoing(uid, chatJid, body);
+  // [FIX-EMPTY v8.88.0] نفس الحارس للسبام
+  if (!String(localized.text || "").trim()) localized.text = body;
   let sent = 0;
   const errors = [];
   for (let index = 0; index < total; index += 1) {
@@ -196,7 +202,10 @@ export async function sendDirectText({ uid, jid, text, quoted = null, sock = nul
   // [CHAT-OPTIONS v8.60.0] «رسائلي تُترجم تلقائياً قبل أن تصل» — النص الأصلي
   // يبقى أولاً ثم الترجمة تحته، فالطرف الآخر يقرأ ما يفهم.
   const localized = await localizeOutgoing(uid, chatJid, body);
-  const payload = { text: localized.text };
+  // [FIX-EMPTY v8.88.0] لا نُرسل فقاعة فارغة تحت أي ظرف
+  const _finalText = String(localized.text || "").trim() ? localized.text : body;
+  if (!String(_finalText || "").trim()) throw new Error("النص فارغ — اكتب رسالة غير فارغة");
+  const payload = { text: _finalText };
   try {
     const sent = await socket.sendMessage(chatJid, payload, quoted ? { quoted } : undefined);
     await record(uid, chatJid, sent, payload, socket);
