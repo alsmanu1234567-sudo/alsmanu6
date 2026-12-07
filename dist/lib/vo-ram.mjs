@@ -79,6 +79,17 @@ export function drop(jid, id) {
   try { _media.delete(k(jid, id)); return true; } catch { return false; }
 }
 
+/**
+ * [v8.79.2] ⛔ محو كل ما حُفظ في الرام (رسائل ووسائط عرض-المرة).
+ * يُستدعى عند الإقلاع بطلب المستخدم: لا يبقى أي محتوى محفوظ.
+ */
+export function purge() {
+  const n = _media.size + _messages.size;
+  try { _media.clear(); } catch { }
+  try { _messages.clear(); } catch { }
+  return n;
+}
+
 export function stats() {
   try {
     let bytes = 0;

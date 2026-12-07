@@ -84,23 +84,17 @@ export async function handleText(bot, msg) {
     const _arg = _cmdText.replace(/^\/(peek|viewonce|view-once|vodebug|vo_debug|viewonce_debug|vo)[ _-]*/i, '').replace(/_/g, ' ').trim();
 
     if (_cmd === 'vodebug' || _cmd === 'vo_debug' || _cmd === 'viewonce_debug' || _cmd === 'vo' || _arg === 'debug' || _arg === 'ديباج') {
-      let out = '⚠️ التشخيص غير متاح.';
-      try { out = _deps.viewOnceDebug ? _deps.viewOnceDebug(userId) : out; }
-      catch (err) { out = `❌ ${String(err?.message || err).slice(0, 200)}`; }
-      await bot.sendMessage(chatId, out).catch(() => {});
+      // [v8.79.2] ⛔ أوامر تشخيص عرض-المرة أُوقفت مع الميزة (كانت تكشف المحفوظ)
+      await bot.sendMessage(chatId,
+        '⛔ أوامر تشخيص «عرض مرة واحدة» أُوقفت وحُذفت مع الميزة.').catch(() => {});
       return true;
     }
 
+    // [v8.79.2] ⛔ /peek حُذف نهائياً بطلب المستخدم — لا استخراج ولا إعادة إرسال.
     if (_cmd === 'peek') {
-      if (typeof _deps.peekViewOnce !== 'function') {
-        await bot.sendMessage(chatId, '⚠️ ميزة الاستخراج غير متاحة في هذه النسخة.');
-        return true;
-      }
-      await bot.sendMessage(chatId, `⏳ أستخرج المحتوى بدون غلاف${_arg ? ` من «${_arg}»` : ''}…`).catch(() => {});
-      let res = { ok: false, text: '❌ تعذّر الاستخراج.' };
-      try { res = await _deps.peekViewOnce(userId, _arg, bot, chatId); }
-      catch (err) { res = { ok: false, text: `❌ خطأ أثناء الاستخراج: ${String(err?.message || err).slice(0, 200)}` }; }
-      if (!res?.ok) await bot.sendMessage(chatId, res?.text || '❌ لا شيء.', { parse_mode: 'Markdown' }).catch(() => {});
+      await bot.sendMessage(chatId,
+        '⛔ أمر `/peek` أُوقف وحُذف.\n\nلا يُحفظ أي محتوى «عرض مرة واحدة» ولا يُعاد إرساله إطلاقاً.',
+        { parse_mode: 'Markdown' }).catch(() => {});
       return true;
     }
 

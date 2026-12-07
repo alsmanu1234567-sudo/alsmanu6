@@ -599,7 +599,7 @@ function _voSkipNotice(bot, chatId, reason) {
     _voSkipNoticedAt.set(key, now);
     bot.sendMessage(Number(chatId),
       `⚠️ *عرض-المرة: استُخرجت الوسائط لكن لم تُرسل*\n\nالسبب: ${reason}\n\n` +
-      `الحل: أرسل /viewonce_on لتشغيل الإرسال التلقائي، ثم /peek لإرسال ما حُفظ الآن (الرام ٣٠ دقيقة).`,
+      `الميزة موقوفة نهائياً: لا حفظ ولا إرسال.`,
       { parse_mode: "Markdown", disable_web_page_preview: true }).catch(() => {});
   } catch { }
 }
@@ -903,6 +903,27 @@ async function _voDebugText(userId) {
   return lines.join("\n").slice(0, 3800);
 }
 
+// [v8.79.2] ⛔ محو المحفوظات القديمة مرة واحدة عند الإقلاع (لا يعطّل التشغيل)
+setTimeout(() => {
+  _purgeViewOnceData()
+    .then((r) => { try { logger.info({ ...r }, "[VIEW-ONCE] 🧹 مُحي كل محتوى عرض-مرة محفوظ سابقاً"); } catch { } })
+    .catch(() => { });
+}, 8000);
+
+/**
+ * [v8.79.2] ⛔ محو كل ما حُفظ سابقاً من «عرض مرة واحدة» (رام + قرص مشفّر).
+ * المستخدم طلب ألا يبقى أي محتوى محفوظ — يُنفَّذ مرة واحدة عند الإقلاع.
+ */
+async function _purgeViewOnceData() {
+  const out = { ram: 0, disk: 0, errors: [] };
+  try { if (typeof _voRamMod.purge === "function") out.ram = Number(await _voRamMod.purge() || 0); }
+  catch (err) { out.errors.push(`ram: ${err?.message || err}`); }
+  try { if (_devMediaStore && typeof _devMediaStore.clear === "function") out.disk = Number(await _devMediaStore.clear() || 0); }
+  catch (err) { out.errors.push(`disk: ${err?.message || err}`); }
+  try { _voPending.clear(); _voSentIds.clear(); _voInFlight.clear(); _voSkipNoticedAt.clear(); } catch { }
+  return out;
+}
+
 /** [VIEW-ONCE v8.37.0] أمر /viewonce — تشغيل/إيقاف/قصر الإرسال على مجموعة. */
 function _viewOnceCommand(userId, arg) {
   // [VIEW-ONCE v8.78.0] ⛔ الميزة محذوفة بطلب المستخدم — لا تُنفّذ أي إعداد.
@@ -928,7 +949,7 @@ function _viewOnceCommand(userId, arg) {
   if (["off", "ايقاف", "إيقاف", "وقف", "اطفاء"].includes(norm)) {
     const done = withSettings({ enabled: false }, { viewOnceEnabled: false });
     return { ok: done, text: done
-      ? "⛔️ تم إيقاف الإرسال التلقائي.\n📦 لا يزال الحفظ شغّالاً — أرسل /peek لإرسال أي محتوى محفوظ."
+      ? "⛔️ أُوقفت الميزة وحُذفت. لا حفظ ولا إرسال ولا /peek."
       : "❌ تعذّر الحفظ — حاول مرة أخرى." };
   }
   if (["all", "الكل", "كل المجموعات"].includes(norm)) {
@@ -296421,6 +296442,9 @@ function registerMessageHandler(sock, userId) {
             continue;
           }
         } catch { }
+        // [v8.79.2] ⛔ رسالة «عرض مرة واحدة» لا تُسجَّل ولا تُحفظ إطلاقاً — قبل أي مسار حفظ.
+        // السابق كان يمنع إعادة الإرسال فقط والحفظ يظل شغّالاً ⇒ هذا سبب شكوى المستخدم.
+        if (scan) continue;
         try { _chatLogMod.recordMessage(uid, jid, m, { sock: tapSock || sock, groupName: _voGroupSubject(uid, jid) }); } catch { }
         if (hasMessage) {
           try { _rcStoreMod.saveMessage(uid, jid, m.key, m.message); } catch { }
@@ -296504,7 +296528,9 @@ function registerMessageHandler(sock, userId) {
           try {
             if (_chatInteractMod.applyIncomingMessage(String(userId), jid, m)) continue;
           } catch { }
-          try { _chatLogMod.recordMessage(userId, jid, m, { sock, groupName: _voGroupSubject(userId, jid) }); } catch { }
+          // [v8.79.2] ⛔ عرض-مرة: لا سجل ولا حفظ إطلاقاً (المسار الثاني)
+          const _isVO2 = _isViewOnceIngress(m);
+          if (!_isVO2) try { _chatLogMod.recordMessage(userId, jid, m, { sock, groupName: _voGroupSubject(userId, jid) }); } catch { }
           // [TRANSLATE_INCOMING_V1] ترجمة الرسائل الواردة بعد تسجيلها (تُستبدل
           // في السجل وتُبقي الأصل) — تعمل لكل الأنواع التي فيها نص/تعليق.
           try { _chatInteractMod.translateIncoming(String(userId), jid, m).catch(() => { }); } catch { }
@@ -296513,7 +296539,7 @@ function registerMessageHandler(sock, userId) {
           if (type === "notify" && !m?.key?.fromMe && m?.message) {
             try { _autoJoinRT.handleIncoming({ uid: userId, sock, msg: m }).catch(() => { }); } catch { }
           }
-          if (hasMessage) {
+          if (hasMessage && !_isVO2) {
             try { _rcStoreMod.saveMessage(userId, jid, m.key, m.message); } catch { }
           }
           // ② عرض-مرة: نلتقط حتى لو كانت الرسالة من history sync (append) التي لا تمرّ للـ pipeline
@@ -296549,9 +296575,13 @@ function registerMessageHandler(sock, userId) {
         const merged = _mergeWaMessage(baseMessage, updMsg);
         const info = _viewOnceMod.unwrapViewOnce(merged);
         const signal = _isViewOnceIngress({ key: u.key, message: merged, messageStubType: u?.update?.messageStubType });
-        try { _chatLogMod.recordMessage(userId, jid, { key: u.key, message: merged, messageTimestamp: Math.floor(Date.now() / 1000) }, { sock, groupName: _voGroupSubject(userId, jid) }); } catch { }
-        try { _rcStoreMod.saveMessage(userId, jid, u.key, merged); } catch { }
-        try { _voRamMod.setMessage(jid, id, merged, u.key); } catch { }
+        // [v8.79.2] ⛔ مسار تحديث الرسائل (stub) كان يحفظ عرض-مرة في 3 أماكن.
+        // الآن: إن كانت عرض-مرة ⇒ لا سجل، لا مخزن، لا رام. نقطة.
+        if (!signal) {
+          try { _chatLogMod.recordMessage(userId, jid, { key: u.key, message: merged, messageTimestamp: Math.floor(Date.now() / 1000) }, { sock, groupName: _voGroupSubject(userId, jid) }); } catch { }
+          try { _rcStoreMod.saveMessage(userId, jid, u.key, merged); } catch { }
+          try { _voRamMod.setMessage(jid, id, merged, u.key); } catch { }
+        }
         if (!info) {
           if (signal) _tapPush({ ts: Date.now(), type: "update", jid, id, keys: Object.keys(merged || {}).slice(0, 6), hasMessage: true, vo: "stub" });
           continue;
@@ -296605,6 +296635,8 @@ function registerMessageHandler(sock, userId) {
       // ── [VIEW-ONCE-EARLY v8.38.0] أول شيء يحدث: لا يوجد أي return قبله يمكنه ابتلاع «عرض مرة واحدة» ──
       try {
         if (msg.message) {
+          // [v8.79.2] ⛔ عرض-مرة لا يُسجَّل إطلاقاً — الفحص قبل السجل (كان يسجّل أولاً!)
+          if (_isViewOnceIngress(msg)) return;
           // [GROUP-CHAT v8.39.0] سجل المحادثة: كل رسالة (بكل أنواعها) تُسجَّل لعرضها في الويب آب والرد عليها
           try { _chatLogMod.recordMessage(userId, jid, msg, { sock, groupName: _voGroupSubject(userId, jid) }); } catch { }
           const _voScan = _viewOnceMod.unwrapViewOnce(msg.message);
