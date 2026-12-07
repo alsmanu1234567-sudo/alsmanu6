@@ -298879,7 +298879,14 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
         // ── [NUMBER-INFO v8.67.0] «معلومات الرقم»: الاسم + الدولة + واتساب + تروكولر ──
         const _niCmd = String(myS.numberInfoCmd || "/من");
         if ((myS.numberInfoEnabled ?? true) && _niCmd && trimmed.startsWith(_niCmd)) {
+          // [v8.79.0] 🧹 «+249 96 234 2324» ⇒ «+249962342324»: نحذف كل الفراغات
+          // والعلامات الخفية قبل أي فحص، حتى لا يُرفض رقم مكتوب بتنسيق بشري.
           let _niArg = trimmed.slice(_niCmd.length).trim();
+          try {
+            const { cleanPhoneInput } = await import("./lib/number-intel.mjs");
+            const _cleaned = cleanPhoneInput(_niArg);
+            if (_cleaned) _niArg = _cleaned;
+          } catch { }
           // [NUMBER-INFO v8.76.0] 🎯 ردّ على رسالة أي شخص بـ /من بلا رقم ⇒ نأخذ رقم المرسل
           // من سياق الرسالة (participant / remoteJid) ونحوّله لصيغة تروكولر (+E164).
           let _niFromReply = null;
@@ -298909,12 +298916,13 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
               }
             } catch { }
           }
-          const _niNum = _niArg.match(/^\+?[\d\s()\-٠-٩۰-۹]{6,20}$/);
+          const _niNum = /^\+?\d{6,20}$/.test(_niArg) ? [_niArg] : null;
           if (!_niNum) {
             await activeSock.sendMessage(jid, { text: `🛰️ *معلومات الرقم*\n\n① اكتب الرقم مباشرة:\n\`${_niCmd} +249912345678\`\n\n② أو **ردّ على رسالة أي شخص** واكتب:\n\`${_niCmd}\`\nوسآخذ رقمه تلقائياً وأبحث عنه في تروكولر.` });
           } else {
             try {
-              await activeSock.sendMessage(jid, { text: `🛰️ جارٍ التحليل…${_niFromReply ? `\n📱 الرقم من الرسالة المردود عليها: +${_niFromReply}` : ""}` });
+              const _niShown = _niArg.startsWith("+") ? _niArg : `+${_niArg}`;
+              await activeSock.sendMessage(jid, { text: `🛰️ جارٍ التحليل…\n📱 الرقم: ${_niShown}${_niFromReply ? `\n🔗 من الرسالة المردود عليها` : ""}` });
             } catch {}
             try {
               const { buildNumberInfo, formatReportForWhatsApp } = await import("./lib/number-info.mjs");

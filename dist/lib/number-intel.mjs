@@ -18,6 +18,27 @@ export function normalizeDigits(input) {
 }
 
 /** يُرجع { ok, e164, digits, reason } — e164 بلا + (أرقام فقط). */
+/**
+ * [v8.79.0] 🧹 تنظيف مدخل الرقم قبل أي فحص: يحذف كل الفراغات والعلامات الخفية
+ * ثم يعيد صيغة موحّدة «+249962342324».
+ * سبب الحاجة: واتساب يضيف علامات اتجاه (U+200E/200F/202A…)، والمسافات قد تكون
+ * غير قابلة للكسر (U+00A0) أو رقيقة (U+2009) أو عربية (U+066C) ⇒ الفحص القديم
+ * كان يرفض رقماً صحيحاً ويطبع رسالة المساعدة.
+ */
+export function cleanPhoneInput(raw) {
+  const digits = normalizeDigits(String(raw ?? ""))
+    .replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, "") // علامات خفية/اتجاه
+    .replace(/[\s\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\u066c\u060c\u061b'\u2018\u2019]/g, "") // كل أنواع الفراغات
+    .replace(/[()-]/g, "")
+    .replace(/[^\d+]/g, "");
+  if (!digits) return "";
+  // + في المقدمة فقط، والباقي أرقام
+  const plus = digits.startsWith("+");
+  const body = digits.replace(/\+/g, "");
+  if (!body) return "";
+  return plus ? `+${body}` : body;
+}
+
 export function normalizePhone(raw, { defaultCountry = "249" } = {}) {
   let text = normalizeDigits(raw)
     .replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "") // علامات اتجاه
