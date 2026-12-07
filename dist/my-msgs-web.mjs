@@ -88,6 +88,10 @@ export function createMyMsgsWebService({getUser,inMemoryDB,metaAiImage=null,pair
   if(!res.ok)throw Error(res.message||'التوكن غير صالح');
   return res;
  }
+ async function truecallerSelfTest(){
+  const {selfTest}=await truecallerMod();
+  return selfTest({});
+ }
  async function truecallerLogout(uid){
   const {logoutTruecaller}=await truecallerMod();
   return logoutTruecaller(String(uid));
@@ -97,5 +101,5 @@ export function createMyMsgsWebService({getUser,inMemoryDB,metaAiImage=null,pair
   const report=await numberInfo(uid,phone,input);
   return {text:formatReportForWhatsApp(report),report};
  }
- return {overview,feature,custom,remove,group,pairing,reactCopy,reactCopyDiag,groups,aiImage,numberInfo,numberInfoText,truecallerOverview,truecallerStart,truecallerVerify,truecallerToken,truecallerLogout};
+ return {overview,feature,custom,remove,group,pairing,reactCopy,reactCopyDiag,groups,aiImage,numberInfo,numberInfoText,truecallerOverview,truecallerStart,truecallerVerify,truecallerToken,truecallerLogout,truecallerSelfTest};
 }

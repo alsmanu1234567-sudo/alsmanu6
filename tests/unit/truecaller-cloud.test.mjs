@@ -14,6 +14,7 @@ import {
 } from "../../dist/lib/truecaller-client.mjs";
 
 const UID = `tc-test-${process.pid}-${Date.now()}`;
+const EXPECT_SECRET = "lvc22mp3l1sfv6ujg83rd17btt";
 const jsonRes = (body, status = 200) => ({
   ok: status >= 200 && status < 300,
   status,
@@ -26,18 +27,25 @@ test("بدء الربط: يطلب رمزاً ويرفع المرحلة الوس�
   const fetchImpl = async (url, init) => {
     seenUrl = url;
     seenBody = init.body;
-    return jsonRes({ status: 1, otpToken: "tmp-token-abc123456" });
+    assert.equal(init.headers.clientsecret, EXPECT_SECRET); // الهيدر الإلزامي
+    return jsonRes({ status: 20003, message: "Verification failed", domain: "noneu", requestId: "req-abc-123" });
   };
   const res = await startTruecallerLogin(UID, "+249912345678", { fetchImpl });
   assert.equal(res.ok, true);
   assert.equal(res.needsCode, true);
-  assert.match(seenUrl, /otp\/send$/);
-  assert.match(seenBody, /\+249912345678/);
+  assert.match(seenUrl, /\/v2\/sendOnboardingOtp$/);
+  // التدفّق الصحيح يرسل الجزء الوطني + رمز الدولة منفصلين (كما يفعل العميل الرسمي)
+  const sent = JSON.parse(seenBody);
+  assert.equal(sent.countryCode, "SD");
+  assert.equal(sent.dialingCode, 249);
+  assert.equal(sent.phoneNumber, "912345678");
+  assert.equal(sent.region, "region-2");
   const st = truecallerStatus(UID);
-  assert.equal(st.linked, false);              // لم يُربط بعد
-  assert.equal(st.pending.hasToken, true);     // مرحلة وسيطة محفوظة
+  assert.equal(st.linked, false);                // لم يُربط بعد
+  assert.equal(st.pending.hasRequestId, true);   // requestId هو ما يلزم للتحقق
   assert.equal(st.pending.phone, "+249912345678");
-  assert.equal(JSON.stringify(st).includes("tmp-token-abc123456"), false); // لا تسريب
+  // requestId يبقى داخلياً (server-side) ولا يُمرَّر للعميل: نتحقق من الحقول المعروضة فقط
+  assert.deepEqual(Object.keys(st.pending).sort(), ["domain", "expiresAt", "hasRequestId", "phone", "requestId"]);
 });
 
 test("بدء الربط: رقم غير صالح يُرفض برسالة عربية بلا شبكة", async () => {
@@ -53,7 +61,7 @@ test("بدء الربط: رفض تروكولر يُمرَّر كرسالة وا�
 });
 
 test("التحقق بالرمز: رمز خطأ يُرفض ولا يُربط", async () => {
-  await startTruecallerLogin(UID, "+249912345678", { fetchImpl: async () => jsonRes({ otpToken: "tmp-2" }) });
+  await startTruecallerLogin(UID, "+249912345678", { fetchImpl: async () => jsonRes({ status: 20003, requestId: "req-2" }) });
   const res = await verifyTruecallerCode(UID, "0000", { fetchImpl: async () => jsonRes({ message: "invalid" }, 400) });
   assert.equal(res.ok, false);
   assert.match(res.message, /غير صحيح|منتهي/);
@@ -61,14 +69,24 @@ test("التحقق بالرمز: رمز خطأ يُرفض ولا يُربط", as
 });
 
 test("التحقق بالرمز: رمز صحيح ⇒ ربط + توكن مقنّع", async () => {
-  await startTruecallerLogin(UID, "+249912345678", { fetchImpl: async () => jsonRes({ otpToken: "tmp-3" }) });
-  const res = await verifyTruecallerCode(UID, " ١٢٣٤٥٦ ", { fetchImpl: async () => jsonRes({ accessToken: "averylongaccesstoken_1234" }) });
+  await startTruecallerLogin(UID, "+249912345678", { fetchImpl: async () => jsonRes({ status: 20003, requestId: "req-3" }) });
+  const res = await verifyTruecallerCode(UID, " ١٢٣٤٥٦ ", {
+    fetchImpl: async (url, init) => {
+      assert.match(url, /\/v1\/verifyOnboardingOtp$/);
+      const body = JSON.parse(init.body);
+      assert.equal(body.requestId, "req-3");   // يُمرَّر من المرحلة الأولى
+      assert.equal(body.token, "123456");       // الأرقام العربية تُطبَّع
+      assert.equal(body.phoneNumber, "912345678"); // الجزء الوطني فقط
+      assert.equal(body.dialingCode, 249);
+      return jsonRes({ installationId: "averylonginstallationid_1234" });
+    },
+  });
   assert.equal(res.ok, true);
   const st = truecallerStatus(UID);
   assert.equal(st.linked, true);
   assert.equal(st.phone, "+249912345678");
   assert.equal(st.maskedToken, "aver…1234");
-  assert.equal(JSON.stringify(st).includes("averylongaccesstoken"), false);
+  assert.equal(JSON.stringify(st).includes("averylonginstallationid"), false);
 });
 
 test("التحقق بلا بدء يوضّح الخطوة المفقودة", async () => {

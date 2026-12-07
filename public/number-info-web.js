@@ -98,6 +98,7 @@
           <div><span>عمليات بحث</span><b>${Number(status.searches) || 0}</b></div>
         </div>
         <div class="ni-row">
+          <button class="ni-btn alt" id="ni-tc-selftest" type="button">🩺 فحص الاتصال</button>
           <button class="ni-btn alt" id="ni-tc-refresh" type="button">↻ تحديث الحالة</button>
           <button class="ni-btn danger" id="ni-tc-logout" type="button">فصل الحساب</button>
         </div>
@@ -116,6 +117,8 @@
     }
     return `<div class="ni-tc">
       <div class="ni-tc-head"><span class="ni-dot off"></span> حساب تروكولر غير مربوط</div>
+      <div class="ni-row"><button class="ni-btn alt" id="ni-tc-selftest" type="button">🩺 فحص الاتصال بتروكولر أولاً</button></div>
+      <div id="ni-tc-selftest-out"></div>
       <p class="ni-hint">اربط حسابك ليظهر الاسم في كل بحث. تُخزَّن الجلسة مشفّرة على السيرفر ولا تُعرض كاملة أبداً.</p>
       <div class="ni-tabs" role="tablist">
         <button class="ni-tab is-on" data-tc-tab="otp" type="button">رمز التحقق</button>
@@ -221,6 +224,14 @@
       .ni-tab{background:#111a25;border:1px solid #22303f;color:var(--mut);border-radius:9px;padding:7px 13px;cursor:pointer;font:inherit;font-size:12.5px}
       .ni-tab.is-on{background:#16283a;color:var(--txt);border-color:#2d4a63}
       .ni-busy{display:flex;align-items:center;gap:10px;color:var(--acc);font-size:13px}
+      .ni-selftest{margin-top:11px;border:1px solid #1d2a3a;border-radius:12px;padding:11px;background:#0a1119}
+      .ni-st-head{font-size:12.5px;font-weight:700;margin-bottom:8px}
+      .ni-st-head.ok{color:#31d0aa}.ni-st-head.bad{color:#ff9d9d}
+      .ni-st-rows{display:grid;gap:6px}
+      .ni-st-row{display:grid;grid-template-columns:16px auto 1fr;gap:7px;align-items:baseline;font-size:11.5px}
+      .ni-st-row span.ok{color:#31d0aa}.ni-st-row span.bad{color:#ff9d9d}
+      .ni-st-row b{font-weight:600;color:var(--txt)}
+      .ni-st-row i{font-style:normal;color:var(--mut);overflow-wrap:anywhere;direction:ltr;text-align:left}
       .ni-spin{width:16px;height:16px;border-radius:50%;border:2px solid #31d0aa33;border-top-color:var(--acc);animation:ni-sp .8s linear infinite}
       @keyframes ni-sp{to{transform:rotate(360deg)}}
       @media(max-width:560px){.ni-hero{flex-direction:column;text-align:center}.ni-hero p{max-width:none}.ni-num{font-size:19px}}
@@ -345,6 +356,24 @@
     });
 
     q('#ni-tc-refresh')?.addEventListener('click', () => loadTc());
+
+    q('#ni-tc-selftest')?.addEventListener('click', async (event) => {
+      const btn = event.currentTarget;
+      const box = q('#ni-tc-selftest-out') || q('#ni-tc');
+      btn.disabled = true;
+      const holder = document.createElement('div');
+      holder.className = 'ni-selftest';
+      holder.innerHTML = '<div class="ni-busy"><span class="ni-spin"></span>جارٍ فحص DNS ونقاط تروكولر من السيرفر…</div>';
+      box.appendChild(holder);
+      try {
+        const r = await api('/api/my-msgs/truecaller/selftest');
+        holder.innerHTML = `<div class="ni-st-head ${r.ok ? 'ok' : 'bad'}">${r.ok ? '✅' : '❌'} ${esc(r.verdict || '')}</div>
+          <div class="ni-st-rows">${(r.steps || []).map((st) => `<div class="ni-st-row"><span class="${st.ok ? 'ok' : 'bad'}">${st.ok ? '✓' : '✗'}</span><b>${esc(st.name)}</b><i dir="auto">${esc(st.detail)}</i></div>`).join('')}</div>
+          <div class="ni-hint">النقاط: <code dir="ltr">${esc(r.base?.account || '')}</code> · <code dir="ltr">${esc(r.base?.search || '')}</code></div>`;
+      } catch (error) {
+        holder.innerHTML = `<div class="ni-warn">❌ ${esc(error.message)}</div>`;
+      } finally { btn.disabled = false; }
+    });
   }
 
   function mount(host, options = {}) {

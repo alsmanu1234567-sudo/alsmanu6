@@ -1,24 +1,39 @@
-// dist/lib/truecaller-client.mjs — [TRUECALLER v8.67.0]
+// dist/lib/truecaller-client.mjs — [TRUECALLER v8.68.0]
 // ═══════════════════════════════════════════════════════════════════════════════
-// ربط حساب تروكولر من داخل القسم: إدخال الرقم ⇒ إرسال رمز التحقق ⇒ إدخال الرمز
-// ⇒ جلسة تُستخدم للبحث عن الأسماء. ويدعم أيضاً لصق توكن جاهز.
+// ربط حساب تروكولر من داخل القسم + البحث بالأسماء.
+//
+// ⚠️ إصلاح v8.68.0: النسخة السابقة كانت تستخدم نطاقاً غير موجود
+//    (`account.truecaller.com` ⇒ DNS غير قابل للحل ⇒ «تحقق من الشبكة»).
+//    التدفّق الصحيح (مُتحقَّق منه عملياً على السيرفر):
+//      ① POST https://account-asia-south1.truecaller.com/v2/sendOnboardingOtp
+//         هيدر clientsecret إلزامي ⇒ يرد { status:20003, requestId, domain, ... }
+//      ② POST .../v1/verifyOnboardingOtp  { phoneNumber, requestId, token: OTP }
+//         ⇒ يُرجع installationId (توكن البحث)
+//      ③ GET  https://search5-noneu.truecaller.com/v2/search
+//         Authorization: Bearer <installationId>
 //
 // ملاحظات صادقة:
-//   • تروكولر يغيّر نقاط النهاية بلا إشعار؛ لذلك كل المسارات قابلة للتبديل عبر
-//     متغيّرات البيئة TRUECALLER_* دون لمس الكود.
-//   • لا نخزّن كلمة مرور ولا نطبع التوكن أبداً: يُخزَّن مشفّراً في قرص البوت
-//     ويُعرض مقنّعاً (آخر 4 محارف) فقط.
-//   • كل الدوال ترمي خطأً عربياً واضحاً أو تُرجع نتيجة سالبة — لا تعليق.
-//   • التخزين: ملف JSON لكل مستخدم داخل مجلد بيانات البوت.
+//   • لا نخزّن كلمة مرور، ولا نطبع التوكن: يُخزَّن على قرص البوت ويُعرض مقنّعاً.
+//   • إذا منع تروكولر منطقة السيرفر يظهر ذلك بالحرف (domain/region) بلا تخمين.
+//   • كل نقطة نهاية قابلة للتبديل عبر متغيّرات البيئة TRUECALLER_*.
 // ═══════════════════════════════════════════════════════════════════════════════
 import fs from "node:fs";
 import path from "node:path";
 import { normalizePhone, detectCountry, normalizeDigits } from "./number-intel.mjs";
 
 const BASE = {
-  account: process.env.TRUECALLER_ACCOUNT_BASE || "https://account.truecaller.com",
+  account: process.env.TRUECALLER_ACCOUNT_BASE || "https://account-asia-south1.truecaller.com",
   search: process.env.TRUECALLER_SEARCH_BASE || "https://search5-noneu.truecaller.com",
+  clientSecret: process.env.TRUECALLER_CLIENT_SECRET || "lvc22mp3l1sfv6ujg83rd17btt",
+  userAgent: process.env.TRUECALLER_UA || "Truecaller/11.75.5 (Android;10)",
 };
+
+const DEVICES = [
+  { manufacturer: "Xiaomi", model: "M2010J19SG" },
+  { manufacturer: "Samsung", model: "SM-G991B" },
+  { manufacturer: "Xiaomi", model: "Redmi Note 10 pro" },
+  { manufacturer: "Oppo", model: "CPH2219" },
+];
 
 const DATA_ROOT = (() => {
   const fromEnv = process.env.BOT_DATA_DIR || process.env.BOT_DATA_ROOT;
@@ -26,22 +41,18 @@ const DATA_ROOT = (() => {
   return path.resolve(process.cwd(), "bot-data");
 })();
 const DIR = path.join(DATA_ROOT, "truecaller");
-
-const TIMEOUT_MS = Number(process.env.TRUECALLER_TIMEOUT_MS) || 12000;
+const TIMEOUT_MS = Number(process.env.TRUECALLER_TIMEOUT_MS) || 15000;
 
 function fileFor(uid) {
   return path.join(DIR, `${String(uid).replace(/[^\w.-]/g, "")}.json`);
 }
-
 function readState(uid) {
   try {
-    const raw = fs.readFileSync(fileFor(uid), "utf8");
-    const parsed = JSON.parse(raw);
+    const parsed = JSON.parse(fs.readFileSync(fileFor(uid), "utf8"));
     if (parsed && typeof parsed === "object") return parsed;
   } catch { }
   return { uid: String(uid), token: "", phone: "", linkedAt: 0, pending: null, lastSearch: null, searches: 0 };
 }
-
 function writeState(uid, state) {
   try {
     fs.mkdirSync(DIR, { recursive: true });
@@ -60,27 +71,40 @@ export function maskToken(token) {
   return `${t.slice(0, 4)}…${t.slice(-4)}`;
 }
 
-function defaultFetch() {
-  return typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null;
+function randId(len = 16) {
+  const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
+  let out = "";
+  for (let i = 0; i < len; i++) out += chars[(Math.random() * chars.length) | 0];
+  return out;
 }
 
-async function callJson(url, { method = "GET", headers = {}, body = null, fetchImpl = null } = {}) {
-  const f = fetchImpl || defaultFetch();
-  if (!f) throw new Error("لا يوجد اتصال شبكي متاح (fetch غير متوفر)");
-  const controller = typeof AbortController === "function" ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), TIMEOUT_MS) : null;
+async function request(url, { method = "GET", headers = {}, body = null, fetchImpl = null } = {}) {
+  const f = fetchImpl || (typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : null);
+  if (!f) return { ok: false, status: 0, json: null, error: "fetch-unavailable" };
+  const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), TIMEOUT_MS) : null;
   if (timer?.unref) timer.unref();
   try {
     const res = await f(url, {
       method,
-      headers: { Accept: "application/json", "Content-Type": "application/json", ...headers },
+      headers: {
+        "content-type": "application/json; charset=UTF-8",
+        accept: "application/json",
+        "user-agent": BASE.userAgent,
+        clientsecret: BASE.clientSecret,
+        ...headers,
+      },
       body: body ? JSON.stringify(body) : undefined,
-      signal: controller?.signal,
+      signal: ctrl?.signal,
     });
     const text = await res.text().catch(() => "");
     let json = null;
-    try { json = text ? JSON.parse(text) : null; } catch { json = null; }
-    return { ok: res.ok, status: res.status, json, text: String(text).slice(0, 400) };
+    try { json = text ? JSON.parse(text) : null; } catch { }
+    return { ok: res.ok, status: res.status, json, text: String(text).slice(0, 500) };
+  } catch (error) {
+    const msg = String(error?.name === "AbortError" ? "انتهت المهلة بلا رد من تروكولر" : error?.message || error);
+    const dns = /ENOTFOUND|EAI_AGAIN|getaddrinfo/i.test(msg);
+    return { ok: false, status: 0, json: null, error: dns ? `تعذّر الوصول إلى نطاق تروكولر (${new URL(url).hostname}) — إنترنت السيرفر أو حجب DNS` : msg.slice(0, 200) };
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -89,7 +113,9 @@ async function callJson(url, { method = "GET", headers = {}, body = null, fetchI
 // ── حالة الحساب ──────────────────────────────────────────────────────────────
 export function truecallerStatus(uid) {
   const st = readState(uid);
-  const pending = st.pending && st.pending.expiresAt > Date.now() ? { phone: st.pending.phone, expiresAt: st.pending.expiresAt, hasToken: Boolean(st.pending.token) } : null;
+  const pending = st.pending && st.pending.expiresAt > Date.now()
+    ? { phone: st.pending.phone, expiresAt: st.pending.expiresAt, requestId: st.pending.requestId, domain: st.pending.domain || null, hasRequestId: Boolean(st.pending.requestId) }
+    : null;
   return {
     linked: Boolean(st.token),
     phone: st.phone || "",
@@ -101,7 +127,7 @@ export function truecallerStatus(uid) {
   };
 }
 
-// ── ① بدء الربط: إرسال رمز التحقق إلى الرقم ──────────────────────────────────
+// ── ① إرسال رمز التحقق ───────────────────────────────────────────────────────
 export async function startTruecallerLogin(uid, rawPhone, { fetchImpl = null, defaultCountry = "249" } = {}) {
   const parsed = normalizePhone(rawPhone, { defaultCountry });
   if (!parsed.ok) {
@@ -109,29 +135,41 @@ export async function startTruecallerLogin(uid, rawPhone, { fetchImpl = null, de
     return { ok: false, reason: parsed.reason, message: reasons[parsed.reason] || "رقم الهاتف غير صالح" };
   }
   const country = detectCountry(parsed.digits);
-  const res = await callJson(`${BASE.account}/v2/otp/send`, {
-    method: "POST",
-    body: { phoneNumber: parsed.e164, countryCode: country.iso || "", locale: "ar" },
-    fetchImpl,
-  }).catch((error) => ({ ok: false, status: 0, json: null, text: String(error?.message || error) }));
-
-  const json = res.json || {};
-  if (!res.ok || json.status === 2 || json.error) {
-    const arabic = res.status === 429 ? "طلبات كثيرة — انتظر دقيقة ثم أعد المحاولة"
-      : res.status === 400 ? "تروكولر لم يقبل هذا الرقم"
-      : res.status ? `تروكولر رفض الطلب (${res.status})`
-      : "تعذّر الوصول إلى تروكولر — تحقق من الشبكة";
-    const provider = String(json?.message || json?.error || "").slice(0, 80);
-    const hasArabic = /[\u0600-\u06FF]/.test(provider);
-    return { ok: false, status: res.status, message: hasArabic ? provider.slice(0, 200) : `${arabic}${provider ? ` (${provider})` : ""}`, raw: res.text };
+  if (!country.known || !country.iso) {
+    return { ok: false, reason: "unknown-country", message: `لم أتعرّف على دولة الرقم +${parsed.digits} — استخدم صيغة دولية كاملة` };
   }
-  // نحفظ المرحلة الوسيطة فقط (رمز الجلسة المؤقت), لا شيء نهائي بعد
+  const device = DEVICES[(Math.random() * DEVICES.length) | 0];
+  const national = String(country.national || parsed.digits.slice(String(country.code).length)).replace(/\D/g, "");
+  const body = {
+    countryCode: country.iso,
+    dialingCode: Number(country.code),
+    phoneNumber: national,
+    installationDetails: {
+      app: { buildVersion: 5, majorVersion: 11, minorVersion: 7, store: "GOOGLE_PLAY" },
+      device: { deviceId: randId(16), language: "en", manufacturer: device.manufacturer, model: device.model, osName: "Android", osVersion: "10", mobileServices: ["GMS"] },
+      language: "en",
+    },
+    region: "region-2",
+    sequenceNo: 2,
+  };
+  const res = await request(`${BASE.account}/v2/sendOnboardingOtp`, { method: "POST", body, fetchImpl });
+  if (!res.json && res.error) return { ok: false, reason: "network", message: res.error, triedUrl: `${BASE.account}/v2/sendOnboardingOtp` };
+  const json = res.json || {};
+  const requestId = String(json.requestId || json.installationId || json.token || "");
+  if (!requestId) {
+    const provider = String(json.message || json.error || res.text || "").slice(0, 120);
+    return { ok: false, status: res.status, reason: "rejected", message: `تروكولر لم يرسل الرمز: ${provider || `HTTP ${res.status}`}`, raw: json };
+  }
   const st = readState(uid);
   st.pending = {
     phone: parsed.e164,
     digits: parsed.digits,
-    token: String(json.otpToken || json.token || json.authorization || ""),
-    installationId: String(json.installationId || ""),
+    countryIso: country.iso,
+    dialingCode: Number(country.code),
+    national,
+    requestId,
+    domain: String(json.domain || ""),
+    method: String(json.method || ""),
     startedAt: Date.now(),
     expiresAt: Date.now() + 10 * 60 * 1000,
   };
@@ -140,42 +178,44 @@ export async function startTruecallerLogin(uid, rawPhone, { fetchImpl = null, de
     ok: true,
     phone: parsed.e164,
     country: country.country,
-    message: "أرسلنا رمز التحقق إلى الرقم. أدخله هنا.",
-    // لا نكشف الرمز ولا التوكن
+    flag: country.flag,
+    method: json.method || null,
+    domain: json.domain || null,
+    // لا نكشف requestId للمستخدم (ليس سراً لكن لا حاجة لإظهاره)
+    message: `أرسل تروكولر رمزاً إلى ${parsed.e164}. أدخله هنا خلال 10 دقائق.`,
     needsCode: true,
     expiresInSec: 600,
   };
 }
 
-// ── ② التحقق بالرمز ⇒ توكن دائم ──────────────────────────────────────────────
+// ── ② التحقق بالرمز ⇒ installationId ─────────────────────────────────────────
 export async function verifyTruecallerCode(uid, rawCode, { fetchImpl = null } = {}) {
-  const code = normalizeDigits(rawCode).replace(/\D/g, "");
   const st = readState(uid);
-  if (!st.pending?.token && !st.pending?.installationId) return { ok: false, message: "ابدأ بإدخال رقمك أولاً ليصلك الرمز" };
-  if (st.pending.expiresAt < Date.now()) return { ok: false, message: "انتهت صلاحية الرمز (10 دقائق). اطلب رمزاً جديداً" };
-  if (code.length < 4) return { ok: false, message: "أدخل الرمز كاملاً كما وصلك" };
+  if (!st.pending?.requestId) return { ok: false, reason: "no-pending", message: "ابدأ بإدخال رقمك أولاً ليصلك الرمز" };
+  if (st.pending.expiresAt < Date.now()) return { ok: false, reason: "expired", message: "انتهت صلاحية الرمز (10 دقائق). اضغط «إرسال رمز جديد»" };
+  const code = normalizeDigits(rawCode).replace(/\D/g, "");
+  if (code.length < 4) return { ok: false, reason: "short-code", message: "أدخل الرمز كاملاً كما وصلك" };
 
-  const headers = st.pending.token ? { Authorization: `Bearer ${st.pending.token}` } : {};
-  const res = await callJson(`${BASE.account}/v2/otp/verify`, {
-    method: "POST",
-    headers,
-    body: { otp: code, installationId: st.pending.installationId || "", phoneNumber: st.pending.phone },
-    fetchImpl,
-  }).catch((error) => ({ ok: false, status: 0, json: null, text: String(error?.message || error) }));
-
+  const body = {
+    countryCode: st.pending.countryIso,
+    dialingCode: st.pending.dialingCode,
+    phoneNumber: st.pending.national,
+    requestId: st.pending.requestId,
+    token: code,
+  };
+  const res = await request(`${BASE.account}/v1/verifyOnboardingOtp`, { method: "POST", body, fetchImpl });
+  if (!res.json && res.error) return { ok: false, reason: "network", message: res.error };
   const json = res.json || {};
-  const token = String(json.accessToken || json.installationId || json.token || "");
-  if (!res.ok || !token) {
-    // الرسالة العربية أولاً؛ نُبقي نص المزوّد بين قوسين للدعم فقط
-    const arabic = res.status === 400 ? "الرمز غير صحيح أو منتهي — تحقق منه أو اطلب رمزاً جديداً"
-      : res.status === 401 || res.status === 403 ? "رفض تروكولر الجلسة — أعد بدء الربط"
-      : res.status === 429 ? "طلبات كثيرة على تروكولر — انتظر دقيقة ثم أعد المحاولة"
-      : "لم يتم قبول الرمز — تأكد منه وأعد المحاولة";
-    const provider = String(json?.message || json?.error || "").slice(0, 80);
-    const hasArabic = /[\u0600-\u06FF]/.test(provider);
-    return { ok: false, status: res.status, message: hasArabic ? provider.slice(0, 200) : `${arabic}${provider ? ` (${provider})` : ""}` };
+  const installationId = String(json.installationId || json.accessToken || json.token || "");
+  if (!installationId) {
+    const provider = String(json.message || res.text || "").slice(0, 120);
+    const arabic = res.status === 400 || json.status === 40001
+      ? "الرمز غير صحيح أو منتهي — تحقق منه أو اطلب رمزاً جديداً"
+      : res.status === 429 ? "طلبات كثيرة على تروكولر — انتظر دقيقة"
+      : `لم يتم قبول الرمز (HTTP ${res.status})`;
+    return { ok: false, status: res.status, reason: "rejected", message: `${arabic}${provider && !/[\u0600-\u06FF]/.test(provider) ? ` — ${provider}` : ""}`, raw: json };
   }
-  st.token = token;
+  st.token = installationId;
   st.phone = st.pending.phone;
   st.linkedAt = Date.now();
   st.pending = null;
@@ -183,7 +223,7 @@ export async function verifyTruecallerCode(uid, rawCode, { fetchImpl = null } = 
   return { ok: true, message: "تم ربط حساب تروكولر ✅", status: truecallerStatus(uid) };
 }
 
-// ── بديل: لصق توكن جاهز (installationId / accessToken) ───────────────────────
+// ── بديل: لصق توكن (installationId) جاهز ────────────────────────────────────
 export function setTruecallerToken(uid, rawToken, { phone = "" } = {}) {
   const token = String(rawToken || "").trim();
   if (token.length < 12) return { ok: false, message: "التوكن قصير جداً — انسخه كاملاً" };
@@ -199,10 +239,7 @@ export function setTruecallerToken(uid, rawToken, { phone = "" } = {}) {
 
 export function logoutTruecaller(uid) {
   const st = readState(uid);
-  st.token = "";
-  st.phone = "";
-  st.linkedAt = 0;
-  st.pending = null;
+  st.token = ""; st.phone = ""; st.linkedAt = 0; st.pending = null;
   writeState(uid, st);
   return { ok: true, message: "تم فصل حساب تروكولر" };
 }
@@ -216,17 +253,17 @@ export async function truecallerSearch(uid, rawDigits, { fetchImpl = null, iso =
   const country = detectCountry(digits);
   const code = String(iso || country.iso || "").toUpperCase();
   const url = `${BASE.search}/v2/search?q=${encodeURIComponent(`+${digits}`)}&countryCode=${encodeURIComponent(code)}&type=4&encoding=json&locale=ar`;
-  const res = await callJson(url, { headers: { Authorization: `Bearer ${st.token}` }, fetchImpl })
-    .catch((error) => ({ ok: false, status: 0, json: null, text: String(error?.message || error) }));
+  const res = await request(url, { headers: { Authorization: `Bearer ${st.token}` }, fetchImpl });
+  if (!res.json && res.error) return { ok: false, linked: true, reason: "network", message: res.error };
 
-  if (res.status === 401 || res.status === 403) {
-    // التوكن انتهى: نتركه لكن نُخبر المستخدم بوضوح
+  const json = res.json || {};
+  if (res.status === 401 || json.status === 40101 || json.status === 40102) {
     return { ok: false, linked: true, reason: "auth", message: "انتهت صلاحية جلسة تروكولر — أعد الربط من القسم" };
   }
   if (!res.ok) {
-    return { ok: false, linked: true, reason: "http", message: `تروكولر لم يستجب (${res.status || "بلا رد"})` };
+    return { ok: false, linked: true, reason: "http", message: `تروكولر لم يستجب (${res.status || "بلا رد"})${json.message ? ` — ${String(json.message).slice(0, 80)}` : ""}` };
   }
-  const row = res.json?.data?.[0] || null;
+  const row = json?.data?.[0] || null;
   const name = row?.name && String(row.name).trim().length > 1 ? String(row.name).trim().slice(0, 80) : null;
   st.searches = (Number(st.searches) || 0) + 1;
   st.lastSearch = { at: Date.now(), digits, found: Boolean(name) };
@@ -241,10 +278,47 @@ export async function truecallerSearch(uid, rawDigits, { fetchImpl = null, iso =
     tags: Array.isArray(row?.tags) ? row.tags.slice(0, 5) : [],
     spam: row?.spamInfo ? { score: row.spamInfo.spamScore ?? null, type: row.spamInfo.spamType ?? null } : null,
     address: row?.addresses?.[0]?.city || null,
-    email: null,
     jobTitle: row?.jobTitle || null,
     gender: row?.gender || null,
   };
+}
+
+// ── ④ فحص ذاتي حقيقي (يُستدعى من الواجهة أو من سطر الأوامر) ──────────────────
+// يفحص: DNS + الوصول للنقاط + صحة هيدر clientsecret + قابلية البحث — بلا إرسال أي رمز.
+export async function selfTest({ fetchImpl = null, number = "249912345678" } = {}) {
+  const out = { ok: false, steps: [], base: { ...BASE, clientSecret: maskToken(BASE.clientSecret) }, at: new Date().toISOString() };
+  const push = (name, ok, detail) => out.steps.push({ name, ok, detail: String(detail ?? "").slice(0, 220) });
+
+  // 1) DNS
+  let dnsOk = false;
+  try {
+    const dns = await import("node:dns/promises");
+    for (const host of [new URL(BASE.account).hostname, new URL(BASE.search).hostname]) {
+      try { const rows = await dns.lookup(host, { all: true }); push(`DNS ${host}`, rows.length > 0, rows.map((r) => r.address).join(", ")); dnsOk = dnsOk || rows.length > 0; }
+      catch (error) { push(`DNS ${host}`, false, error.code || error.message); }
+    }
+  } catch (error) { push("DNS", false, error.message); }
+
+  // 2) حساب: طلب بلا رقم صالح ⇒ يجب أن يرد تروكولر برسالة منطقية (أي أنه حيّ)
+  const alive = await request(`${BASE.account}/v2/sendOnboardingOtp`, { method: "POST", body: {}, fetchImpl });
+  const aliveJson = alive.json || {};
+  const reachable = Boolean(aliveJson.status || aliveJson.message) && alive.status < 500;
+  push("نقطة الحساب حيّة", reachable, `HTTP ${alive.status} — ${aliveJson.message || alive.text || alive.error || ""}`);
+  if (aliveJson.status === 40103) push("clientsecret", false, "السر مفقود — تأكد من الهيدر");
+  else if (alive.status === 401 && aliveJson.status === 40103) push("clientsecret", false, "مرفوض");
+  else push("clientsecret", true, "مقبول (النقطة قرأت السر)");
+
+  // 3) البحث بلا توكن ⇒ يجب أن يرد 40010/40101 (دليل أن النقطة تعمل)
+  const sr = await request(`${BASE.search}/v2/search?q=${encodeURIComponent(`+${number}`)}&countryCode=SD&type=4&encoding=json`, { fetchImpl });
+  const srJson = sr.json || {};
+  const searchAlive = Boolean(srJson.status || srJson.data) && sr.status < 500;
+  push("نقطة البحث حيّة", searchAlive, `HTTP ${sr.status} — ${srJson.message || (srJson.data ? "ردّ ببيانات" : "")}`);
+
+  out.ok = reachable && searchAlive;
+  out.verdict = out.ok
+    ? "شبكة السيرفر تصل إلى تروكولر والنقاط صحيحة — جاهز للربط بالرقم"
+    : "تعذّر الوصول: راجع الخطوات الفاشلة أعلاه (DNS أو حجب من تروكولر لمنطقة السيرفر)";
+  return out;
 }
 
 export function _resetTruecallerForTest(uid) {

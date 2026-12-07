@@ -17,6 +17,7 @@ test("مسارات الويب آب: بحث + حالة تروكولر + دورة 
     "/api/my-msgs/truecaller/verify'",
     "/api/my-msgs/truecaller/token'",
     "/api/my-msgs/truecaller/logout'",
+    "/api/my-msgs/truecaller/selftest'",
     "/number-info-web.js'",
   ]) assert.ok(web.includes(route), `المسار مفقود: ${route}`);
   assert.match(web, /app\.post\('\/api\/my-msgs\/truecaller\/start',parseJson,guard/);
@@ -39,7 +40,7 @@ test("الواجهة تُركَّب داخل قسم رسائلي مع رقم ا�
   assert.match(myMsgs, /window\.NumberInfoUI\.mount/);
   assert.match(myMsgs, /mountNumberInfo\(\)/);
   const web = read("dist/webapp.mjs");
-  assert.match(web, /<script defer src="\/number-info-web\.js\?v=8\.67\.0"><\/script>/);
+  assert.match(web, /<script defer src="\/number-info-web\.js\?v=8\.68\.0"><\/script>/);
 });
 
 test("الواجهة: بطاقة بحث + تبويبا ربط (رمز/توكن) + مغلّف أمان", () => {
@@ -49,6 +50,8 @@ test("الواجهة: بطاقة بحث + تبويبا ربط (رمز/توكن) 
   assert.match(ui, /data-tc-tab="otp"/);
   assert.match(ui, /data-tc-tab="token"/);
   assert.match(ui, /ni-tc-verify|تحقق/);
+  assert.match(ui, /ni-tc-selftest/);
+  assert.match(ui, /فحص الاتصال/);
   // لا يكشف التوكن: يستخدم maskedToken
   assert.match(ui, /maskedToken/);
   // بلا موارد خارجية (iframe بلا شبكة)

@@ -169,8 +169,8 @@ test("تبويب «الشات» موجود ومربوط بالقسم", () => {
   assert.match(webapp, /<button class="tab" data-tab="chats">/);
   assert.match(webapp, /\"groups\",\"chats\",\"members\"/);
   assert.match(webapp, /TAB === "chats"\) return window\.ChatsUI/);
-  assert.match(webapp, /<script defer src="\/chats-web\.js\?v=8\.67\.0"/);
-  assert.match(webapp, /<script defer src="\/group-chat-web\.js\?v=8\.67\.0"/);
+  assert.match(webapp, /<script defer src="\/chats-web\.js\?v=8\.68\.0"/);
+  assert.match(webapp, /<script defer src="\/group-chat-web\.js\?v=8\.68\.0"/);
 });
 
 test("واجهة الشات: قائمة + إضافة برقم + اسم + تنزيل البروفايل", () => {
