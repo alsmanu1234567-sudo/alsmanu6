@@ -155,6 +155,31 @@ export async function startTruecallerLogin(uid, rawPhone, { fetchImpl = null, de
   const res = await request(`${BASE.account}/v2/sendOnboardingOtp`, { method: "POST", body, fetchImpl });
   if (!res.json && res.error) return { ok: false, reason: "network", message: res.error, triedUrl: `${BASE.account}/v2/sendOnboardingOtp` };
   const json = res.json || {};
+
+  // [TRUECALLER v8.70.0] تمييز صادق بين «أُرسل الرمز» و«تروكولر رفض».
+  // تروكولر يرجع status 20003 + requestId لكل رقم، لكن requestId يُنشأ أيضاً
+  // عند الفشل ⇒ لا نعدّ وجوده دليلاً على الإرسال.
+  const providerStatus = Number(json.status) || 0;
+  const REJECTED = {
+    20003: "تروكولر رفض إرسال الرمز (Verification failed) — حجب على مستوى حساب التطبيق/المنطقة، وليس خطأً في الرقم",
+    40003: "تروكولر يعتبر الرقم غير صالح للتحقق",
+    40012: "منطقة غير مسموحة لهذا الحساب",
+    40104: "سرّ التطبيق غير معروف لتروكولر",
+    429: "طلبات كثيرة على تروكولر — انتظر ثم أعد المحاولة",
+  };
+  if (providerStatus === 20003 || providerStatus === 40003 || providerStatus === 40012) {
+    // لا نحفظ pending: لا يوجد رمز في الطريق أصلاً
+    return {
+      ok: false,
+      reason: "provider-rejected",
+      providerStatus,
+      requestId: String(json.requestId || ""),
+      domain: String(json.domain || ""),
+      delivered: false,
+      message: REJECTED[providerStatus] || "تروكولر رفض إرسال الرمز",
+      hint: "هذا حجب من تروكولر لا من السيرفر ولا من الرقم. البديل الفوري: تبويب «لصق توكن» أو استعادة كود جلسة من تطبيق تروكولر على جوالك.",
+    };
+  }
   const requestId = String(json.requestId || json.installationId || json.token || "");
   if (!requestId) {
     const provider = String(json.message || json.error || res.text || "").slice(0, 120);
@@ -176,6 +201,8 @@ export async function startTruecallerLogin(uid, rawPhone, { fetchImpl = null, de
   writeState(uid, st);
   return {
     ok: true,
+    delivered: true,          // لم يصل هنا إلا إذا لم يرفض تروكولر
+    providerStatus,
     phone: parsed.e164,
     country: country.country,
     flag: country.flag,
@@ -340,7 +367,7 @@ export function importSessionCode(uid, rawCode) {
 
 // ── ④ فحص ذاتي حقيقي (يُستدعى من الواجهة أو من سطر الأوامر) ──────────────────
 // يفحص: DNS + الوصول للنقاط + صحة هيدر clientsecret + قابلية البحث — بلا إرسال أي رمز.
-export async function selfTest({ fetchImpl = null, number = "249912345678" } = {}) {
+export async function selfTest({ fetchImpl = null, number = "249912345678", probePhone = "" } = {}) {
   const out = { ok: false, steps: [], base: { ...BASE, clientSecret: maskToken(BASE.clientSecret) }, at: new Date().toISOString() };
   const push = (name, ok, detail) => out.steps.push({ name, ok, detail: String(detail ?? "").slice(0, 220) });
 
@@ -369,10 +396,24 @@ export async function selfTest({ fetchImpl = null, number = "249912345678" } = {
   const searchAlive = Boolean(srJson.status || srJson.data) && sr.status < 500;
   push("نقطة البحث حيّة", searchAlive, `HTTP ${sr.status} — ${srJson.message || (srJson.data ? "ردّ ببيانات" : "")}`);
 
-  out.ok = reachable && searchAlive;
-  out.verdict = out.ok
-    ? "شبكة السيرفر تصل إلى تروكولر والنقاط صحيحة — جاهز للربط بالرقم"
-    : "تعذّر الوصول: راجع الخطوات الفاشلة أعلاه (DNS أو حجب من تروكولر لمنطقة السيرفر)";
+  // 4) إثبات حقيقي: هل يقبل تروكولر إرسال رمز؟ (بلا رقم ⇒ نتحقق فقط من منطق الرفض)
+  let otpWorks = null;
+  if (typeof probePhone === "string" && probePhone) {
+    const probe = await startTruecallerLogin(`selftest-${Date.now()}`, probePhone, { fetchImpl });
+    otpWorks = Boolean(probe.delivered);
+    push("إرسال رمز فعلي", otpWorks, otpWorks ? "تروكولر قبل الإرسال" : `${probe.message || ""}${probe.providerStatus ? ` (status ${probe.providerStatus})` : ""}`);
+  } else {
+    const r = await request(`${BASE.account}/v2/sendOnboardingOtp`, { method: "POST", body: {}, fetchImpl });
+    push("إرسال رمز فعلي", false, "لم يُختبر — مرّر رقماً (probePhone) للتحقق الحقيقي");
+  }
+
+  out.ok = reachable && searchAlive && (otpWorks === null ? false : otpWorks);
+  out.otpDelivery = otpWorks;
+  out.verdict = !reachable || !searchAlive
+    ? "تعذّر الوصول: راجع الخطوات الفاشلة أعلاه (DNS أو حجب شبكي)"
+    : otpWorks
+      ? "كل شيء سليم: تروكولر يقبل إرسال الرموز لهذه المنطقة — جاهز للربط"
+      : "النقاط تعمل لكن تروكولر يرفض إرسال الرمز (حجب على مستوى حساب التطبيق). الربط بالرقم غير ممكن حالياً — استخدم «لصق توكن» أو «استعادة جلسة».";
   return out;
 }
 

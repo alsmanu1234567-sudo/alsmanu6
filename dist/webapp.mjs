@@ -589,7 +589,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   app.post('/api/my-msgs/truecaller/token',parseJson,guard(async(uid,req)=>myMsgsWeb().truecallerToken(uid,req.body||{})));
   app.post('/api/my-msgs/truecaller/logout',parseJson,guard(async(uid)=>myMsgsWeb().truecallerLogout(uid)));
   // [TRUECALLER v8.68.0] فحص ذاتي حيّ: DNS + حياة النقاط + قبول clientsecret — بلا إرسال أي رمز
-  app.get('/api/my-msgs/truecaller/selftest',guard(async()=>myMsgsWeb().truecallerSelfTest()));
+  app.get('/api/my-msgs/truecaller/selftest',guard(async(uid,req)=>myMsgsWeb().truecallerSelfTest(req.query?.probe||'')));
   // [TRUECALLER v8.69.0] تصدير/استعادة الجلسة ككود نصي (TC1-…)
   app.get('/api/my-msgs/truecaller/export',guard(async(uid)=>myMsgsWeb().truecallerExport(uid)));
   app.post('/api/my-msgs/truecaller/import',parseJson,guard(async(uid,req)=>myMsgsWeb().truecallerImport(uid,req.body||{})));
@@ -1994,11 +1994,11 @@ const HTML_PAGE = `<!DOCTYPE html>
 <script defer src="/sitegen-web.js"></script>
 <script defer src="/member-manager.js" onload="if (typeof TAB !== 'undefined' && TAB === 'members') render()"></script>
 <script defer src="/messages-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'messages') render()"></script>
-<script defer src="/number-info-web.js?v=8.69.0"></script>
-<script defer src="/my-msgs-web.js?v=8.69.0" onload="if (typeof TAB !== 'undefined' && TAB === 'mymsgs') render()"></script>
+<script defer src="/number-info-web.js?v=8.70.0"></script>
+<script defer src="/my-msgs-web.js?v=8.70.0" onload="if (typeof TAB !== 'undefined' && TAB === 'mymsgs') render()"></script>
 <script defer src="/ai-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'ai') render()"></script>
 <script defer src="/status-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'status') render()"></script>
-<script defer src="/auto-join-web.js?v=8.69.0" onload="if (typeof TAB !== 'undefined' && TAB === 'autoJoin') render()"></script>
+<script defer src="/auto-join-web.js?v=8.70.0" onload="if (typeof TAB !== 'undefined' && TAB === 'autoJoin') render()"></script>
 <script defer src="/auto-replies.js" onload="if (typeof TAB !== 'undefined' && TAB === 'replies') render()"></script>
 <style>
 :root{
@@ -3385,7 +3385,7 @@ async function delRule(){
 load();
 setInterval(()=>{if(!document.hidden)load()}, 30000);
 </script>
-<script defer src="/chats-web.js?v=8.69.0" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=8.69.0"></script>
+<script defer src="/chats-web.js?v=8.70.0" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
+<script defer src="/group-chat-web.js?v=8.70.0"></script>
 </body>
 </html>`;

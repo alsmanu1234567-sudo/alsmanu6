@@ -339,7 +339,19 @@
         const res = await api('/api/my-msgs/truecaller/start', { phoneNumber: val('#ni-tc-phone') });
         toast('📨 ' + (res.message || 'أُرسل الرمز'));
         await loadTc();
-      } catch (error) { toast('❌ ' + error.message); }
+      } catch (error) {
+        // [TRUECALLER v8.70.0] رفض المزوّد ⇒ نعرض السبب ونقترح البديل فوراً
+        toast('❌ ' + error.message);
+        const box = q('#ni-tc') || q('#ni-tc-selftest-out');
+        if (box) {
+          const warn = document.createElement('div');
+          warn.className = 'ni-warn';
+          warn.style.marginTop = '10px';
+          warn.innerHTML = `⚠️ ${esc(error.message)}<br><span style="opacity:.85">جرّب تبويب <b>«لصق توكن»</b> أو <b>«استعادة جلسة»</b> — الربط بالرقم محجوب من تروكولر مؤقتاً.</span>`;
+          box.appendChild(warn);
+        }
+        await loadTc();
+      }
       finally { btn.disabled = false; }
     });
 
@@ -411,8 +423,10 @@
       holder.innerHTML = '<div class="ni-busy"><span class="ni-spin"></span>جارٍ فحص DNS ونقاط تروكولر من السيرفر…</div>';
       box.appendChild(holder);
       try {
-        const r = await api('/api/my-msgs/truecaller/selftest');
+        const probe = state.tc?.status?.pending?.phone || val('#ni-tc-phone') || '';
+        const r = await api('/api/my-msgs/truecaller/selftest' + (probe ? '?probe=' + encodeURIComponent(probe) : ''));
         holder.innerHTML = `<div class="ni-st-head ${r.ok ? 'ok' : 'bad'}">${r.ok ? '✅' : '❌'} ${esc(r.verdict || '')}</div>
+          ${r.otpDelivery === false ? '<div class="ni-warn" style="margin-bottom:8px">🚫 تروكولر <b>لم يقبل إرسال رمز</b> فعلياً — الربط بالرقم متوقف من جهتهم. استخدم «لصق توكن» أو «استعادة جلسة».</div>' : ''}
           <div class="ni-st-rows">${(r.steps || []).map((st) => `<div class="ni-st-row"><span class="${st.ok ? 'ok' : 'bad'}">${st.ok ? '✓' : '✗'}</span><b>${esc(st.name)}</b><i dir="auto">${esc(st.detail)}</i></div>`).join('')}</div>
           <div class="ni-hint">النقاط: <code dir="ltr">${esc(r.base?.account || '')}</code> · <code dir="ltr">${esc(r.base?.search || '')}</code></div>`;
       } catch (error) {

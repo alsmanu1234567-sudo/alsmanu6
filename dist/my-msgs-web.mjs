@@ -100,9 +100,9 @@ export function createMyMsgsWebService({getUser,inMemoryDB,metaAiImage=null,pair
   if(!res.ok)throw Error(res.message||'الكود غير صالح');
   return res;
  }
- async function truecallerSelfTest(){
+ async function truecallerSelfTest(probe=''){
   const {selfTest}=await truecallerMod();
-  return selfTest({});
+  return selfTest({probePhone:String(probe||'')});
  }
  async function truecallerLogout(uid){
   const {logoutTruecaller}=await truecallerMod();

@@ -28,10 +28,11 @@ test("بدء الربط: يطلب رمزاً ويرفع المرحلة الوس�
     seenUrl = url;
     seenBody = init.body;
     assert.equal(init.headers.clientsecret, EXPECT_SECRET); // الهيدر الإلزامي
-    return jsonRes({ status: 20003, message: "Verification failed", domain: "noneu", requestId: "req-abc-123" });
+    return jsonRes({ status: 0, message: "otp sent", requestId: "req-abc-123" });
   };
   const res = await startTruecallerLogin(UID, "+249912345678", { fetchImpl });
   assert.equal(res.ok, true);
+  assert.equal(res.delivered, true);   // إقرار صريح بالإرسال
   assert.equal(res.needsCode, true);
   assert.match(seenUrl, /\/v2\/sendOnboardingOtp$/);
   // التدفّق الصحيح يرسل الجزء الوطني + رمز الدولة منفصلين (كما يفعل العميل الرسمي)
@@ -61,7 +62,7 @@ test("بدء الربط: رفض تروكولر يُمرَّر كرسالة وا�
 });
 
 test("التحقق بالرمز: رمز خطأ يُرفض ولا يُربط", async () => {
-  await startTruecallerLogin(UID, "+249912345678", { fetchImpl: async () => jsonRes({ status: 20003, requestId: "req-2" }) });
+  await startTruecallerLogin(UID, "+249912345678", { fetchImpl: async () => jsonRes({ status: 0, requestId: "req-2" }) });
   const res = await verifyTruecallerCode(UID, "0000", { fetchImpl: async () => jsonRes({ message: "invalid" }, 400) });
   assert.equal(res.ok, false);
   assert.match(res.message, /غير صحيح|منتهي/);
@@ -69,7 +70,7 @@ test("التحقق بالرمز: رمز خطأ يُرفض ولا يُربط", as
 });
 
 test("التحقق بالرمز: رمز صحيح ⇒ ربط + توكن مقنّع", async () => {
-  await startTruecallerLogin(UID, "+249912345678", { fetchImpl: async () => jsonRes({ status: 20003, requestId: "req-3" }) });
+  await startTruecallerLogin(UID, "+249912345678", { fetchImpl: async () => jsonRes({ status: 0, requestId: "req-3" }) });
   const res = await verifyTruecallerCode(UID, " ١٢٣٤٥٦ ", {
     fetchImpl: async (url, init) => {
       assert.match(url, /\/v1\/verifyOnboardingOtp$/);
@@ -164,7 +165,7 @@ test("maskToken لا يكشف أكثر من 4 محارف من كل طرف", () =
 
 test("[v8.68.1] الرمز الحرفي-الرقمي يُمرَّر كما هو ولا يُفلتَر", async () => {
   const uid = `tc-alpha-${Date.now()}`;
-  await startTruecallerLogin(uid, "+249114375739", { fetchImpl: async () => jsonRes({ status: 20003, requestId: "req-alpha" }) });
+  await startTruecallerLogin(uid, "+249114375739", { fetchImpl: async () => jsonRes({ status: 0, requestId: "req-alpha" }) });
   let sentToken = null;
   const res = await verifyTruecallerCode(uid, " Kgv-LW7 ", {
     fetchImpl: async (_url, init) => {
@@ -179,7 +180,7 @@ test("[v8.68.1] الرمز الحرفي-الرقمي يُمرَّر كما هو 
 
 test("[v8.68.1] الرمز القصير جداً يُرفض محلياً بلا طلب شبكة", async () => {
   const uid = `tc-short-${Date.now()}`;
-  await startTruecallerLogin(uid, "+249114375739", { fetchImpl: async () => jsonRes({ status: 20003, requestId: "req-short" }) });
+  await startTruecallerLogin(uid, "+249114375739", { fetchImpl: async () => jsonRes({ status: 0, requestId: "req-short" }) });
   let called = false;
   const res = await verifyTruecallerCode(uid, "12", { fetchImpl: async () => { called = true; return jsonRes({}); } });
   assert.equal(res.ok, false);
@@ -190,10 +191,37 @@ test("[v8.68.1] الرمز القصير جداً يُرفض محلياً بلا 
 
 test("[v8.68.1] رفض 401 من المزوّد يصل مع نصه لا رسالة عامة", async () => {
   const uid = `tc-401-${Date.now()}`;
-  await startTruecallerLogin(uid, "+249114375739", { fetchImpl: async () => jsonRes({ status: 20003, requestId: "req-401" }) });
+  await startTruecallerLogin(uid, "+249114375739", { fetchImpl: async () => jsonRes({ status: 0, requestId: "req-401" }) });
   const res = await verifyTruecallerCode(uid, "KgvLW7", { fetchImpl: async () => jsonRes({ status: 40101, message: "Invalid credentials" }, 401) });
   assert.equal(res.ok, false);
   assert.equal(res.status, 401);
   assert.match(res.message, /Invalid credentials/);
+  _resetTruecallerForTest(uid);
+});
+
+test("[v8.70.0] 20003 = رفض صريح: لا نعدّه نجاحاً ولا نحفظ pending", async () => {
+  const uid = `tc-reject-${Date.now()}`;
+  _resetTruecallerForTest(uid);
+  const res = await startTruecallerLogin(uid, "+249114375739", {
+    fetchImpl: async () => jsonRes({ status: 20003, message: "Verification failed", domain: "noneu", requestId: "r-1" }),
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.reason, "provider-rejected");
+  assert.equal(res.delivered, false);
+  assert.equal(res.providerStatus, 20003);
+  assert.match(res.message, /رفض إرسال الرمز/);
+  assert.ok(res.hint);                                  // يوجّه للبديل
+  assert.equal(truecallerStatus(uid).pending, null);    // لا رمز في الطريق
+  _resetTruecallerForTest(uid);
+});
+
+test("[v8.70.0] 40003 رقم غير صالح للتحقق — رفض لا نجاح", async () => {
+  const uid = `tc-40003-${Date.now()}`;
+  const res = await startTruecallerLogin(uid, "+249114375739", {
+    fetchImpl: async () => jsonRes({ status: 40003, message: "Invalid phone number" }),
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.providerStatus, 40003);
+  assert.match(res.message, /غير صالح/);
   _resetTruecallerForTest(uid);
 });
