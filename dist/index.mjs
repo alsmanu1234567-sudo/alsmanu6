@@ -298862,12 +298862,43 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
         // ── [NUMBER-INFO v8.67.0] «معلومات الرقم»: الاسم + الدولة + واتساب + تروكولر ──
         const _niCmd = String(myS.numberInfoCmd || "/من");
         if ((myS.numberInfoEnabled ?? true) && _niCmd && trimmed.startsWith(_niCmd)) {
-          const _niArg = trimmed.slice(_niCmd.length).trim();
+          let _niArg = trimmed.slice(_niCmd.length).trim();
+          // [NUMBER-INFO v8.76.0] 🎯 ردّ على رسالة أي شخص بـ /من بلا رقم ⇒ نأخذ رقم المرسل
+          // من سياق الرسالة (participant / remoteJid) ونحوّله لصيغة تروكولر (+E164).
+          let _niFromReply = null;
+          if (!_niArg) {
+            try {
+              const _ctx = msg.message?.extendedTextMessage?.contextInfo
+                || msg.message?.imageMessage?.contextInfo
+                || msg.message?.videoMessage?.contextInfo
+                || msg.message?.documentMessage?.contextInfo
+                || msg.message?.stickerMessage?.contextInfo
+                || {};
+              const _quotedParticipant = _ctx.participant || _ctx.remoteJid || null;
+              let _targetJid = _quotedParticipant;
+              // في الخاص: الردّ على رسالة الشخص ⇒ العدد هو remoteJid للمحادثة
+              if (!_targetJid && _ctx.quotedMessage) _targetJid = jid;
+              if (!_targetJid && _ctx.quotedMessage) _targetJid = String(jid || "").split("@")[0] + "@s.whatsapp.net";
+              if (_targetJid && String(_targetJid).includes("@s.whatsapp.net")) {
+                _niFromReply = String(_targetJid).split("@")[0].replace(/\D/g, "");
+              } else if (_targetJid && String(_targetJid).includes("@lid")) {
+                // معرّفات LID الجديدة: نحاول استخراج الرقم من participantAlt / senderPn
+                const _alt = _ctx.participantAlt || _ctx.senderPn || msg.key?.participantAlt || msg.key?.senderPn || "";
+                if (_alt) _niFromReply = String(_alt).split("@")[0].replace(/\D/g, "");
+              }
+              if (_niFromReply && _niFromReply.length >= 7) {
+                // صيغة تروكولر: دولي بلا + (249114375739) — يُضاف + داخلياً
+                _niArg = `+${_niFromReply}`;
+              }
+            } catch { }
+          }
           const _niNum = _niArg.match(/^\+?[\d\s()\-٠-٩۰-۹]{6,20}$/);
           if (!_niNum) {
-            await activeSock.sendMessage(jid, { text: `🛰️ *معلومات الرقم*\nأرسل: \`${_niCmd} +الرمز الدولة والرقم\`\nمثال: \`${_niCmd} +249912345678\` أو \`${_niCmd} 0912345678\`` });
+            await activeSock.sendMessage(jid, { text: `🛰️ *معلومات الرقم*\n\n① اكتب الرقم مباشرة:\n\`${_niCmd} +249912345678\`\n\n② أو **ردّ على رسالة أي شخص** واكتب:\n\`${_niCmd}\`\nوسآخذ رقمه تلقائياً وأبحث عنه في تروكولر.` });
           } else {
-            try { await activeSock.sendMessage(jid, { text: "🛰️ جارٍ التحليل…" }); } catch {}
+            try {
+              await activeSock.sendMessage(jid, { text: `🛰️ جارٍ التحليل…${_niFromReply ? `\n📱 الرقم من الرسالة المردود عليها: +${_niFromReply}` : ""}` });
+            } catch {}
             try {
               const { buildNumberInfo, formatReportForWhatsApp } = await import("./lib/number-info.mjs");
               const _uidStr = String(userId);
