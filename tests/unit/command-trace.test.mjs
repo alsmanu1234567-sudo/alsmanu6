@@ -83,3 +83,35 @@ test("التشخيص يعرض الأثر عبر lastCommands", async () => {
     assert.equal(snap.lastCommands[0].text, ".امر4");
   } finally { d.close(); }
 });
+
+test("أثر mainHandler يكشف أن التنفيذ بدأ وانتهى ومدّته", async () => {
+  const { getHandlerFact, _resetHandlerFactForTest } = await import("../../engine/msg-pipeline.mjs");
+  _resetHandlerFactForTest();
+  const ev = new EventEmitter();
+  const sock = { ev, sendMessage: async () => {} };
+  const uid = `${UID}-fact`;
+  setupMsgPipeline(sock, uid, async () => {}, async () => { await new Promise((r) => setTimeout(r, 15)); });
+  ev.emit("messages.upsert", { type: "notify", messages: [cmdMessage(".بدء", "CMD-F")] });
+  await new Promise((r) => setTimeout(r, 80));
+  const fact = getHandlerFact();
+  assert.equal(fact.uid, uid);
+  assert.equal(fact.ok, true);
+  assert.ok(fact.ms >= 10, `المدة ${fact.ms}`);
+  assert.equal(fact.error, null);
+  teardown(uid);
+});
+
+test("فشل mainHandler يُسجَّل بخطئه في أثر المعالج", async () => {
+  const { getHandlerFact, _resetHandlerFactForTest } = await import("../../engine/msg-pipeline.mjs");
+  _resetHandlerFactForTest();
+  const ev = new EventEmitter();
+  const sock = { ev, sendMessage: async () => {} };
+  const uid = `${UID}-fact-err`;
+  setupMsgPipeline(sock, uid, async () => {}, async () => { throw new Error("عطل في المعالج"); });
+  ev.emit("messages.upsert", { type: "notify", messages: [cmdMessage(".عطل", "CMD-FE")] });
+  await new Promise((r) => setTimeout(r, 60));
+  const fact = getHandlerFact();
+  assert.equal(fact.ok, false);
+  assert.match(fact.error, /عطل في المعالج/);
+  teardown(uid);
+});

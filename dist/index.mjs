@@ -296089,6 +296089,7 @@ let _pipelineSetup    = null;
 let _fwApplyFn        = null;
 let _pipelineStats = null;
 let _pipelineCmdTrace = null; // [CMD-HEALTH v8.66.0] أثر آخر الأوامر ونتيجتها
+let _pipelineHandlerFact = null; // [CMD-HEALTH v8.66.0] هل بدأ mainHandler فعلاً؟
 let _pipelineTeardown = null; // [PIPELINE-FIX v2] إلغاء مهام المستخدم عند قطع الاتصال
 let _pipelineTeardownSocket = null; // [SOCKET-LIFECYCLE] تنظيف مهام سوكت واحد فقط
 async function _ensurePipeline() {
@@ -296100,6 +296101,7 @@ async function _ensurePipeline() {
   _pipelineSetup    = pipelineMod.setupMsgPipeline;
   _pipelineStats    = pipelineMod.getPipelineStats;
   _pipelineCmdTrace = pipelineMod.getCommandTrace;
+  _pipelineHandlerFact = pipelineMod.getHandlerFact;
   _fwApplyFn        = fwMod.applyForwardRules;
   _pipelineTeardown = pipelineMod.teardown; // [PIPELINE-FIX v2]
   _pipelineTeardownSocket = pipelineMod.teardownSocket; // [SOCKET-LIFECYCLE]
@@ -333330,7 +333332,7 @@ var developerConsole;
 try {
   const { createDeveloperWeb } = await import("./developer-web.mjs");
   const { createDiagnostics } = await import("../services/developer/diagnostics.mjs");
-  const diagnostics = createDiagnostics({pipeline:()=>_pipelineStats?.() || null,lastCommands:()=>_pipelineCmdTrace?.() || null,connections:()=>({sessions:inMemoryDB.sessions.size})});
+  const diagnostics = createDiagnostics({pipeline:()=>_pipelineStats?.() || null,lastCommands:()=>_pipelineCmdTrace?.() || null,lastHandler:()=>_pipelineHandlerFact?.() || null,connections:()=>({sessions:inMemoryDB.sessions.size})});
   const { createAdminService } = await import("../services/developer/admin.mjs");
   init_text_editor();init_ai_manager();
   const { createSiteGenWebService } = await import("./sitegen-web.mjs");

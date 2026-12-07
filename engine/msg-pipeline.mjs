@@ -140,7 +140,7 @@ function _execCommandDirect(sock, userId, msg, applyForward, mainHandler, socket
     else _cmdInflight.set(userId, n);
   };
   // لا تُحرّر الخانة بالوقت وحده: المهمة قد تظل تعمل في الخلفية.
-  _processMsg(sock, userId, msg, applyForward, mainHandler).catch(() => {}).finally(done);
+  return _processMsg(sock, userId, msg, applyForward, mainHandler).catch((err) => { throw err; }).finally(done);
 }
 
 // ══════════════════════════════════════════════════════════════════
@@ -319,6 +319,24 @@ function _traceCommand(entry) {
   while (_cmdTrace.length > CMD_TRACE_MAX) _cmdTrace.shift();
 }
 
+// [CMD-HEALTH v8.66.0] نتيجة تنفيذ الأمر داخل mainHandler: هل بدأ العمل فعلاً؟
+// نُسجّل «بداية/نهاية/فشل» بلا نص الرسالة الكامل، ونتيحها للتشخيص.
+let _handlerFact = null;
+export function noteHandlerStart(uid, stage = "mainHandler") {
+  _handlerFact = { uid: String(uid), stage, startedAt: Date.now(), endedAt: 0, ok: null, error: null };
+  return _handlerFact;
+}
+export function noteHandlerEnd(uid, error = null) {
+  if (!_handlerFact || _handlerFact.uid !== String(uid)) _handlerFact = { uid: String(uid), stage: "mainHandler", startedAt: Date.now() };
+  _handlerFact.endedAt = Date.now();
+  _handlerFact.ms = _handlerFact.endedAt - (_handlerFact.startedAt || _handlerFact.endedAt);
+  _handlerFact.ok = !error;
+  _handlerFact.error = error ? String(error?.message || error).slice(0, 300) : null;
+  return _handlerFact;
+}
+export function getHandlerFact() { return _handlerFact; }
+export function _resetHandlerFactForTest() { _handlerFact = null; }
+
 export function getCommandTrace(limit = 15) {
   const n = Math.max(1, Math.min(CMD_TRACE_MAX, Number(limit) || 15));
   return _cmdTrace.slice(-n).reverse();
@@ -393,8 +411,12 @@ async function _processMsg(sock, userId, msg, applyForward, mainHandler) {
   try { await applyForward(guardedSock, msg); }
   catch (err) { _logHandlerError(userId, 'applyForward', err); }
   if (generation !== getMessageCutoff(userId) || !isMessageAfterCutoff(userId, msg)) return;
-  try { await mainHandler(msg, userId, guardedSock); }
-  catch (err) { _logHandlerError(userId, 'mainHandler', err); }
+  try {
+    noteHandlerStart(userId);
+    await mainHandler(msg, userId, guardedSock);
+    noteHandlerEnd(userId);
+  }
+  catch (err) { noteHandlerEnd(userId, err); _logHandlerError(userId, 'mainHandler', err); }
 }
 
 // ── إحصائيات ─────────────────────────────────────────────────────
