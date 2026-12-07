@@ -408,6 +408,12 @@
         </div>
 
         <div class="gg-grid">
+          <!-- [PRESENCE v8.66.0] «متصل دائماً»: يمنع ظهور «آخر ظهور…» للناس -->
+          <div class="gg-card" id="ggPresenceCard">
+            <h3>🟢 متصل دائماً <span class="gg-tag">حضور</span></h3>
+            <div class="mut">عند التشغيل يبقى رقمك «متاح» في واتساب فلا يرى من يراسلك «آخر ظهور…» ولا «غير متصل». الإعداد يخصّ حسابك كله، وليس هذه المجموعة.</div>
+            <div id="ggPresenceBody"><div class="mut">جارٍ التحميل…</div></div>
+          </div>
           <div class="gg-card gg-members-card">
             <button class="gg-members-toggle" id="ggMembersToggle" type="button" aria-expanded="false">
               <span class="gg-members-title">👥 أعضاء المجموعة</span>
@@ -850,8 +856,47 @@
     if (!membersOpen) close();
   }
 
+  // ═══ [PRESENCE v8.66.0] بطاقة «متصل دائماً» — تُحمَّل وتُحفَظ مستقلة عن إعدادات المجموعة ═══
+  function wirePresence(root) {
+    const box = root.querySelector("#ggPresenceBody");
+    if (!box) return;
+    const paint = (data) => {
+      const p = data.presence || {};
+      const rt = data.runtime || {};
+      const running = Boolean(rt.enabled);
+      const sentInfo = rt.sends ? `<span class="gg-tag">أُرسلت ${esc(rt.sends)} مرة</span>` : "";
+      const err = rt.error ? `<div class="mut" style="color:#ff9b9b">آخر خطأ: ${esc(rt.error)}</div>` : "";
+      const noSock = data.connected === false ? `<div class="mut" style="color:#ffd479">الرقم غير متصل الآن — ستُطبَّق الميزة تلقائياً عند عودة الاتصال.</div>` : "";
+      box.innerHTML = `
+        ${toggleRow("alwaysOnline", "متصل دائماً", "إخفاء «آخر ظهور» بإبقاء الحالة متاحة باستمرار", running || p.alwaysOnline)}
+        <div class="gg-row"><div><b>تجديد الحضور كل (ثانية)</b><small>بين 20 و300 — الافتراضي 45</small></div>
+          <input class="gg-in" id="ggOnlineSec" style="width:84px" type="number" min="20" max="300" value="${esc(p.refreshSec || 45)}"></div>
+        <div class="gg-actions"><button class="gg-btn" id="ggSaveOnline">حفظ الحضور</button> ${sentInfo}</div>
+        ${noSock}${err}
+        <div class="mut" style="font-size:11.5px;opacity:.85">ملاحظة صادقة: واتساب لا يسمح بإخفاء «متصل الآن» مع إظهار «آخر ظهور» — التشغيل يجعل الحالة «متاح دائماً»، وهو الأقرب المتاح لحجب آخر ظهور.</div>`;
+      box.querySelectorAll("[data-toggle]").forEach((input) => {
+        input.addEventListener("change", async () => {
+          try {
+            const res = await api("/api/fw/presence", { alwaysOnline: input.checked, refreshSec: Number(box.querySelector("#ggOnlineSec")?.value) || undefined });
+            paint(res);
+            toast(input.checked ? "✅ صار رقمك متصلاً دائماً" : "تم إيقاف «متصل دائماً»");
+          } catch (error) { toast("❌ " + error.message); input.checked = !input.checked; }
+        });
+      });
+      const saveBtn = box.querySelector("#ggSaveOnline");
+      if (saveBtn) saveBtn.addEventListener("click", async () => {
+        try {
+          const res = await api("/api/fw/presence", { alwaysOnline: Boolean(box.querySelector('[data-toggle="alwaysOnline"]')?.checked), refreshSec: Number(box.querySelector("#ggOnlineSec")?.value) || undefined });
+          paint(res); toast("✅ تم حفظ إعداد الحضور");
+        } catch (error) { toast("❌ " + error.message); }
+      });
+    };
+    api("/api/fw/presence").then(paint).catch((error) => { box.innerHTML = `<div class="mut">❌ ${esc(error.message)}</div>`; });
+  }
+
   function bind(body) {
     wireMembers(body);
+    wirePresence(body);
     body.querySelectorAll("[data-toggle]").forEach((input) => {
       input.addEventListener("change", async () => {
         try {

@@ -18,6 +18,7 @@ import { applyPairingLifecyclePatch } from "./pairing-lifecycle.mjs";
 import { applyAutoJoinPatch } from "./auto-join.mjs";   // [AUTO-JOIN v8.56.0] توصيل محرّك الانضمام بالباندل
 import { applyReceiptsWire } from "./receipts-wire.mjs";   // [RECEIPTS v8.57.0] إيصالات واتساب الحقيقية
 import { applyChatsWire } from "./chats-wire.mjs";         // [CHATS v8.58.0] سجل السوكت الحيّ للمحادثات الفردية
+import { applyPresenceWire } from "./presence-wire.mjs";   // [PRESENCE v8.66.0] «متصل دائماً» في قسم الحماية
 import { startMemoryGuard, readMemoryLimitMb, heapFlagsForLimit } from "./memory-guard.mjs";
 import {
   getExternalDepsDir,
@@ -299,6 +300,14 @@ async function main() {
     else ok("سجل السوكت الحيّ موصول مسبقاً");
   } catch (error) {
     wrn(`تعذّر توصيل سجل السوكت الحيّ: ${error.message}`);
+  }
+  // [PRESENCE] «متصل دائماً»: يلزم وصل الباندل بسجل السوكت الحيّ وإعداد الحماية
+  try {
+    const presenceWire = applyPresenceWire(BASE_DIR);
+    if (presenceWire.changed) ok("تم توصيل «متصل دائماً»: إخفاء آخر ظهور يعمل تلقائياً");
+    else ok("«متصل دائماً» موصول مسبقاً");
+  } catch (error) {
+    wrn(`تعذّر توصيل «متصل دائماً»: ${error.message}`);
   }
   // [NODE19-COMPAT] ترقيع توافق الباندل مع Node 18/19 تلقائياً قبل التشغيل
   try {

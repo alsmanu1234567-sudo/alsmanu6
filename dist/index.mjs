@@ -66,6 +66,8 @@ import * as _chatInteractMod from "./lib/chat-interact.mjs"; // CHAT_INTERACT_V1
 import * as _autoJoinRT from "../services/wa-auto-join-runtime.mjs"; // AUTO_JOIN_PATCH_V1 الانضمام التلقائي للمجموعات
 import * as _receiptsMod from "./lib/receipts.mjs"; // RECEIPTS_WIRE_V1 علامات صح حقيقية من واتساب
 import * as _liveSocksMod from "./lib/live-socks.mjs"; // CHATS_WIRE_V1 سوكتات حيّة للمحادثات الفردية
+import * as _presenceMod from "./lib/always-online.mjs"; // PRESENCE_WIRE_V1 «متصل دائماً»
+import * as _guardMod from "../services/group-guard.mjs"; // PRESENCE_WIRE_V1 قراءة إعداد الحضور المحفوظ
 try { globalThis.__CHATLOG__ = _chatLogMod; } catch { }
 // [v8.53.0] مُعرّف واحد لسجل المحادثة: كل رسالة (واردة أو صادرة) تُخزَّن وتُقرأ
 // بمُعرّف المالك نفسه، فلا تختفي رسائل الأعضاء.
@@ -296086,6 +296088,7 @@ const setupMsgPipeline_registered = new Set(); // [PIPELINE-FIX]
 let _pipelineSetup    = null;
 let _fwApplyFn        = null;
 let _pipelineStats = null;
+let _pipelineCmdTrace = null; // [CMD-HEALTH v8.66.0] أثر آخر الأوامر ونتيجتها
 let _pipelineTeardown = null; // [PIPELINE-FIX v2] إلغاء مهام المستخدم عند قطع الاتصال
 let _pipelineTeardownSocket = null; // [SOCKET-LIFECYCLE] تنظيف مهام سوكت واحد فقط
 async function _ensurePipeline() {
@@ -296096,6 +296099,7 @@ async function _ensurePipeline() {
   ]);
   _pipelineSetup    = pipelineMod.setupMsgPipeline;
   _pipelineStats    = pipelineMod.getPipelineStats;
+  _pipelineCmdTrace = pipelineMod.getCommandTrace;
   _fwApplyFn        = fwMod.applyForwardRules;
   _pipelineTeardown = pipelineMod.teardown; // [PIPELINE-FIX v2]
   _pipelineTeardownSocket = pipelineMod.teardownSocket; // [SOCKET-LIFECYCLE]
@@ -296375,6 +296379,13 @@ function registerMessageHandler(sock, userId) {
     // [CHATS v8.58.0] سجل السوكت الحيّ لكل مستخدم ⇒ الإرسال الفردي يعمل حتى
     // لمن أُضيف برقمه قبل أول رسالة. Map بحد 200 فلا تسريب ذاكرة.
     try { _liveSocksMod.rememberSock(String(userId), sock); } catch { }
+    // [PRESENCE_WIRE_V1] نوصل الوحدة بمصادرها (idempotent: الكائنات عامة، والكتابة مرة واحدة)
+    try {
+      globalThis.__PRESENCE_CFG__ = globalThis.__PRESENCE_CFG__ || ((uid) => _guardMod.getPresenceConfig(uid));
+      globalThis.__LIVE_SOCK_FOR_UID__ = globalThis.__LIVE_SOCK_FOR_UID__ || ((uid) => _liveSocksMod.sockForUid(uid));
+      // الإعداد محفوظ ⇒ يُطبَّق بمجرد توفّر السوكت (بعد إعادة التشغيل أيضاً)
+      _presenceMod.autoApplyForUser({ uid: String(userId), sock });
+    } catch { }
 
     globalThis.__WA_RAW_TAP__ = (tapSock, tapUserId, messages, type) => {
       const uid = String(tapUserId || userId);
@@ -333319,7 +333330,7 @@ var developerConsole;
 try {
   const { createDeveloperWeb } = await import("./developer-web.mjs");
   const { createDiagnostics } = await import("../services/developer/diagnostics.mjs");
-  const diagnostics = createDiagnostics({pipeline:()=>_pipelineStats?.() || null,connections:()=>({sessions:inMemoryDB.sessions.size})});
+  const diagnostics = createDiagnostics({pipeline:()=>_pipelineStats?.() || null,lastCommands:()=>_pipelineCmdTrace?.() || null,connections:()=>({sessions:inMemoryDB.sessions.size})});
   const { createAdminService } = await import("../services/developer/admin.mjs");
   init_text_editor();init_ai_manager();
   const { createSiteGenWebService } = await import("./sitegen-web.mjs");

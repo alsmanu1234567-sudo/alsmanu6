@@ -300,6 +300,31 @@ function _logHandlerError(userId, stage, err) {
 }
 export function getProcessingErrors() { return _handlerErrors; }
 
+// ── [CMD-HEALTH v8.66.0] أثر آخر الأوامر ─────────────────────────
+// «البوت لا يرد» بلا أثر يعني إحدى ثلاث: لم يُستدعَ mainHandler، أو رفض الأمر
+// صامتاً، أو رُمي خطأ مُبتلع. نحتفظ بحلقة صغيرة من آخر الأوامر ونتيجتها.
+const _cmdTrace = [];
+const CMD_TRACE_MAX = 40;
+let _cmdSeq = 0;
+
+function _textOf(msg) {
+  try {
+    const m = msg?.message || {};
+    return String(m.conversation || m.extendedTextMessage?.text || m.imageMessage?.caption || m.videoMessage?.caption || "").slice(0, 80);
+  } catch { return ""; }
+}
+
+function _traceCommand(entry) {
+  _cmdTrace.push({ seq: ++_cmdSeq, at: Date.now(), ...entry });
+  while (_cmdTrace.length > CMD_TRACE_MAX) _cmdTrace.shift();
+}
+
+export function getCommandTrace(limit = 15) {
+  const n = Math.max(1, Math.min(CMD_TRACE_MAX, Number(limit) || 15));
+  return _cmdTrace.slice(-n).reverse();
+}
+export function _resetCommandTraceForTest() { _cmdTrace.length = 0; _cmdSeq = 0; }
+
 // ── التوجيه الداخلي ──────────────────────────────────────────────
 
 function _routeMessage(sock, userId, msg, type, isNewsletter, applyForward, mainHandler, socketId = _socketId(sock)) {
@@ -315,7 +340,14 @@ function _routeMessage(sock, userId, msg, type, isNewsletter, applyForward, main
   // لا يمكن لأي تراكم رسائل أو مستخدمين آخرين أن يمنع أمرك من التنفيذ
   if (type === "notify" && msg.key?.fromMe) {
     _stats.commands++; us.commands++;
-    _execCommandDirect(sock, userId, msg, applyForward, mainHandler, socketId);
+    // [CMD-HEALTH v8.66.0] نسجّل ما وصل وننتظر نتيجة mainHandler (بلا حجب التوجيه)
+    const t0 = Date.now();
+    const entry = { jid, id: String(msg.key?.id || ""), text: _textOf(msg) };
+    const traced = Promise.resolve(_execCommandDirect(sock, userId, msg, applyForward, mainHandler, socketId));
+    traced.then(
+      () => _traceCommand({ ...entry, ok: true, ms: Date.now() - t0 }),
+      (err) => _traceCommand({ ...entry, ok: false, ms: Date.now() - t0, error: String(err?.message || err).slice(0, 200) })
+    ).catch(() => {});
     return;
   }
 

@@ -193,6 +193,36 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     return { ...rest, cards, cardVersion: Date.now() };
   };
   app.get('/groups-guard-web.js', (_req, res) => { res.setHeader('Content-Type', 'application/javascript; charset=utf-8'); res.setHeader('Cache-Control', 'no-store'); res.end(readFileSync(fileURLToPath(new URL("../public/groups-guard-web.js", import.meta.url)))); });
+  // ═══ [PRESENCE v8.66.0] «متصل دائماً» — إعداد الحساب (ليس المجموعة) ═══
+  const presenceSock = (uid) => {
+    try {
+      const bot = globalThis.bot || null;
+      const live = globalThis.__WA_LIVE_SOCK__;
+      if (typeof live === "function") {
+        const found = live(String(uid), null);
+        if (found?.sendPresenceUpdate) return found;
+      }
+      const st = bot?.sessions?.get?.(String(uid)) || null;
+      if (st?.sock?.sendPresenceUpdate) return st.sock;
+    } catch { }
+    return null;
+  };
+  app.get('/api/fw/presence', guard(async (uid) => {
+    const presenceModule = await import("./lib/always-online.mjs");
+    const phoneNumber = String(globalThis.__WA_ACTIVE_NUMBER__?.(String(uid)) || "");
+    return { presence: groupGuard.getPresenceConfig(uid), runtime: presenceModule.alwaysOnlineStatus({ uid: String(uid), phoneNumber }), connected: Boolean(presenceSock(uid)) };
+  }));
+  app.post('/api/fw/presence', parseJson, guard(async (uid, req) => {
+    const presenceModule = await import("./lib/always-online.mjs");
+    const body = req.body || {};
+    const next = groupGuard.setPresenceConfig(uid, {
+      alwaysOnline: "alwaysOnline" in body ? Boolean(body.alwaysOnline) : undefined,
+      refreshSec: "refreshSec" in body ? body.refreshSec : undefined,
+    });
+    const phoneNumber = String(globalThis.__WA_ACTIVE_NUMBER__?.(String(uid)) || "");
+    presenceModule.applyAlwaysOnline({ uid: String(uid), phoneNumber, sock: presenceSock(String(uid)), enabled: next.alwaysOnline, refreshSec: next.refreshSec });
+    return { presence: next, runtime: presenceModule.alwaysOnlineStatus({ uid: String(uid), phoneNumber }), connected: Boolean(presenceSock(uid)) };
+  }));
   app.get('/api/fw/groups/guard', guard(async (uid, req) => {
     const groupId = guardGroupId(req);
     return { groupId, config: publicGuardConfig(groupGuard.getGroupConfig(uid, groupId)), warnings: groupGuard.listWarnings(uid, groupId), kicked: groupGuard.listKicked(uid, groupId), stats: groupGuard.getGuardStats(uid, groupId), audit: groupGuard.listAudit(uid, groupId, 40), commands: groupGuard.commandsCatalog() };
@@ -1953,7 +1983,7 @@ const HTML_PAGE = `<!DOCTYPE html>
 <script defer src="/my-msgs-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'mymsgs') render()"></script>
 <script defer src="/ai-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'ai') render()"></script>
 <script defer src="/status-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'status') render()"></script>
-<script defer src="/auto-join-web.js?v=8.65.0" onload="if (typeof TAB !== 'undefined' && TAB === 'autoJoin') render()"></script>
+<script defer src="/auto-join-web.js?v=8.66.0" onload="if (typeof TAB !== 'undefined' && TAB === 'autoJoin') render()"></script>
 <script defer src="/auto-replies.js" onload="if (typeof TAB !== 'undefined' && TAB === 'replies') render()"></script>
 <style>
 :root{
@@ -3340,7 +3370,7 @@ async function delRule(){
 load();
 setInterval(()=>{if(!document.hidden)load()}, 30000);
 </script>
-<script defer src="/chats-web.js?v=8.65.0" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=8.65.0"></script>
+<script defer src="/chats-web.js?v=8.66.0" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
+<script defer src="/group-chat-web.js?v=8.66.0"></script>
 </body>
 </html>`;

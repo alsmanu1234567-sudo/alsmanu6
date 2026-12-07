@@ -447,6 +447,31 @@ export function persist(userId) {
   );
 }
 
+// ═══ [PRESENCE v8.66.0] «متصل دائماً» — إعداد على مستوى الحساب (لا مجموعة) ═══
+// يُحفظ في جذر حالة المستخدم: presence = { alwaysOnline, refreshSec }
+export function getPresenceConfig(userId) {
+  const state = getState(userId);
+  const saved = state.presence && typeof state.presence === "object" ? state.presence : {};
+  return {
+    alwaysOnline: Boolean(saved.alwaysOnline),
+    refreshSec: Math.max(20, Math.min(300, Number(saved.refreshSec) || 45)),
+    updatedAt: Number(saved.updatedAt) || 0,
+  };
+}
+
+export function setPresenceConfig(userId, patch = {}) {
+  const state = getState(userId);
+  const cur = getPresenceConfig(userId);
+  const next = {
+    alwaysOnline: "alwaysOnline" in patch ? Boolean(patch.alwaysOnline) : cur.alwaysOnline,
+    refreshSec: "refreshSec" in patch ? Math.max(20, Math.min(300, Number(patch.refreshSec) || 45)) : cur.refreshSec,
+    updatedAt: Date.now(),
+  };
+  state.presence = next;
+  persist(userId);
+  return getPresenceConfig(userId);
+}
+
 export function getGroupConfig(userId, groupJid) {
   const state = getState(userId);
   const saved = state.groups[groupJid] || {};
