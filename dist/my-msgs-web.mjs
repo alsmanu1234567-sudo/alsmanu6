@@ -88,6 +88,18 @@ export function createMyMsgsWebService({getUser,inMemoryDB,metaAiImage=null,pair
   if(!res.ok)throw Error(res.message||'التوكن غير صالح');
   return res;
  }
+ async function truecallerExport(uid){
+  const {exportSessionCode}=await truecallerMod();
+  const code=exportSessionCode(String(uid));
+  if(!code)throw Error('لا توجد جلسة محفوظة لتصديرها — اربط الحساب أولاً');
+  return {code};
+ }
+ async function truecallerImport(uid,input={}){
+  const {importSessionCode}=await truecallerMod();
+  const res=importSessionCode(String(uid),input.code||'');
+  if(!res.ok)throw Error(res.message||'الكود غير صالح');
+  return res;
+ }
  async function truecallerSelfTest(){
   const {selfTest}=await truecallerMod();
   return selfTest({});
@@ -101,5 +113,5 @@ export function createMyMsgsWebService({getUser,inMemoryDB,metaAiImage=null,pair
   const report=await numberInfo(uid,phone,input);
   return {text:formatReportForWhatsApp(report),report};
  }
- return {overview,feature,custom,remove,group,pairing,reactCopy,reactCopyDiag,groups,aiImage,numberInfo,numberInfoText,truecallerOverview,truecallerStart,truecallerVerify,truecallerToken,truecallerLogout,truecallerSelfTest};
+ return {overview,feature,custom,remove,group,pairing,reactCopy,reactCopyDiag,groups,aiImage,numberInfo,numberInfoText,truecallerOverview,truecallerStart,truecallerVerify,truecallerToken,truecallerLogout,truecallerSelfTest,truecallerExport,truecallerImport};
 }

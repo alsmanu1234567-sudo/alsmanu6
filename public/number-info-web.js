@@ -102,6 +102,16 @@
           <button class="ni-btn alt" id="ni-tc-refresh" type="button">↻ تحديث الحالة</button>
           <button class="ni-btn danger" id="ni-tc-logout" type="button">فصل الحساب</button>
         </div>
+        <div class="ni-sess">
+          <div class="ni-sess-head">🔐 نسخة الجلسة ككود</div>
+          <p class="ni-hint">احفظ هذا الكود في مكان آمن. يستعيد الجلسة على أي سيرفر أو بعد إعادة التثبيت — بلا رقم وبلا رمز تحقق.</p>
+          <div class="ni-row">
+            <button class="ni-btn alt" id="ni-sess-export" type="button">⤓ استخراج كود الجلسة</button>
+            <button class="ni-btn alt" id="ni-sess-copy" type="button" hidden>⧉ نسخ</button>
+          </div>
+          <textarea class="ni-input ni-textarea" id="ni-sess-out" readonly hidden dir="ltr" placeholder="سيظهر الكود هنا"></textarea>
+          <p class="ni-hint">داخل واتساب: <code dir="ltr">/جلسة تصدير</code> يعطيك نفس الكود، و<code dir="ltr">/جلسة استعادة &lt;الكود&gt;</code> يستعيده.</p>
+        </div>
       </div>`;
     }
     if (status?.pending) {
@@ -123,6 +133,7 @@
       <div class="ni-tabs" role="tablist">
         <button class="ni-tab is-on" data-tc-tab="otp" type="button">رمز التحقق</button>
         <button class="ni-tab" data-tc-tab="token" type="button">لصق توكن</button>
+        <button class="ni-tab" data-tc-tab="restore" type="button">استعادة جلسة</button>
       </div>
       <div class="ni-tc-body" data-tc-body="otp">
         <div class="ni-row">
@@ -134,6 +145,11 @@
       <div class="ni-tc-body" data-tc-body="token" hidden>
         <textarea class="ni-input ni-textarea" id="ni-tc-token" placeholder="الصق installationId أو accessToken" dir="ltr"></textarea>
         <div class="ni-row"><button class="ni-btn" id="ni-tc-save" type="button">حفظ التوكن</button></div>
+      </div>
+      <div class="ni-tc-body" data-tc-body="restore" hidden>
+        <p class="ni-hint">الصق كود الجلسة الذي حصلت عليه سابقاً من <code dir="ltr">/جلسة تصدير</code> أو من هذه البطاقة.</p>
+        <textarea class="ni-input ni-textarea" id="ni-sess-in" placeholder="TC1-…" dir="ltr"></textarea>
+        <div class="ni-row"><button class="ni-btn" id="ni-sess-import" type="button">استعادة الجلسة</button></div>
       </div>
     </div>`;
   }
@@ -224,6 +240,8 @@
       .ni-tab{background:#111a25;border:1px solid #22303f;color:var(--mut);border-radius:9px;padding:7px 13px;cursor:pointer;font:inherit;font-size:12.5px}
       .ni-tab.is-on{background:#16283a;color:var(--txt);border-color:#2d4a63}
       .ni-busy{display:flex;align-items:center;gap:10px;color:var(--acc);font-size:13px}
+      .ni-sess{margin-top:12px;padding-top:12px;border-top:1px dashed #24384d}
+      .ni-sess-head{font-size:12.5px;font-weight:700;margin-bottom:4px;color:#9d8bff}
       .ni-selftest{margin-top:11px;border:1px solid #1d2a3a;border-radius:12px;padding:11px;background:#0a1119}
       .ni-st-head{font-size:12.5px;font-weight:700;margin-bottom:8px}
       .ni-st-head.ok{color:#31d0aa}.ni-st-head.bad{color:#ff9d9d}
@@ -346,6 +364,33 @@
       btn.disabled = true;
       try { await api('/api/my-msgs/truecaller/token', { token: val('#ni-tc-token') }); toast('✅ حُفظ التوكن'); await loadTc(); }
       catch (error) { toast('❌ ' + error.message); }
+      finally { btn.disabled = false; }
+    });
+
+    q('#ni-sess-export')?.addEventListener('click', async (event) => {
+      const btn = event.currentTarget;
+      btn.disabled = true;
+      try {
+        const r = await api('/api/my-msgs/truecaller/export');
+        const out = q('#ni-sess-out');
+        out.hidden = false; out.value = r.code;
+        q('#ni-sess-copy').hidden = false;
+        toast('🔐 كود الجلسة جاهز');
+      } catch (error) { toast('❌ ' + error.message); }
+      finally { btn.disabled = false; }
+    });
+    q('#ni-sess-copy')?.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(q('#ni-sess-out').value); toast('📋 نُسخ الكود'); }
+      catch { toast('انسخه يدوياً من الصندوق'); }
+    });
+    q('#ni-sess-import')?.addEventListener('click', async (event) => {
+      const btn = event.currentTarget;
+      btn.disabled = true;
+      try {
+        await api('/api/my-msgs/truecaller/import', { code: val('#ni-sess-in') });
+        toast('✅ استُعيدت الجلسة');
+        await loadTc();
+      } catch (error) { toast('❌ ' + error.message); }
       finally { btn.disabled = false; }
     });
 

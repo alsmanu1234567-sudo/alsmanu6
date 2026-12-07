@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ربط تروكولر — معاينة حيّة</title>
+<style>
+:root{--bg:#070b10;--card:#0f1620;--line:#1d2836;--txt:#dbe6f2;--mut:#8494a8;--acc:#31d0aa;--acc2:#7b6cff;--bad:#ff8f9e}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(80% 60% at 80% 0%,#12203310,#070b10 60%);color:var(--txt);font-family:'Segoe UI',Tahoma,system-ui,sans-serif;padding:18px;min-height:100vh}
+.wrap{max-width:840px;margin:0 auto;display:grid;gap:14px}
+.hero{border:1px solid var(--line);border-radius:20px;padding:20px;background:linear-gradient(135deg,#0e1b28,#131126);position:relative;overflow:hidden}
+.hero:before{content:'';position:absolute;inset:0;background-image:linear-gradient(#31d0aa0d 1px,transparent 1px),linear-gradient(90deg,#31d0aa0d 1px,transparent 1px);background-size:26px 26px;mask-image:radial-gradient(70% 90% at 15% 5%,#000,transparent)}
+.hero h1{margin:0 0 6px;font-size:21px}
+.hero p{margin:0;color:var(--mut);font-size:12.5px;line-height:1.85;max-width:66ch}
+.card{background:linear-gradient(180deg,#111a25,#0d131b);border:1px solid var(--line);border-radius:16px;padding:16px}
+.card h2{margin:0 0 10px;font-size:15px;display:flex;align-items:center;gap:8px}
+.card h2:after{content:'';flex:1;height:1px;background:linear-gradient(90deg,var(--line),transparent)}
+label{display:block;font-size:12px;color:var(--mut);margin:10px 0 5px}
+input,textarea,select{width:100%;background:#080d14;border:1px solid #24384d;border-radius:11px;padding:12px 13px;color:var(--txt);font:inherit;font-size:15px;transition:.18s}
+input:focus,textarea:focus{outline:none;border-color:var(--acc);box-shadow:0 0 0 3px #31d0aa22}
+textarea{min-height:96px;resize:vertical;font-family:ui-monospace,Menlo,monospace;font-size:12.5px}
+button{border:0;border-radius:11px;padding:12px 18px;font:inherit;font-weight:700;cursor:pointer;color:#04110d;background:linear-gradient(135deg,#3ae0b6,#31d0aa);box-shadow:0 8px 22px #31d0aa22;transition:.18s}
+button:hover{transform:translateY(-1px)}
+button:disabled{opacity:.5;cursor:progress;transform:none}
+button.alt{background:#18222f;color:var(--txt);border:1px solid #26374a;box-shadow:none}
+button.danger{background:#2a1520;color:var(--bad);border:1px solid #4a2230;box-shadow:none}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center}
+.hint{color:var(--mut);font-size:11.5px;line-height:1.8;margin:8px 0 0}
+.status{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:700}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--acc);box-shadow:0 0 0 4px #31d0aa22;animation:p 2s infinite}
+.dot.amber{background:#f6c352;box-shadow:0 0 0 4px #f6c35222}
+.dot.off{background:#59677a;box-shadow:none;animation:none}
+.dot.bad{background:#ff6b7d;box-shadow:0 0 0 4px #ff6b7d22}
+@keyframes p{50%{box-shadow:0 0 0 8px #31d0aa0f}}
+.pill{font-size:11px;padding:4px 10px;border-radius:999px;background:#16283a;border:1px solid #2d4a63;color:#9fd9ff}
+.code-in{letter-spacing:.2em;text-align:center;font-family:ui-monospace,Menlo,monospace;font-size:18px}
+.log{border:1px solid var(--line);border-radius:12px;background:#070c12;padding:11px;font-family:ui-monospace,Menlo,monospace;font-size:11.5px;line-height:1.7;max-height:230px;overflow:auto;white-space:pre-wrap;direction:ltr;text-align:left;color:#9fb3c8}
+.log .ok{color:#31d0aa}.log .bad{color:#ff8f9e}.log .warn{color:#f6c352}
+.busy{display:flex;gap:9px;align-items:center;color:var(--acc);font-size:12.5px}
+.spin{width:15px;height:15px;border-radius:50%;border:2px solid #31d0aa33;border-top-color:var(--acc);animation:s .8s linear infinite}
+@keyframes s{to{transform:rotate(360deg)}}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+@media(max-width:640px){.grid2{grid-template-columns:1fr}}
+.tabs{display:flex;gap:6px;margin:12px 0 6px;flex-wrap:wrap}
+.tab{background:#111a25;border:1px solid #22303f;color:var(--mut);border-radius:9px;padding:8px 14px;cursor:pointer;font:inherit;font-size:12.5px;font-weight:600}
+.tab.is-on{background:#16283a;color:var(--txt);border-color:#2d4a63}
+.result{background:#0a1119;border:1px solid #1b2735;border-radius:12px;padding:12px;font-size:12.5px;line-height:1.9}
+.result b{color:#fff}
+</style></head>
+<body>
+<div class="wrap">
+  <div class="hero">
+    <h1>🔗 ربط تروكولر — معاينة حيّة</h1>
+    <p>هذه الصفحة موصولة بالسيرفر فعلياً: كتابة الرقم تُرسل طلباً حقيقياً لتروكولر، والرمز يُتحقَّق منه على مزوّد تروكولر مباشرة. الجلسة تُحفظ في ملف على السيرفر — ويمكنك استخراجها ككود للاستعادة لاحقاً.</p>
+  </div>
+
+  <div class="card">
+    <div class="status" id="st-line"><span class="dot off"></span><span id="st-text">جارٍ قراءة الحالة…</span></div>
+    <div class="hint" id="st-detail"></div>
+    <div class="row">
+      <button class="alt" id="btn-selftest" type="button">🩺 فحص الاتصال بتروكولر</button>
+      <button class="alt" id="btn-refresh" type="button">↻ تحديث</button>
+    </div>
+  </div>
+
+  <div class="card" id="auth-card">
+    <h2>🔐 الحساب</h2>
+    <div class="tabs">
+      <button class="tab is-on" data-tab="otp" type="button">رمز التحقق</button>
+      <button class="tab" data-tab="token" type="button">لصق توكن</button>
+      <button class="tab" data-tab="restore" type="button">استعادة جلسة</button>
+    </div>
+
+    <div data-body="otp">
+      <label>رقم الهاتف (بصيغة دولية)</label>
+      <input id="in-phone" placeholder="+249114375739" dir="ltr" autocomplete="tel">
+      <div class="row"><button id="btn-send" type="button">📨 إرسال رمز التحقق</button></div>
+      <div id="code-box" hidden>
+        <label>رمز التحقق (6 محارف — حروف وأرقام)</label>
+        <input class="code-in" id="in-code" placeholder="KgvLW7" maxlength="10" dir="ltr" autocapitalize="characters" spellcheck="false" autocomplete="one-time-code">
+        <div class="row"><button id="btn-verify" type="button">✓ تأكيد الرمز</button></div>
+        <p class="hint" id="code-hint"></p>
+      </div>
+    </div>
+
+    <div data-body="token" hidden>
+      <label>installationId / accessToken</label>
+      <textarea id="in-token" placeholder="الصق التوكن هنا" dir="ltr"></textarea>
+      <div class="row"><button id="btn-token" type="button">حفظ التوكن</button></div>
+    </div>
+
+    <div data-body="restore" hidden>
+      <label>كود الجلسة (TC1-…)</label>
+      <textarea id="in-restore" placeholder="TC1-…" dir="ltr"></textarea>
+      <div class="row"><button id="btn-restore" type="button">استعادة الجلسة</button></div>
+      <p class="hint">تحصل على الكود من زر «استخراج كود الجلسة» أو بأمر <code dir="ltr">/جلسة تصدير</code> في واتساب.</p>
+    </div>
+  </div>
+
+  <div class="card" id="sess-card" hidden>
+    <h2>💾 جلسة محفوظة</h2>
+    <div class="result" id="sess-info"></div>
+    <div class="row">
+      <button class="alt" id="btn-export" type="button">⤓ استخراج كود الجلسة</button>
+      <button class="alt" id="btn-copy" type="button" hidden>⧉ نسخ الكود</button>
+      <button class="danger" id="btn-logout" type="button">فصل الحساب</button>
+    </div>
+    <textarea id="out-code" readonly hidden dir="ltr" placeholder="سيظهر الكود هنا"></textarea>
+    <p class="hint">افتح ملف الجلسة مباشرة: <code dir="ltr">bot-data/truecaller/preview-user.json</code></p>
+  </div>
+
+  <div class="card">
+    <h2>🛰️ جرّب معلومات الرقم</h2>
+    <label>رقم للبحث</label>
+    <input id="in-lookup" placeholder="+249114375739" dir="ltr">
+    <div class="row"><button id="btn-lookup" type="button">تحليل الرقم</button></div>
+    <div id="lookup-out" style="margin-top:10px"></div>
+  </div>
+
+  <div class="card">
+    <h2>📜 سجل العمليات الحقيقي</h2>
+    <div class="log" id="log">جاهز.</div>
+  </div>
+</div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const api = async (path, body) => {
+  const res = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok || json.error) throw Error(json.error || ('HTTP ' + res.status));
+  return json;
+};
+const log = (msg, kind) => {
+  const box = $('#log');
+  const t = new Date().toLocaleTimeString('ar-EG', { hour12: false });
+  box.innerHTML += `<div class="${kind || ''}">[${t}] ${String(msg).replace(/</g, '&lt;')}</div>`;
+  box.scrollTop = box.scrollHeight;
+};
+const toast = (m) => log(m);
+
+async function loadStatus() {
+  try {
+    const r = await api('/api/my-msgs/truecaller');
+    const st = r.status || {};
+    const dotCls = st.linked ? '' : st.pending ? 'amber' : 'off';
+    $('#st-line').innerHTML = `<span class="dot ${dotCls}"></span><span>${st.linked ? 'مربوط ✅' : st.pending ? 'بانتظار الرمز' : 'غير مربوط'}</span>`;
+    $('#st-detail').textContent = st.linked ? `الرقم ${st.phone} · التوكن ${st.maskedToken} · بحث ${st.searches}` : st.pending ? `أُرسل رمز إلى ${st.pending.phone}` : 'ابدأ بإدخال رقمك';
+    $('#sess-card').hidden = !st.linked;
+    if (st.linked) $('#sess-info').innerHTML = `الرقم: <b dir="ltr">${st.phone || '—'}</b><br>التوكن: <b dir="ltr">${st.maskedToken}</b><br>عمليات بحث: <b>${st.searches}</b>`;
+    $('#code-box').hidden = !st.pending;
+    if (st.pending) $('#code-hint').textContent = 'الطلب حيّ — أدخل الرمز فوراً قبل انتهاء 10 دقائق.';
+    return st;
+  } catch (e) { log('❌ ' + e.message, 'bad'); }
+}
+
+async function send() {
+  const btn = $('#btn-send'); btn.disabled = true;
+  log('→ إرسال طلب رمز إلى ' + $('#in-phone').value);
+  try {
+    const r = await api('/api/my-msgs/truecaller/start', { phoneNumber: $('#in-phone').value });
+    log('✅ ' + r.message, 'ok');
+    log('   domain=' + (r.domain || '-') + ' method=' + (r.method || '-'));
+    await loadStatus();
+    $('#in-code').focus();
+  } catch (e) { log('❌ ' + e.message, 'bad'); }
+  finally { btn.disabled = false; }
+}
+
+async function verify() {
+  const btn = $('#btn-verify'); btn.disabled = true;
+  log('→ التحقق من الرمز…');
+  try {
+    const r = await api('/api/my-msgs/truecaller/verify', { code: $('#in-code').value });
+    log('✅ ' + r.message, 'ok');
+    log('   التوكن المحفوظ: ' + (r.status?.maskedToken || ''), 'ok');
+    await loadStatus();
+  } catch (e) { log('❌ ' + e.message, 'bad'); }
+  finally { btn.disabled = false; }
+}
+
+async function selftest() {
+  const btn = $('#btn-selftest'); btn.disabled = true;
+  log('→ فحص DNS والنقاط…');
+  try {
+    const r = await api('/api/my-msgs/truecaller/selftest');
+    for (const s of r.steps || []) log(`  ${s.ok ? '✓' : '✗'} ${s.name} — ${s.detail}`, s.ok ? 'ok' : 'bad');
+    log((r.ok ? '✅ ' : '❌ ') + r.verdict, r.ok ? 'ok' : 'bad');
+  } catch (e) { log('❌ ' + e.message, 'bad'); }
+  finally { btn.disabled = false; }
+}
+
+async function exportCode() {
+  log('→ استخراج كود الجلسة…');
+  try {
+    const r = await api('/api/my-msgs/truecaller/export');
+    $('#out-code').hidden = false; $('#out-code').value = r.code; $('#btn-copy').hidden = false;
+    log('✅ كود الجلسة جاهز (' + r.code.length + ' محرف)', 'ok');
+  } catch (e) { log('❌ ' + e.message, 'bad'); }
+}
+
+async function lookup() {
+  const out = $('#lookup-out');
+  out.innerHTML = '<div class="busy"><span class="spin"></span>جارٍ التحليل…</div>';
+  log('→ بحث عن ' + $('#in-lookup').value);
+  try {
+    const r = await api('/api/my-msgs/number-info?number=' + encodeURIComponent($('#in-lookup').value));
+    out.innerHTML = `<div class="result">
+      <div style="font-size:17px;font-weight:700" dir="ltr">${r.pretty}</div>
+      <div>الاسم: <b>${r.name ? r.name.value + ' — ' + r.name.sourceLabel : 'لا يوجد اسم'}</b></div>
+      <div>الدولة: <b>${r.country.flag} ${r.country.name}</b> · نوع الخط: <b>${r.line.label}</b></div>
+      <div>واتساب: <b>${r.whatsapp.exists === null ? 'لم يُتحقق' : r.whatsapp.exists ? 'مسجّل' : 'غير مسجّل'}</b></div>
+      <div>تروكولر: <b>${r.truecaller.linked ? (r.truecaller.found ? 'وجد اسماً' : 'لا اسم') : 'غير مربوط'}</b></div>
+      <div>الثقة: <b>${r.confidence.label}</b> (${r.confidence.score}%)</div>
+    </div>`;
+    log('✅ نتيجة: ' + (r.name ? r.name.value : 'لا اسم'), r.name ? 'ok' : 'warn');
+  } catch (e) { out.innerHTML = `<div class="result" style="color:#ff8f9e">❌ ${e.message}</div>`; log('❌ ' + e.message, 'bad'); }
+}
+
+document.querySelectorAll('[data-tab]').forEach((tab) => tab.addEventListener('click', () => {
+  document.querySelectorAll('[data-tab]').forEach((t) => t.classList.toggle('is-on', t === tab));
+  document.querySelectorAll('[data-body]').forEach((b) => { b.hidden = b.dataset.body !== tab.dataset.tab; });
+}));
+
+$('#btn-send').addEventListener('click', send);
+$('#btn-verify').addEventListener('click', verify);
+$('#btn-selftest').addEventListener('click', selftest);
+$('#btn-refresh').addEventListener('click', loadStatus);
+$('#btn-export').addEventListener('click', exportCode);
+$('#btn-copy').addEventListener('click', async () => { try { await navigator.clipboard.writeText($('#out-code').value); log('📋 نُسخ', 'ok'); } catch { log('انسخه يدوياً'); } });
+$('#btn-logout').addEventListener('click', async () => { if (!confirm('فصل الحساب؟')) return; try { await api('/api/my-msgs/truecaller/logout', {}); log('تم الفصل', 'warn'); await loadStatus(); } catch (e) { log('❌ ' + e.message, 'bad'); } });
+$('#btn-token').addEventListener('click', async () => { try { const r = await api('/api/my-msgs/truecaller/token', { token: $('#in-token').value }); log('✅ ' + r.message, 'ok'); await loadStatus(); } catch (e) { log('❌ ' + e.message, 'bad'); } });
+$('#btn-restore').addEventListener('click', async () => { try { const r = await api('/api/my-msgs/truecaller/import', { code: $('#in-restore').value }); log('✅ ' + r.message, 'ok'); await loadStatus(); } catch (e) { log('❌ ' + e.message, 'bad'); } });
+$('#btn-lookup').addEventListener('click', lookup);
+$('#in-code').addEventListener('keydown', (e) => { if (e.key === 'Enter') verify(); });
+$('#in-phone').addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); });
+loadStatus().then(() => log('الصفحة جاهزة — اكتب رقماً واضغط إرسال', 'ok'));
+</script>
+</body></html>

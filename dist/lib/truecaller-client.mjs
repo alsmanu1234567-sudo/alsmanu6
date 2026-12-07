@@ -286,6 +286,58 @@ export async function truecallerSearch(uid, rawDigits, { fetchImpl = null, iso =
   };
 }
 
+// ── ③.٥ تصدير/استعادة الجلسة ككود نصي ───────────────────────────────────────
+// يفيدك في: نقل الجلسة لجهاز/سيرفر آخر، أخذ نسخة احتياطية، أو إعادة ربط
+// بعد حذف الملفات — بلا الحاجة لرقم ورمز من جديد.
+// الصيغة:  TC1-<base64url(JSON{v,phone,linkedAt,token})>-<4 محارف تحقّق>
+// لا يحتوي كلمة مرور ولا رمز تحقق؛ يحتوي installationId فقط.
+const CODE_PREFIX = "TC1";
+const CMAC_SALT = "tc-session-v1";
+
+function checksum(text) {
+  // FNV-1a مزدوج — كافٍ لكشف الخطأ عند اللصق، وليس تشفيراً
+  let h1 = 0x811c9dc5, h2 = 0x01000193;
+  const src = `${CMAC_SALT}|${text}`;
+  for (let i = 0; i < src.length; i++) {
+    const c = src.charCodeAt(i);
+    h1 ^= c; h1 = Math.imul(h1, 0x01000193) >>> 0;
+    h2 = (h2 + c * (i + 7)) >>> 0; h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+  }
+  return ((h1 ^ h2) >>> 0).toString(36).slice(0, 4).toUpperCase().padStart(4, "0");
+}
+
+export function exportSessionCode(uid) {
+  const st = readState(uid);
+  if (!st.token) return "";
+  const payload = { v: 1, phone: st.phone || "", linkedAt: Number(st.linkedAt) || 0, token: st.token };
+  const b64 = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  return `${CODE_PREFIX}-${b64}-${checksum(b64)}`;
+}
+
+export function importSessionCode(uid, rawCode) {
+  const code = String(rawCode || "").trim().replace(/\s+/g, "");
+  if (!code) return { ok: false, message: "الصق كود الجلسة أولاً" };
+  const parts = code.split("-");
+  if (parts.length < 3 || parts[0].toUpperCase() !== CODE_PREFIX) {
+    return { ok: false, message: "صيغة الكود غير صحيحة — يجب أن يبدأ بـ TC1-" };
+  }
+  const given = parts[parts.length - 1].toUpperCase();
+  const b64 = parts.slice(1, parts.length - 1).join("-");
+  if (checksum(b64) !== given) return { ok: false, message: "الكود تالف أو منسوخ ناقصاً — انسخه كاملاً" };
+  let payload;
+  try { payload = JSON.parse(Buffer.from(b64, "base64url").toString("utf8")); }
+  catch { return { ok: false, message: "تعذّر قراءة محتوى الكود" }; }
+  const token = String(payload?.token || "");
+  if (token.length < 12) return { ok: false, message: "الكود لا يحتوي جلسة صالحة" };
+  const st = readState(uid);
+  st.token = token;
+  st.phone = String(payload.phone || st.phone || "").slice(0, 20);
+  st.linkedAt = Number(payload.linkedAt) || Date.now();
+  st.pending = null;
+  writeState(uid, st);
+  return { ok: true, message: "تم استعادة الجلسة ✅", status: truecallerStatus(uid) };
+}
+
 // ── ④ فحص ذاتي حقيقي (يُستدعى من الواجهة أو من سطر الأوامر) ──────────────────
 // يفحص: DNS + الوصول للنقاط + صحة هيدر clientsecret + قابلية البحث — بلا إرسال أي رمز.
 export async function selfTest({ fetchImpl = null, number = "249912345678" } = {}) {

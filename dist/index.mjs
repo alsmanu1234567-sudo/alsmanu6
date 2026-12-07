@@ -298816,6 +298816,49 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
           return; // [DISPATCH-FIX]
         }
         // ─── ستيكر (تحويل صورة → webp) ────────────────────────
+        // ── [TRUECALLER-SESSION v8.69.0] ربط/تصدير/استعادة جلسة تروكولر من واتساب ──
+        // أوامر المالك فقط (fromMe): أخذ نسخة الجلسة ككود، أو استعادتها على سيرفر آخر.
+        if (msg.key?.fromMe && /^\/جلسة(\s|$)/.test(trimmed)) {
+          try {
+            const _tcSess = await import("./lib/truecaller-client.mjs");
+            const _sub = trimmed.replace(/^\/جلسة\s*/, "").trim();
+            if (/^(تصدير|اخرج|خروج|export)$/i.test(_sub)) {
+              const _code = _tcSess.exportSessionCode(String(userId));
+              if (!_code) {
+                await activeSock.sendMessage(jid, { text: "⚠️ لا توجد جلسة تروكولر محفوظة لتصديرها. اربط الحساب أولاً من قسم رسائلي في الويب آب." });
+              } else {
+                const _st = _tcSess.truecallerStatus(String(userId));
+                await activeSock.sendMessage(jid, {
+                  text: `🔐 *كود جلسة تروكولر*\n\n\`${_code}\`\n\nالرقم: ${_st.phone || "—"}\nالتوكن: ${_st.maskedToken}\n\nاحفظه في مكان آمن واستعمله بـ:\n\`/جلسة استعادة <الكود>\``,
+                });
+              }
+            } else if (/^(حالة|status)$/i.test(_sub) || !_sub) {
+              const _st = _tcSess.truecallerStatus(String(userId));
+              await activeSock.sendMessage(jid, {
+                text: [
+                  "🔗 *جلسة تروكولر*",
+                  `الحالة: ${_st.linked ? "مربوطة ✅" : "غير مربوطة ❌"}`,
+                  _st.linked ? `الرقم: ${_st.phone || "—"}` : null,
+                  _st.linked ? `التوكن: ${_st.maskedToken}` : null,
+                  `عمليات البحث: ${_st.searches}`,
+                  "",
+                  "الأوامر:",
+                  "`/جلسة تصدير` — يعطيك كود النسخة",
+                  "`/جلسة استعادة <الكود>` — يستعيدها",
+                ].filter(Boolean).join("\n"),
+              });
+            } else if (/^استعادة\s+(.+)$/i.test(_sub)) {
+              const _codeIn = _sub.replace(/^استعادة\s+/i, "").trim();
+              const _res = _tcSess.importSessionCode(String(userId), _codeIn);
+              await activeSock.sendMessage(jid, { text: _res.ok ? "✅ تم استعادة جلسة تروكولر — جرّب `/من <رقم>` الآن" : `❌ ${_res.message}` });
+            } else {
+              await activeSock.sendMessage(jid, { text: "الأوامر:\n`/جلسة` — الحالة\n`/جلسة تصدير` — كود النسخة\n`/جلسة استعادة <الكود>` — استعادة" });
+            }
+          } catch (_tcSessErr) {
+            try { await activeSock.sendMessage(jid, { text: `❌ ${String(_tcSessErr?.message || _tcSessErr).slice(0, 140)}` }); } catch {}
+          }
+          return;
+        }
         // ── [NUMBER-INFO v8.67.0] «معلومات الرقم»: الاسم + الدولة + واتساب + تروكولر ──
         const _niCmd = String(myS.numberInfoCmd || "/من");
         if ((myS.numberInfoEnabled ?? true) && _niCmd && trimmed.startsWith(_niCmd)) {
