@@ -40,7 +40,7 @@ test("الواجهة تُركَّب داخل قسم رسائلي مع رقم ا�
   assert.match(myMsgs, /window\.NumberInfoUI\.mount/);
   assert.match(myMsgs, /mountNumberInfo\(\)/);
   const web = read("dist/webapp.mjs");
-  assert.match(web, /<script defer src="\/number-info-web\.js\?v=8\.70\.0"><\/script>/);
+  assert.match(web, /<script defer src="\/number-info-web\.js\?v=8\.71\.0"><\/script>/);
 });
 
 test("الواجهة: بطاقة بحث + تبويبا ربط (رمز/توكن) + مغلّف أمان", () => {

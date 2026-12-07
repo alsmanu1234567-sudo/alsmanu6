@@ -23,6 +23,9 @@ import { normalizePhone, detectCountry, normalizeDigits } from "./number-intel.m
 
 const BASE = {
   account: process.env.TRUECALLER_ACCOUNT_BASE || "https://account-asia-south1.truecaller.com",
+  // [TRUECALLER v8.71.0] نقاط الموقع الحقيقية — هذه هي التي تُرسل الرمز فعلاً.
+  // المكتبة القديمة (sendOnboardingOtp) ترجع 20003 لكل رقم لأنها محجوبة.
+  web: process.env.TRUECALLER_WEB_BASE || "https://asia-south1-truecaller-web.cloudfunctions.net/webapi/noneu",
   search: process.env.TRUECALLER_SEARCH_BASE || "https://search5-noneu.truecaller.com",
   clientSecret: process.env.TRUECALLER_CLIENT_SECRET || "lvc22mp3l1sfv6ujg83rd17btt",
   userAgent: process.env.TRUECALLER_UA || "Truecaller/11.75.5 (Android;10)",
@@ -138,8 +141,55 @@ export async function startTruecallerLogin(uid, rawPhone, { fetchImpl = null, de
   if (!country.known || !country.iso) {
     return { ok: false, reason: "unknown-country", message: `لم أتعرّف على دولة الرقم +${parsed.digits} — استخدم صيغة دولية كاملة` };
   }
-  const device = DEVICES[(Math.random() * DEVICES.length) | 0];
   const national = String(country.national || parsed.digits.slice(String(country.code).length)).replace(/\D/g, "");
+  const phoneInt = Number(String(country.code) + national);
+
+  // ── المسار ①: نقطة الموقع الرسمية (send-otp) — تعمل وتُرسل SMS فعلاً ──
+  const webRes = await request(`${BASE.web}/auth/truecaller/v1/send-otp`, {
+    method: "POST",
+    body: { phone: phoneInt, countryCode: country.iso },
+    headers: { origin: "https://www.truecaller.com", referer: "https://www.truecaller.com/" },
+    fetchImpl,
+  });
+  const webJson = webRes.json || {};
+  const sessionId = String(webJson.sessionId || "");
+  if (sessionId) {
+    const st = readState(uid);
+    st.pending = {
+      phone: parsed.e164,
+      digits: parsed.digits,
+      countryIso: country.iso,
+      dialingCode: Number(country.code),
+      national,
+      requestId: "",          // مسار الموقع لا يستخدم requestId
+      sessionId,              // ← الجلسة التي تربط إرسال الرمز بتحققه
+      via: "web",
+      startedAt: Date.now(),
+      expiresAt: Date.now() + 5 * 60 * 1000,   // الموقع يمنح 5 دقائق
+    };
+    writeState(uid, st);
+    return {
+      ok: true,
+      delivered: true,
+      via: "web",
+      providerStatus: 0,
+      phone: parsed.e164,
+      country: country.country,
+      flag: country.flag,
+      method: "sms",
+      domain: "noneu",
+      message: `أرسل تروكولر رمزاً إلى ${parsed.e164} ✅ — أدخله هنا خلال 5 دقائق.`,
+      needsCode: true,
+      expiresInSec: 300,
+    };
+  }
+  const webStatus = Number(webJson.status) || webRes.status || 0;
+  if (webStatus === 429 || /Too many requests/i.test(String(webJson.message || ""))) {
+    return { ok: false, status: 429, reason: "rate-limited", providerStatus: 429, delivered: false, message: "طلبات كثيرة — انتظر دقيقة ثم أعد المحاولة (هذا يعني أن تروكولر يستقبل رقمك، فقط تجاوزنا الحد)" };
+  }
+
+  // ── المسار ②: نقطة المكتبة القديمة (احتياط) ──
+  const device = DEVICES[(Math.random() * DEVICES.length) | 0];
   const body = {
     countryCode: country.iso,
     dialingCode: Number(country.code),
@@ -153,31 +203,31 @@ export async function startTruecallerLogin(uid, rawPhone, { fetchImpl = null, de
     sequenceNo: 2,
   };
   const res = await request(`${BASE.account}/v2/sendOnboardingOtp`, { method: "POST", body, fetchImpl });
-  if (!res.json && res.error) return { ok: false, reason: "network", message: res.error, triedUrl: `${BASE.account}/v2/sendOnboardingOtp` };
+  if (!res.json && res.error) {
+    return { ok: false, status: res.status || 0, reason: "network", message: `${res.error} — نقطة الموقع ردت أيضاً: ${webStatus || "بلا رد"}`, triedUrl: `${BASE.account}/v2/sendOnboardingOtp` };
+  }
   const json = res.json || {};
 
-  // [TRUECALLER v8.70.0] تمييز صادق بين «أُرسل الرمز» و«تروكولر رفض».
-  // تروكولر يرجع status 20003 + requestId لكل رقم، لكن requestId يُنشأ أيضاً
-  // عند الفشل ⇒ لا نعدّ وجوده دليلاً على الإرسال.
+  // [TRUECALLER v8.70.0] تمييز صادق: requestId موجود حتى عند الفشل ⇒ ليس دليلاً على الإرسال
   const providerStatus = Number(json.status) || 0;
   const REJECTED = {
-    20003: "تروكولر رفض إرسال الرمز (Verification failed) — حجب على مستوى حساب التطبيق/المنطقة، وليس خطأً في الرقم",
+    20003: "المسار القديم محجوب (Verification failed) ونقطة الموقع لم تُرجع جلسة",
     40003: "تروكولر يعتبر الرقم غير صالح للتحقق",
     40012: "منطقة غير مسموحة لهذا الحساب",
     40104: "سرّ التطبيق غير معروف لتروكولر",
-    429: "طلبات كثيرة على تروكولر — انتظر ثم أعد المحاولة",
   };
   if (providerStatus === 20003 || providerStatus === 40003 || providerStatus === 40012) {
-    // لا نحفظ pending: لا يوجد رمز في الطريق أصلاً
     return {
       ok: false,
       reason: "provider-rejected",
       providerStatus,
       requestId: String(json.requestId || ""),
       domain: String(json.domain || ""),
+      webStatus,
+      webBody: webJson,
       delivered: false,
       message: REJECTED[providerStatus] || "تروكولر رفض إرسال الرمز",
-      hint: "هذا حجب من تروكولر لا من السيرفر ولا من الرقم. البديل الفوري: تبويب «لصق توكن» أو استعادة كود جلسة من تطبيق تروكولر على جوالك.",
+      hint: "أرسل لنا رد الموقع الخام أعلاه (webStatus/webBody) — هذا ما يحدد السبب.",
     };
   }
   const requestId = String(json.requestId || json.installationId || json.token || "");
@@ -193,6 +243,8 @@ export async function startTruecallerLogin(uid, rawPhone, { fetchImpl = null, de
     dialingCode: Number(country.code),
     national,
     requestId,
+    sessionId: "",
+    via: "legacy",
     domain: String(json.domain || ""),
     method: String(json.method || ""),
     startedAt: Date.now(),
@@ -201,14 +253,14 @@ export async function startTruecallerLogin(uid, rawPhone, { fetchImpl = null, de
   writeState(uid, st);
   return {
     ok: true,
-    delivered: true,          // لم يصل هنا إلا إذا لم يرفض تروكولر
+    delivered: true,
+    via: "legacy",
     providerStatus,
     phone: parsed.e164,
     country: country.country,
     flag: country.flag,
     method: json.method || null,
     domain: json.domain || null,
-    // لا نكشف requestId للمستخدم (ليس سراً لكن لا حاجة لإظهاره)
     message: `أرسل تروكولر رمزاً إلى ${parsed.e164}. أدخله هنا خلال 10 دقائق.`,
     needsCode: true,
     expiresInSec: 600,
@@ -218,13 +270,42 @@ export async function startTruecallerLogin(uid, rawPhone, { fetchImpl = null, de
 // ── ② التحقق بالرمز ⇒ installationId ─────────────────────────────────────────
 export async function verifyTruecallerCode(uid, rawCode, { fetchImpl = null } = {}) {
   const st = readState(uid);
-  if (!st.pending?.requestId) return { ok: false, reason: "no-pending", message: "ابدأ بإدخال رقمك أولاً ليصلك الرمز" };
-  if (st.pending.expiresAt < Date.now()) return { ok: false, reason: "expired", message: "انتهت صلاحية الرمز (10 دقائق). اضغط «إرسال رمز جديد»" };
+  if (!st.pending?.requestId && !st.pending?.sessionId) return { ok: false, reason: "no-pending", message: "ابدأ بإدخال رقمك أولاً ليصلك الرمز" };
+  if (st.pending.expiresAt < Date.now()) return { ok: false, reason: "expired", message: "انتهت صلاحية الرمز. اضغط «إرسال رمز جديد»" };
   // [TRUECALLER v8.68.1] الرمز قد يكون حروفاً+أرقاماً (مثل KgvLW7) — لا نحذف الحروف.
   // نُزيل المسافات والشرطات فقط، ونقبل 4..10 محارف.
   const code = normalizeDigits(String(rawCode ?? "")).replace(/[^A-Za-z0-9]/g, "");
   if (code.length < 4) return { ok: false, reason: "short-code", message: "أدخل الرمز كاملاً كما وصلك (4 محارف على الأقل)" };
   if (code.length > 10) return { ok: false, reason: "long-code", message: "الرمز أطول من المتوقع — تأكد من نسخه كاملاً بلا زيادة" };
+
+  // ── المسار ①: تحقق الموقع (sessionId) ⇒ accessToken ──
+  if (st.pending.sessionId) {
+    const phoneInt = Number(String(st.pending.dialingCode) + st.pending.national);
+    const wr = await request(`${BASE.web}/auth/truecaller/v1/verify-otp`, {
+      method: "POST",
+      body: { sessionId: st.pending.sessionId, verificationCode: code, phone: phoneInt, countryCode: st.pending.countryIso },
+      headers: { origin: "https://www.truecaller.com", referer: "https://www.truecaller.com/" },
+      fetchImpl,
+    });
+    const wj = wr.json || {};
+    const accessToken = String(wj.accessToken || wj.token || wj.installationId || "");
+    if (accessToken) {
+      st.token = accessToken;
+      st.phone = st.pending.phone;
+      st.linkedAt = Date.now();
+      st.pending = null;
+      st.via = "web";
+      writeState(uid, st);
+      return { ok: true, via: "web", message: "تم ربط حساب تروكولر ✅ (عبر الموقع)", status: truecallerStatus(uid) };
+    }
+    const wst = Number(wj.status) || wr.status || 0;
+    const wmsg = wst === 429 ? "طلبات كثيرة — انتظر دقيقة"
+      : wst === 401 || wst === 40101 ? "الرمز غير صحيح أو منتهي الصلاحية — اطلب رمزاً جديداً"
+      : `لم يُقبل الرمز (${wst || "بلا حالة"})`;
+    const stale = wst === 401 || wst === 40101;
+    if (stale) { st.pending = null; writeState(uid, st); }
+    return { ok: false, reason: "rejected", status: wst, via: "web", message: wmsg, raw: wj };
+  }
 
   const body = {
     countryCode: st.pending.countryIso,

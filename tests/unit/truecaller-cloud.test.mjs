@@ -56,7 +56,7 @@ test("بدء الربط: رقم غير صالح يُرفض برسالة عربي
 });
 
 test("بدء الربط: رفض تروكولر يُمرَّر كرسالة واضحة مع الحالة", async () => {
-  const res = await startTruecallerLogin(UID, "+249912345678", { fetchImpl: async () => jsonRes({ message: "too many requests" }, 429) });
+  const res = await startTruecallerLogin(UID, "+249912345678", { fetchImpl: async (url) => String(url).includes("send-otp") ? jsonRes({ message: "too many requests" }, 429) : jsonRes({ message: "too many requests" }, 429) });
   assert.equal(res.ok, false);
   assert.equal(res.status, 429);
 });
@@ -209,7 +209,7 @@ test("[v8.70.0] 20003 = رفض صريح: لا نعدّه نجاحاً ولا ن�
   assert.equal(res.reason, "provider-rejected");
   assert.equal(res.delivered, false);
   assert.equal(res.providerStatus, 20003);
-  assert.match(res.message, /رفض إرسال الرمز/);
+  assert.match(res.message, /محجوب|رفض إرسال الرمز/);
   assert.ok(res.hint);                                  // يوجّه للبديل
   assert.equal(truecallerStatus(uid).pending, null);    // لا رمز في الطريق
   _resetTruecallerForTest(uid);
