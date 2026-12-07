@@ -88,6 +88,21 @@
       <div class="ni-fact"><span class="ni-fact-k">${esc(k)}</span><span class="ni-fact-v">${esc(v)}</span>${sub ? `<span class="ni-fact-s">${esc(sub)}</span>` : ''}</div>`).join('')}</div>`;
   }
 
+  // [NUMBER-INFO v8.74.0] شرح مباشر: الكود الذي تكتبه في واتساب مع الرقم
+  const USAGE_CSS = `.ni-usage{margin-top:12px;border:1px solid #2b3a4d;border-radius:12px;padding:12px;background:#0d1620}
+.ni-usage-t{font-size:12.5px;font-weight:700;margin-bottom:8px;color:#9fd9ff}
+.ni-usage-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:11.5px;color:#8494a8}
+.ni-usage-row code{background:#08101a;border:1px solid #24384d;border-radius:7px;padding:5px 9px;color:#31d0aa;font-family:ui-monospace,Menlo,monospace}
+.ni-usage-h{margin-top:8px;font-size:11px;color:#8494a8;line-height:1.8}
+.ni-usage-h code{background:#08101a;border:1px solid #24384d;border-radius:5px;padding:1px 5px;color:#f6c352}`;
+  function usageCard() {
+    return `<div class="ni-usage">
+      <div class="ni-usage-t">📲 كيف تطلب معلومات أي رقم من واتساب</div>
+      <div class="ni-usage-row"><code dir="ltr">/من +249114375739</code><span>أو</span><code dir="ltr">/من 0912345678</code></div>
+      <div class="ni-usage-h">الكود قابل للتغيير من بطاقة «معلومات الرقم» في قائمة الميزات أدناه — اكتب مثلاً <code dir="ltr">/رقم</code> بدل <code dir="ltr">/من</code>.</div>
+    </div>`;
+  }
+
   function tcPanel(tc, status) {
     if (status?.linked) {
       return `<div class="ni-tc ni-tc-on">
@@ -163,13 +178,15 @@
       </div>
       ${nameCard(report)}
       ${factsGrid(report)}
+      ${usageCard()}
       ${report.candidates?.length > 1 ? `<div class="ni-alt"><b>مصادر أخرى:</b> ${report.candidates.map((c) => `<span>${esc(c.name)} <i>${esc(c.sourceLabel)}</i></span>`).join('')}</div>` : ''}
       ${report.truecaller?.message && !report.truecaller.found ? `<div class="ni-warn">${esc(report.truecaller.message)}</div>` : ''}
     </div>`;
   }
 
   function shell() {
-    return `<style>
+    return `<style>${USAGE_CSS}
+
       .ni{--bg:#0b0f14;--card:#111823;--line:#1e2a38;--txt:#dbe6f2;--mut:#8494a8;--acc:#31d0aa;--acc2:#7b6cff;
         direction:rtl;color:var(--txt);font-family:'Segoe UI',Tahoma,system-ui,sans-serif;display:grid;gap:14px;padding-bottom:34px}
       .ni *{box-sizing:border-box}
