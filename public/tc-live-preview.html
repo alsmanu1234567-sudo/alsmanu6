@@ -1,102 +1,122 @@
 <!doctype html>
 <html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ربط تروكولر — معاينة حيّة</title>
+<title>ربط تروكولر + معلومات الرقم — معاينة حيّة</title>
 <style>
-:root{--bg:#070b10;--card:#0f1620;--line:#1d2836;--txt:#dbe6f2;--mut:#8494a8;--acc:#31d0aa;--acc2:#7b6cff;--bad:#ff8f9e}
+:root{--bg:#070b10;--card:#0f1620;--line:#1d2836;--txt:#dbe6f2;--mut:#8494a8;--acc:#31d0aa;--acc2:#7b6cff;--bad:#ff8f9e;--amber:#f6c352}
 *{box-sizing:border-box}
-body{margin:0;background:radial-gradient(80% 60% at 80% 0%,#12203310,#070b10 60%);color:var(--txt);font-family:'Segoe UI',Tahoma,system-ui,sans-serif;padding:18px;min-height:100vh}
-.wrap{max-width:840px;margin:0 auto;display:grid;gap:14px}
+body{margin:0;background:radial-gradient(80% 60% at 80% 0%,#12203315,#070b10 60%);color:var(--txt);font-family:'Segoe UI',Tahoma,system-ui,sans-serif;padding:16px;min-height:100vh}
+.wrap{max-width:900px;margin:0 auto;display:grid;gap:13px}
 .hero{border:1px solid var(--line);border-radius:20px;padding:20px;background:linear-gradient(135deg,#0e1b28,#131126);position:relative;overflow:hidden}
 .hero:before{content:'';position:absolute;inset:0;background-image:linear-gradient(#31d0aa0d 1px,transparent 1px),linear-gradient(90deg,#31d0aa0d 1px,transparent 1px);background-size:26px 26px;mask-image:radial-gradient(70% 90% at 15% 5%,#000,transparent)}
-.hero h1{margin:0 0 6px;font-size:21px}
-.hero p{margin:0;color:var(--mut);font-size:12.5px;line-height:1.85;max-width:66ch}
+.hero h1{margin:0 0 5px;font-size:20px}
+.hero p{margin:0;color:var(--mut);font-size:12.5px;line-height:1.8;max-width:68ch}
 .card{background:linear-gradient(180deg,#111a25,#0d131b);border:1px solid var(--line);border-radius:16px;padding:16px}
-.card h2{margin:0 0 10px;font-size:15px;display:flex;align-items:center;gap:8px}
+.card.hot{border-color:#2a5a4e;background:linear-gradient(180deg,#0f2320,#0d131b)}
+.card h2{margin:0 0 11px;font-size:15px;display:flex;align-items:center;gap:8px}
 .card h2:after{content:'';flex:1;height:1px;background:linear-gradient(90deg,var(--line),transparent)}
-label{display:block;font-size:12px;color:var(--mut);margin:10px 0 5px}
-input,textarea,select{width:100%;background:#080d14;border:1px solid #24384d;border-radius:11px;padding:12px 13px;color:var(--txt);font:inherit;font-size:15px;transition:.18s}
+label{display:block;font-size:12px;color:var(--mut);margin:9px 0 5px;font-weight:600}
+input,textarea,select{width:100%;background:#080d14;border:1px solid #24384d;border-radius:11px;padding:13px 14px;color:var(--txt);font:inherit;font-size:16px;transition:.18s}
 input:focus,textarea:focus{outline:none;border-color:var(--acc);box-shadow:0 0 0 3px #31d0aa22}
-textarea{min-height:96px;resize:vertical;font-family:ui-monospace,Menlo,monospace;font-size:12.5px}
+input::placeholder,textarea::placeholder{color:#4d5c6e}
+textarea{min-height:92px;resize:vertical;font-family:ui-monospace,Menlo,monospace;font-size:12.5px}
 button{border:0;border-radius:11px;padding:12px 18px;font:inherit;font-weight:700;cursor:pointer;color:#04110d;background:linear-gradient(135deg,#3ae0b6,#31d0aa);box-shadow:0 8px 22px #31d0aa22;transition:.18s}
 button:hover{transform:translateY(-1px)}
 button:disabled{opacity:.5;cursor:progress;transform:none}
 button.alt{background:#18222f;color:var(--txt);border:1px solid #26374a;box-shadow:none}
 button.danger{background:#2a1520;color:var(--bad);border:1px solid #4a2230;box-shadow:none}
+button.big{width:100%;padding:15px;font-size:16px;border-radius:13px}
 .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center}
 .hint{color:var(--mut);font-size:11.5px;line-height:1.8;margin:8px 0 0}
-.status{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:700}
-.dot{width:9px;height:9px;border-radius:50%;background:var(--acc);box-shadow:0 0 0 4px #31d0aa22;animation:p 2s infinite}
-.dot.amber{background:#f6c352;box-shadow:0 0 0 4px #f6c35222}
+.status{display:flex;align-items:center;gap:9px;font-size:13.5px;font-weight:700}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--acc);box-shadow:0 0 0 4px #31d0aa22;animation:p 2s infinite;flex:0 0 auto}
+.dot.amber{background:var(--amber);box-shadow:0 0 0 4px #f6c35222}
 .dot.off{background:#59677a;box-shadow:none;animation:none}
 .dot.bad{background:#ff6b7d;box-shadow:0 0 0 4px #ff6b7d22}
 @keyframes p{50%{box-shadow:0 0 0 8px #31d0aa0f}}
-.pill{font-size:11px;padding:4px 10px;border-radius:999px;background:#16283a;border:1px solid #2d4a63;color:#9fd9ff}
-.code-in{letter-spacing:.2em;text-align:center;font-family:ui-monospace,Menlo,monospace;font-size:18px}
-.log{border:1px solid var(--line);border-radius:12px;background:#070c12;padding:11px;font-family:ui-monospace,Menlo,monospace;font-size:11.5px;line-height:1.7;max-height:230px;overflow:auto;white-space:pre-wrap;direction:ltr;text-align:left;color:#9fb3c8}
+.code-in{letter-spacing:.22em;text-align:center;font-family:ui-monospace,Menlo,monospace;font-size:19px;max-width:260px}
+.log{border:1px solid var(--line);border-radius:12px;background:#060a0f;padding:11px;font-family:ui-monospace,Menlo,monospace;font-size:11.5px;line-height:1.75;max-height:250px;overflow:auto;white-space:pre-wrap;direction:ltr;text-align:left;color:#9fb3c8}
 .log .ok{color:#31d0aa}.log .bad{color:#ff8f9e}.log .warn{color:#f6c352}
 .busy{display:flex;gap:9px;align-items:center;color:var(--acc);font-size:12.5px}
-.spin{width:15px;height:15px;border-radius:50%;border:2px solid #31d0aa33;border-top-color:var(--acc);animation:s .8s linear infinite}
+.spin{width:15px;height:15px;border-radius:50%;border:2px solid #31d0aa33;border-top-color:var(--acc);animation:s .8s linear infinite;flex:0 0 auto}
 @keyframes s{to{transform:rotate(360deg)}}
-.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-@media(max-width:640px){.grid2{grid-template-columns:1fr}}
 .tabs{display:flex;gap:6px;margin:12px 0 6px;flex-wrap:wrap}
 .tab{background:#111a25;border:1px solid #22303f;color:var(--mut);border-radius:9px;padding:8px 14px;cursor:pointer;font:inherit;font-size:12.5px;font-weight:600}
 .tab.is-on{background:#16283a;color:var(--txt);border-color:#2d4a63}
-.result{background:#0a1119;border:1px solid #1b2735;border-radius:12px;padding:12px;font-size:12.5px;line-height:1.9}
+.result{background:#0a1119;border:1px solid #1b2735;border-radius:12px;padding:13px;font-size:12.5px;line-height:2}
 .result b{color:#fff}
+.pill{display:inline-block;font-size:11px;padding:3px 9px;border-radius:999px;background:#16283a;border:1px solid #2d4a63;color:#9fd9ff;margin-inline-start:6px}
+.niname{display:flex;align-items:center;gap:13px;padding:15px;border-radius:15px;background:linear-gradient(135deg,#0f2a26,#131a2b);border:1px solid #1d3a38;margin-top:10px}
+.niname.empty{background:linear-gradient(135deg,#161a22,#12161d);border-color:#242c38}
+.av{width:50px;height:50px;border-radius:14px;display:grid;place-items:center;font-size:22px;font-weight:700;background:linear-gradient(135deg,#31d0aa,#7b6cff);color:#06110e;flex:0 0 auto}
+.av.x{background:#222c3a;color:#7d8b9e}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px;margin-top:10px}
+.fact{background:#0d1520;border:1px solid #1b2735;border-radius:11px;padding:10px 12px;font-size:12px}
+.fact span{display:block;color:var(--mut);font-size:10.5px;margin-bottom:2px}
+.fact b{font-size:13px}
+.warn{font-size:12px;color:#ffbf7a;background:#241a0f;border:1px solid #3d2a14;border-radius:11px;padding:11px;margin-top:10px;line-height:1.8}
+.steps{display:grid;gap:6px;margin-top:9px}
+.step{display:grid;grid-template-columns:15px auto 1fr;gap:7px;font-size:11.5px;align-items:baseline}
+.step .k{color:var(--acc)}.step .k.bad{color:var(--bad)}
+.step i{font-style:normal;color:var(--mut);direction:ltr;text-align:left;overflow-wrap:anywhere}
 </style></head>
 <body>
 <div class="wrap">
+
   <div class="hero">
-    <h1>🔗 ربط تروكولر — معاينة حيّة</h1>
-    <p>هذه الصفحة موصولة بالسيرفر فعلياً: كتابة الرقم تُرسل طلباً حقيقياً لتروكولر، والرمز يُتحقَّق منه على مزوّد تروكولر مباشرة. الجلسة تُحفظ في ملف على السيرفر — ويمكنك استخراجها ككود للاستعادة لاحقاً.</p>
+    <h1>🛰️ تروكولر + معلومات الرقم — معاينة حيّة</h1>
+    <p>الصفحة موصولة بسيرفر حقيقي: كل زر يرسل طلباً فعلياً. ابدأ من الصندوق الأخضر تحت مباشرة.</p>
   </div>
 
+  <!-- ① الحالة -->
   <div class="card">
-    <div class="status" id="st-line"><span class="dot off"></span><span id="st-text">جارٍ قراءة الحالة…</span></div>
+    <div class="status" id="st-line"><span class="dot off"></span><span>جارٍ قراءة الحالة…</span></div>
     <div class="hint" id="st-detail"></div>
     <div class="row">
-      <button class="alt" id="btn-selftest" type="button">🩺 فحص الاتصال بتروكولر</button>
+      <button class="alt" id="btn-selftest" type="button">🩺 فحص الاتصال الحقيقي</button>
       <button class="alt" id="btn-refresh" type="button">↻ تحديث</button>
     </div>
+    <div id="selftest-out"></div>
   </div>
 
-  <div class="card" id="auth-card">
-    <h2>🔐 الحساب</h2>
+  <!-- ② ربط الحساب -->
+  <div class="card hot">
+    <h2>🔐 ربط حساب تروكولر</h2>
     <div class="tabs">
-      <button class="tab is-on" data-tab="otp" type="button">رمز التحقق</button>
-      <button class="tab" data-tab="token" type="button">لصق توكن</button>
-      <button class="tab" data-tab="restore" type="button">استعادة جلسة</button>
+      <button class="tab is-on" data-tab="otp" type="button">① رمز التحقق</button>
+      <button class="tab" data-tab="token" type="button">② لصق توكن</button>
+      <button class="tab" data-tab="restore" type="button">③ استعادة جلسة</button>
     </div>
 
     <div data-body="otp">
-      <label>رقم الهاتف (بصيغة دولية)</label>
-      <input id="in-phone" placeholder="+249114375739" dir="ltr" autocomplete="tel">
-      <div class="row"><button id="btn-send" type="button">📨 إرسال رمز التحقق</button></div>
+      <label>📱 رقم هاتفك (بصيغة دولية — ابدأ بـ +)</label>
+      <input id="in-phone" placeholder="+249114375739" dir="ltr" autocomplete="tel" inputmode="tel">
+      <div class="row"><button class="big" id="btn-send" type="button">📨 إرسال رمز التحقق</button></div>
       <div id="code-box" hidden>
-        <label>رمز التحقق (6 محارف — حروف وأرقام)</label>
+        <label>🔑 رمز التحقق الذي وصلك (حروف وأرقام)</label>
         <input class="code-in" id="in-code" placeholder="KgvLW7" maxlength="10" dir="ltr" autocapitalize="characters" spellcheck="false" autocomplete="one-time-code">
-        <div class="row"><button id="btn-verify" type="button">✓ تأكيد الرمز</button></div>
+        <div class="row"><button class="big" id="btn-verify" type="button">✓ تأكيد الرمز وربط الحساب</button></div>
         <p class="hint" id="code-hint"></p>
       </div>
     </div>
 
     <div data-body="token" hidden>
-      <label>installationId / accessToken</label>
+      <label>installationId / accessToken من تطبيق تروكولر</label>
       <textarea id="in-token" placeholder="الصق التوكن هنا" dir="ltr"></textarea>
-      <div class="row"><button id="btn-token" type="button">حفظ التوكن</button></div>
+      <div class="row"><button class="big" id="btn-token" type="button">حفظ التوكن وربط الحساب</button></div>
+      <p class="hint">هذا المسار يعمل حتى لو رفض تروكولر إرسال الرموز لهذه المنطقة.</p>
     </div>
 
     <div data-body="restore" hidden>
-      <label>كود الجلسة (TC1-…)</label>
+      <label>كود الجلسة (يبدأ بـ TC1-)</label>
       <textarea id="in-restore" placeholder="TC1-…" dir="ltr"></textarea>
-      <div class="row"><button id="btn-restore" type="button">استعادة الجلسة</button></div>
-      <p class="hint">تحصل على الكود من زر «استخراج كود الجلسة» أو بأمر <code dir="ltr">/جلسة تصدير</code> في واتساب.</p>
+      <div class="row"><button class="big" id="btn-restore" type="button">استعادة الجلسة</button></div>
+      <p class="hint">تحصل على الكود من زر «استخراج كود الجلسة» تحت، أو بأمر <code dir="ltr">/جلسة تصدير</code> في واتساب.</p>
     </div>
   </div>
 
+  <!-- ③ الجلسة المحفوظة -->
   <div class="card" id="sess-card" hidden>
-    <h2>💾 جلسة محفوظة</h2>
+    <h2>💾 الجلسة المحفوظة في ملف</h2>
     <div class="result" id="sess-info"></div>
     <div class="row">
       <button class="alt" id="btn-export" type="button">⤓ استخراج كود الجلسة</button>
@@ -104,19 +124,20 @@ button.danger{background:#2a1520;color:var(--bad);border:1px solid #4a2230;box-s
       <button class="danger" id="btn-logout" type="button">فصل الحساب</button>
     </div>
     <textarea id="out-code" readonly hidden dir="ltr" placeholder="سيظهر الكود هنا"></textarea>
-    <p class="hint">افتح ملف الجلسة مباشرة: <code dir="ltr">bot-data/truecaller/preview-user.json</code></p>
+    <p class="hint">الملف: <code dir="ltr">bot-data/truecaller/preview-user.json</code></p>
   </div>
 
+  <!-- ④ معلومات الرقم -->
   <div class="card">
-    <h2>🛰️ جرّب معلومات الرقم</h2>
-    <label>رقم للبحث</label>
-    <input id="in-lookup" placeholder="+249114375739" dir="ltr">
+    <h2>🔍 معلومات الرقم</h2>
+    <label>رقم للتحليل</label>
+    <input id="in-lookup" placeholder="+249114375739 أو 0912345678" dir="ltr" inputmode="tel">
     <div class="row"><button id="btn-lookup" type="button">تحليل الرقم</button></div>
-    <div id="lookup-out" style="margin-top:10px"></div>
+    <div id="lookup-out"></div>
   </div>
 
   <div class="card">
-    <h2>📜 سجل العمليات الحقيقي</h2>
+    <h2>📜 سجل العمليات</h2>
     <div class="log" id="log">جاهز.</div>
   </div>
 </div>
@@ -129,40 +150,46 @@ const api = async (path, body) => {
   if (!res.ok || json.error) throw Error(json.error || ('HTTP ' + res.status));
   return json;
 };
-const log = (msg, kind) => {
+const log = (m, kind) => {
   const box = $('#log');
   const t = new Date().toLocaleTimeString('ar-EG', { hour12: false });
-  box.innerHTML += `<div class="${kind || ''}">[${t}] ${String(msg).replace(/</g, '&lt;')}</div>`;
+  box.innerHTML += `<div class="${kind || ''}">[${t}] ${String(m).replace(/</g, '&lt;')}</div>`;
   box.scrollTop = box.scrollHeight;
 };
-const toast = (m) => log(m);
 
 async function loadStatus() {
   try {
     const r = await api('/api/my-msgs/truecaller');
     const st = r.status || {};
-    const dotCls = st.linked ? '' : st.pending ? 'amber' : 'off';
-    $('#st-line').innerHTML = `<span class="dot ${dotCls}"></span><span>${st.linked ? 'مربوط ✅' : st.pending ? 'بانتظار الرمز' : 'غير مربوط'}</span>`;
-    $('#st-detail').textContent = st.linked ? `الرقم ${st.phone} · التوكن ${st.maskedToken} · بحث ${st.searches}` : st.pending ? `أُرسل رمز إلى ${st.pending.phone}` : 'ابدأ بإدخال رقمك';
+    const cls = st.linked ? '' : st.pending ? 'amber' : 'off';
+    $('#st-line').innerHTML = `<span class="dot ${cls}"></span><span>${st.linked ? 'مربوط ✅' : st.pending ? 'بانتظار الرمز' : 'غير مربوط'}</span>`;
+    $('#st-detail').textContent = st.linked
+      ? `الرقم ${st.phone} · التوكن ${st.maskedToken} · بحث ${st.searches}`
+      : 'لم يُربط حساب بعد — استخدم القسم الأخضر تحت';
     $('#sess-card').hidden = !st.linked;
     if (st.linked) $('#sess-info').innerHTML = `الرقم: <b dir="ltr">${st.phone || '—'}</b><br>التوكن: <b dir="ltr">${st.maskedToken}</b><br>عمليات بحث: <b>${st.searches}</b>`;
     $('#code-box').hidden = !st.pending;
-    if (st.pending) $('#code-hint').textContent = 'الطلب حيّ — أدخل الرمز فوراً قبل انتهاء 10 دقائق.';
+    if (st.pending) $('#code-hint').textContent = 'الطلب حيّ — أدخل الرمز فوراً.';
     return st;
   } catch (e) { log('❌ ' + e.message, 'bad'); }
 }
 
 async function send() {
+  const phone = $('#in-phone').value.trim();
+  if (!phone) { log('أدخل الرقم أولاً', 'warn'); $('#in-phone').focus(); return; }
   const btn = $('#btn-send'); btn.disabled = true;
-  log('→ إرسال طلب رمز إلى ' + $('#in-phone').value);
+  log('→ إرسال طلب رمز إلى ' + phone);
   try {
-    const r = await api('/api/my-msgs/truecaller/start', { phoneNumber: $('#in-phone').value });
+    const r = await api('/api/my-msgs/truecaller/start', { phoneNumber: phone });
     log('✅ ' + r.message, 'ok');
-    log('   domain=' + (r.domain || '-') + ' method=' + (r.method || '-'));
+    log('   delivered=' + r.delivered + ' domain=' + (r.domain || '-') + ' method=' + (r.method || '-'));
     await loadStatus();
-    $('#in-code').focus();
-  } catch (e) { log('❌ ' + e.message, 'bad'); }
-  finally { btn.disabled = false; }
+  } catch (e) {
+    log('❌ ' + e.message, 'bad');
+    const box = $('#selftest-out') || $('#st-detail');
+    $('#st-detail').innerHTML = `<span style="color:#ff8f9e">${e.message}</span><br><span style="opacity:.85">جرّب تبويب <b>② لصق توكن</b> أو <b>③ استعادة جلسة</b>.</span>`;
+    $('#code-box').hidden = true;
+  } finally { btn.disabled = false; }
 }
 
 async function verify() {
@@ -179,12 +206,17 @@ async function verify() {
 
 async function selftest() {
   const btn = $('#btn-selftest'); btn.disabled = true;
-  log('→ فحص DNS والنقاط…');
+  const probe = $('#in-phone').value.trim();
+  log('→ فحص DNS والنقاط' + (probe ? ' + إرسال رمز فعلي' : '') + '…');
+  const out = $('#selftest-out');
+  out.innerHTML = '<div class="busy" style="margin-top:9px"><span class="spin"></span>جارٍ الفحص…</div>';
   try {
-    const r = await api('/api/my-msgs/truecaller/selftest');
+    const r = await api('/api/my-msgs/truecaller/selftest' + (probe ? '?probe=' + encodeURIComponent(probe) : ''));
+    out.innerHTML = `<div style="margin-top:9px;font-size:12.5px;font-weight:700;color:${r.ok ? '#31d0aa' : '#ff8f9e'}">${r.ok ? '✅' : '❌'} ${r.verdict}</div>
+      <div class="steps">${(r.steps || []).map((s) => `<div class="step"><span class="k ${s.ok ? '' : 'bad'}">${s.ok ? '✓' : '✗'}</span><b>${s.name}</b><i>${s.detail}</i></div>`).join('')}</div>`;
     for (const s of r.steps || []) log(`  ${s.ok ? '✓' : '✗'} ${s.name} — ${s.detail}`, s.ok ? 'ok' : 'bad');
     log((r.ok ? '✅ ' : '❌ ') + r.verdict, r.ok ? 'ok' : 'bad');
-  } catch (e) { log('❌ ' + e.message, 'bad'); }
+  } catch (e) { out.innerHTML = `<div class="warn">❌ ${e.message}</div>`; log('❌ ' + e.message, 'bad'); }
   finally { btn.disabled = false; }
 }
 
@@ -199,20 +231,29 @@ async function exportCode() {
 
 async function lookup() {
   const out = $('#lookup-out');
-  out.innerHTML = '<div class="busy"><span class="spin"></span>جارٍ التحليل…</div>';
-  log('→ بحث عن ' + $('#in-lookup').value);
+  const number = $('#in-lookup').value.trim();
+  if (!number) { log('أدخل رقماً للتحليل', 'warn'); return; }
+  out.innerHTML = '<div class="busy" style="margin-top:9px"><span class="spin"></span>جارٍ التحليل…</div>';
+  log('→ تحليل ' + number);
   try {
-    const r = await api('/api/my-msgs/number-info?number=' + encodeURIComponent($('#in-lookup').value));
-    out.innerHTML = `<div class="result">
-      <div style="font-size:17px;font-weight:700" dir="ltr">${r.pretty}</div>
-      <div>الاسم: <b>${r.name ? r.name.value + ' — ' + r.name.sourceLabel : 'لا يوجد اسم'}</b></div>
-      <div>الدولة: <b>${r.country.flag} ${r.country.name}</b> · نوع الخط: <b>${r.line.label}</b></div>
-      <div>واتساب: <b>${r.whatsapp.exists === null ? 'لم يُتحقق' : r.whatsapp.exists ? 'مسجّل' : 'غير مسجّل'}</b></div>
-      <div>تروكولر: <b>${r.truecaller.linked ? (r.truecaller.found ? 'وجد اسماً' : 'لا اسم') : 'غير مربوط'}</b></div>
-      <div>الثقة: <b>${r.confidence.label}</b> (${r.confidence.score}%)</div>
-    </div>`;
-    log('✅ نتيجة: ' + (r.name ? r.name.value : 'لا اسم'), r.name ? 'ok' : 'warn');
-  } catch (e) { out.innerHTML = `<div class="result" style="color:#ff8f9e">❌ ${e.message}</div>`; log('❌ ' + e.message, 'bad'); }
+    const r = await api('/api/my-msgs/number-info?number=' + encodeURIComponent(number));
+    out.innerHTML = `
+      <div class="niname ${r.name ? '' : 'empty'}">
+        <div class="av ${r.name ? '' : 'x'}">${r.name ? r.name.value.trim().charAt(0) : '?'}</div>
+        <div style="flex:1;min-width:0">
+          <div style="font-size:17px;font-weight:700">${r.name ? r.name.value : 'لا يوجد اسم في أي مصدر'}</div>
+          <div style="font-size:11.5px;color:#8494a8;margin-top:4px" dir="ltr">${r.pretty}</div>
+        </div>
+        <span class="pill">${r.confidence.label} ${r.confidence.score}%</span>
+      </div>
+      <div class="facts">
+        <div class="fact"><span>🌍 الدولة</span><b>${r.country.flag} ${r.country.name}</b></div>
+        <div class="fact"><span>📱 نوع الخط</span><b>${r.line.label}</b></div>
+        <div class="fact"><span>💬 واتساب</span><b>${r.whatsapp.exists === null ? 'لم يُتحقق' : r.whatsapp.exists ? 'مسجّل' : 'غير مسجّل'}</b></div>
+        <div class="fact"><span>🔗 تروكولر</span><b>${r.truecaller.linked ? (r.truecaller.found ? 'وجد اسماً' : 'لا اسم') : 'غير مربوط'}</b></div>
+      </div>`;
+    log('✅ ' + (r.name ? 'الاسم: ' + r.name.value : 'لا اسم'), r.name ? 'ok' : 'warn');
+  } catch (e) { out.innerHTML = `<div class="warn">❌ ${e.message}</div>`; log('❌ ' + e.message, 'bad'); }
 }
 
 document.querySelectorAll('[data-tab]').forEach((tab) => tab.addEventListener('click', () => {
@@ -232,6 +273,7 @@ $('#btn-restore').addEventListener('click', async () => { try { const r = await 
 $('#btn-lookup').addEventListener('click', lookup);
 $('#in-code').addEventListener('keydown', (e) => { if (e.key === 'Enter') verify(); });
 $('#in-phone').addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); });
-loadStatus().then(() => log('الصفحة جاهزة — اكتب رقماً واضغط إرسال', 'ok'));
+$('#in-lookup').addEventListener('keydown', (e) => { if (e.key === 'Enter') lookup(); });
+loadStatus().then(() => log('الصفحة جاهزة — اكتب رقمك في القسم الأخضر', 'ok'));
 </script>
 </body></html>
