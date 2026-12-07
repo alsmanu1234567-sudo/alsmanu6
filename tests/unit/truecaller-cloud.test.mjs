@@ -161,3 +161,39 @@ test("maskToken لا يكشف أكثر من 4 محارف من كل طرف", () =
   assert.equal(maskToken("12345678"), "••••••••");
   assert.equal(maskToken("abcdefghijkl"), "abcd…ijkl");
 });
+
+test("[v8.68.1] الرمز الحرفي-الرقمي يُمرَّر كما هو ولا يُفلتَر", async () => {
+  const uid = `tc-alpha-${Date.now()}`;
+  await startTruecallerLogin(uid, "+249114375739", { fetchImpl: async () => jsonRes({ status: 20003, requestId: "req-alpha" }) });
+  let sentToken = null;
+  const res = await verifyTruecallerCode(uid, " Kgv-LW7 ", {
+    fetchImpl: async (_url, init) => {
+      sentToken = JSON.parse(init.body).token;
+      return jsonRes({ installationId: "installation-alpha-123456" });
+    },
+  });
+  assert.equal(sentToken, "KgvLW7");     // بلا مسافات ولا شرطات ولا حذف حروف
+  assert.equal(res.ok, true);
+  _resetTruecallerForTest(uid);
+});
+
+test("[v8.68.1] الرمز القصير جداً يُرفض محلياً بلا طلب شبكة", async () => {
+  const uid = `tc-short-${Date.now()}`;
+  await startTruecallerLogin(uid, "+249114375739", { fetchImpl: async () => jsonRes({ status: 20003, requestId: "req-short" }) });
+  let called = false;
+  const res = await verifyTruecallerCode(uid, "12", { fetchImpl: async () => { called = true; return jsonRes({}); } });
+  assert.equal(res.ok, false);
+  assert.equal(res.reason, "short-code");
+  assert.equal(called, false);
+  _resetTruecallerForTest(uid);
+});
+
+test("[v8.68.1] رفض 401 من المزوّد يصل مع نصه لا رسالة عامة", async () => {
+  const uid = `tc-401-${Date.now()}`;
+  await startTruecallerLogin(uid, "+249114375739", { fetchImpl: async () => jsonRes({ status: 20003, requestId: "req-401" }) });
+  const res = await verifyTruecallerCode(uid, "KgvLW7", { fetchImpl: async () => jsonRes({ status: 40101, message: "Invalid credentials" }, 401) });
+  assert.equal(res.ok, false);
+  assert.equal(res.status, 401);
+  assert.match(res.message, /Invalid credentials/);
+  _resetTruecallerForTest(uid);
+});

@@ -109,7 +109,7 @@
         <div class="ni-tc-head"><span class="ni-dot amber"></span> أدخل رمز التحقق</div>
         <p class="ni-hint">أرسلنا رمزاً إلى <b dir="ltr">${esc(status.pending.phone)}</b>. الصقه هنا خلال 10 دقائق.</p>
         <div class="ni-row">
-          <input class="ni-input ni-code" id="ni-tc-code" inputmode="numeric" autocomplete="one-time-code" placeholder="• • • • • •" maxlength="8" dir="ltr">
+          <input class="ni-input ni-code" id="ni-tc-code" inputmode="text" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="رمز التحقق" maxlength="10" dir="ltr">
           <button class="ni-btn" id="ni-tc-verify" type="button">تأكيد الرمز</button>
         </div>
         <div class="ni-row"><button class="ni-btn alt" id="ni-tc-restart" type="button">إرسال رمز جديد</button></div>
@@ -169,7 +169,7 @@
       .ni-search{display:flex;gap:8px;flex-wrap:wrap}
       .ni-input{flex:1;min-width:180px;background:#0a0f16;border:1px solid #24384d;border-radius:11px;padding:12px 14px;color:var(--txt);font:inherit;font-size:15px;transition:.18s}
       .ni-input:focus{outline:none;border-color:var(--acc);box-shadow:0 0 0 3px #31d0aa22}
-      .ni-input.ni-code{letter-spacing:.45em;text-align:center;font-size:19px;max-width:190px}
+      .ni-input.ni-code{letter-spacing:.22em;text-align:center;font-size:18px;max-width:230px;font-family:ui-monospace,Menlo,monospace}
       .ni-textarea{min-height:88px;resize:vertical;font-size:13px}
       .ni-btn{border:0;border-radius:11px;padding:12px 18px;font:inherit;font-weight:600;cursor:pointer;color:#04110d;
         background:linear-gradient(135deg,#3ae0b6,#31d0aa);box-shadow:0 8px 22px #31d0aa33;transition:.18s}

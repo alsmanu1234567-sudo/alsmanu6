@@ -193,8 +193,11 @@ export async function verifyTruecallerCode(uid, rawCode, { fetchImpl = null } = 
   const st = readState(uid);
   if (!st.pending?.requestId) return { ok: false, reason: "no-pending", message: "ابدأ بإدخال رقمك أولاً ليصلك الرمز" };
   if (st.pending.expiresAt < Date.now()) return { ok: false, reason: "expired", message: "انتهت صلاحية الرمز (10 دقائق). اضغط «إرسال رمز جديد»" };
-  const code = normalizeDigits(rawCode).replace(/\D/g, "");
-  if (code.length < 4) return { ok: false, reason: "short-code", message: "أدخل الرمز كاملاً كما وصلك" };
+  // [TRUECALLER v8.68.1] الرمز قد يكون حروفاً+أرقاماً (مثل KgvLW7) — لا نحذف الحروف.
+  // نُزيل المسافات والشرطات فقط، ونقبل 4..10 محارف.
+  const code = normalizeDigits(String(rawCode ?? "")).replace(/[^A-Za-z0-9]/g, "");
+  if (code.length < 4) return { ok: false, reason: "short-code", message: "أدخل الرمز كاملاً كما وصلك (4 محارف على الأقل)" };
+  if (code.length > 10) return { ok: false, reason: "long-code", message: "الرمز أطول من المتوقع — تأكد من نسخه كاملاً بلا زيادة" };
 
   const body = {
     countryCode: st.pending.countryIso,
