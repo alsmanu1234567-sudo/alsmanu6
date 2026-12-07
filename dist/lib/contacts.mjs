@@ -56,6 +56,23 @@ export function isDirectJid(jid) {
   return /@s\.whatsapp\.net$/i.test(String(jid || ""));
 }
 
+// [CHATS v8.59.1] واتساب صار يخفي أرقام كثير من المرسلين ويرسل معرّفاً
+// داخلياً @lid. كان قسم الشات يستبعدها تماماً ⇒ «الناس تراسلني ولا يظهر أحد».
+export function isLidJid(jid) {
+  return /@lid$/i.test(String(jid || ""));
+}
+
+/** أي معرّف محادثة فردية: رقم @s.whatsapp.net أو معرّف @lid. */
+export function isChatJid(jid) {
+  return isDirectJid(jid) || isLidJid(jid);
+}
+
+/** رقم مقروء من أي معرّف (يعمل مع @lid أيضاً — الرقم هو المعرّف نفسه). */
+export function displayNumber(jid) {
+  const digits = numberFromJid(jid);
+  return digits || String(jid || "").split("@")[0];
+}
+
 export function getContact(uid, jid) {
   const book = load()[uidKey(uid)] || {};
   return book[String(jid || "")] || null;

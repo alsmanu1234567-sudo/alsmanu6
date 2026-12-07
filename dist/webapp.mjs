@@ -821,7 +821,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     res.end(readFileSync(fileURLToPath(new URL("../public/chats-web.js", import.meta.url))));
   });
   // [CHATS v8.58.0] الدردشة الفردية صارت مسموحة بجانب المجموعة
-  const isChatJid = (jid) => /@g\.us$/i.test(String(jid || "")) || /@s\.whatsapp\.net$/i.test(String(jid || ""));
+  const isChatJid = (jid) => /@g\.us$/i.test(String(jid || "")) || /@s\.whatsapp\.net$/i.test(String(jid || "")) || /@lid$/i.test(String(jid || ""));
   const chatKind = (jid) => (/@g\.us$/i.test(String(jid || "")) ? "group" : "direct");
   const canonChatJid = (value) => {
     const raw = String(value || "").trim();
@@ -831,6 +831,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     const domain = raw.slice(at + 1).toLowerCase();
     if (domain === "g.us") return `${left}@g.us`;
     if (domain === "c.us" || domain === "s.whatsapp.net") return `${left}@s.whatsapp.net`;
+    if (domain === "lid") return `${left}@lid`;
     if (domain === "newsletter") return `${left}@newsletter`;
     return raw;
   };
@@ -1039,6 +1040,25 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     await sock.sendMessage(jid, { react: { text: emoji, key } });
     try { CL().setReaction?.(uid, jid, messageId, { emoji, sender: "me", fromMe: true }); } catch { }
     return { ok: true, jid, id: messageId, emoji, reactions: (() => { try { return CL().getMessage(uid, jid, messageId)?.reactions || []; } catch { return []; } })() };
+  }));
+
+  // ══════════ [EDIT v8.59.1] تعديل رسالة من الواجهة ══════════
+  // واتساب يقبل التعديل على الرسائل الصادرة؛ والمعدّلة تظهر بفوقها الجديد
+  // وتحتها القديم في نفس الفقاعة (لا رسالة ثانية).
+  app.post("/api/wa/chat/edit", parseJson, guard(async (uid, req) => {
+    const jid = canonChatJid(req.body?.jid);
+    if (!isChatJid(jid)) throw new Error("معرّف المحادثة غير صالح");
+    const messageId = String(req.body?.id || "").trim();
+    const text = String(req.body?.text || "").trim();
+    const entry = (() => { try { return CL().getMessage(uid, jid, messageId); } catch { return null; } })();
+    if (!entry) throw new Error("الرسالة غير موجودة في السجل");
+    const out = await DmSend.editMessage({
+      uid, jid, messageId, text,
+      fromMe: Boolean(entry.fromMe),
+      participant: entry.participant || null,
+      sock: chatKind(jid) === "direct" ? null : (CL().sockFor(uid, jid) || null),
+    });
+    return { ...out, jid, edited: true, originalText: (() => { try { return CL().getMessage(uid, jid, messageId)?.originalText || null; } catch { return null; } })() };
   }));
 
   // ══════════ [v8.51.0] بطاقة العضو: بيانات + إجراءات ══════════
@@ -1428,16 +1448,18 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     const seen = new Set();
     for (const chat of chats) {
       const jid = canonChatJid(chat?.jid);
-      if (!/@s\.whatsapp\.net$/i.test(jid)) continue;   // الدردشة الفردية فقط
+      // [CHATS v8.59.1] @lid معرّف فردي حقيقي — استبعاده كان يُخفي المرسلين
+      if (!/@s\.whatsapp\.net$/i.test(jid) && !/@lid$/i.test(jid)) continue;
       seen.add(jid);
       const contact = bookMap.get(jid);
       if (contact?.hidden) continue;
       const last = (() => { try { return (store.listMessages(uid, jid, 1) || [])[0] || null; } catch { return null; } })();
-      const number = Contacts.numberFromJid(jid);
+      const number = Contacts.displayNumber(jid);
       rows.push({
         jid,
         kind: "direct",
         number,
+        isLid: /@lid$/i.test(jid),
         name: contact?.name || last?.name || ("+" + number),
         customName: contact?.name || null,
         pushName: last?.name || null,
@@ -1453,8 +1475,8 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     for (const contact of book) {
       const jid = String(contact?.jid || "");
       if (seen.has(jid) || contact?.hidden) continue;
-      if (!/@s\.whatsapp\.net$/i.test(jid)) continue;
-      const number = Contacts.numberFromJid(jid);
+      if (!/@s\.whatsapp\.net$/i.test(jid) && !/@lid$/i.test(jid)) continue;
+      const number = Contacts.displayNumber(jid);
       rows.push({
         jid, kind: "direct", number,
         name: contact.name || ("+" + number),
@@ -1471,10 +1493,40 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   app.post("/api/wa/chats/add", parseJson, guard(async (uid, req) => {
     const phone = String(req.body?.phone || "").trim();
     const name = String(req.body?.name || "").trim();
-    const contact = Contacts.addByPhone(uid, phone, name);
-    const number = Contacts.numberFromJid(contact.jid);
+    // [CHATS v8.59.1] قبل الإضافة نتأكد أن الرقم على واتساب فعلاً ونطبّعه
+    // إلى صيغة واتساب (249… بلا + وبلا صفر). رقم غير مسجّل كان يُضاف كjid
+    // صامت لا يُرسل إليه شيء ⇒ «أضفت الرقم ولا يصير شي».
+    const verified = await (async () => {
+      const normalized = Contacts.normalizePhone(phone);
+      if (!/^\d{7,15}$/.test(normalized)) throw new Error("رقم غير صالح — اكتب الرقم مع رمز الدولة");
+      let sock = null;
+      try { sock = await DmSend.resolveDirectSockAsync(uid, `${normalized}@s.whatsapp.net`); } catch { sock = null; }
+      // بعض الأرقام تُرسل بصيغة @lid؛ نحاول التحقق من الاثنين
+      const candidates = [`${normalized}@s.whatsapp.net`];
+      if (typeof sock?.onWhatsApp === "function") {
+        try {
+          const rows = await sock.onWhatsApp(...candidates);
+          const hit = (rows || []).find((row) => row?.exists);
+          if (hit?.jid) return { jid: canonChatJid(hit.jid), verified: true };
+        } catch { }
+      }
+      try {
+        if (sock?.onWhatsApp) {
+          const rows = await sock.onWhatsApp(normalized);
+          const hit = (rows || []).find((row) => row?.exists);
+          if (hit?.jid) return { jid: canonChatJid(hit.jid), verified: true };
+        }
+      } catch { }
+      return { jid: candidates[0], verified: false };
+    })();
+    const contact = Contacts.upsertContact(uid, verified.jid, { name, manual: true, hidden: false });
+    const number = Contacts.displayNumber(contact.jid);
     return {
       ok: true,
+      verified: verified.verified,
+      message: verified.verified
+        ? "تمت الإضافة ✅"
+        : "أُضيف الرقم، لكن واتساب لم يؤكّد وجوده الآن — تأكد من رمز الدولة ثم أرسل أول رسالة",
       chat: {
         jid: contact.jid, kind: "direct", number,
         name: contact.name || ("+" + number),
@@ -1488,7 +1540,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   // تغيير اسم الشخص/الجهة (اسم مخصّص يتقدّم على اسم واتساب)
   app.post("/api/wa/chats/name", parseJson, guard(async (uid, req) => {
     const jid = canonChatJid(req.body?.jid);
-    if (!/@s\.whatsapp\.net$/i.test(jid)) throw new Error("معرّف المحادثة غير صالح");
+    if (!/@s\.whatsapp\.net$/i.test(jid) && !/@lid$/i.test(jid)) throw new Error("معرّف المحادثة غير صالح");
     const name = String(req.body?.name || "").trim();
     if (name.length > 60) throw new Error("الاسم أطول من 60 حرفاً");
     const contact = Contacts.setName(uid, jid, name);
@@ -1498,7 +1550,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   // إخفاء محادثة من القائمة (لا يمسح الرسائل ولا يحجب الشخص)
   app.post("/api/wa/chats/hide", parseJson, guard(async (uid, req) => {
     const jid = canonChatJid(req.body?.jid);
-    if (!/@s\.whatsapp\.net$/i.test(jid)) throw new Error("معرّف المحادثة غير صالح");
+    if (!/@s\.whatsapp\.net$/i.test(jid) && !/@lid$/i.test(jid)) throw new Error("معرّف المحادثة غير صالح");
     const hidden = req.body?.hidden !== false;
     Contacts.hideChat(uid, jid, hidden);
     return { ok: true, jid, hidden };
@@ -1507,7 +1559,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   // ملف الشخص: الاسم، الرقم، الاسم المخصّص، وحالة توفّر الصورة
   app.get("/api/wa/chats/profile", guard(async (uid, req) => {
     const jid = canonChatJid(req.query?.jid);
-    if (!/@s\.whatsapp\.net$/i.test(jid)) throw new Error("معرّف المحادثة غير صالح");
+    if (!/@s\.whatsapp\.net$/i.test(jid) && !/@lid$/i.test(jid)) throw new Error("معرّف المحادثة غير صالح");
     const contact = Contacts.getContact(uid, jid);
     const last = (() => { try { return (CL().listMessages(uid, jid, 1) || [])[0] || null; } catch { return null; } })();
     const sock = DmSend.resolveDirectSock(uid, jid);
@@ -1540,7 +1592,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
       const uid = resolveUid(req);
       if (!uid) { res.status(401).json({ error: "غير مصرح" }); return; }
       const jid = canonChatJid(req.query?.jid);
-      if (!/@s\.whatsapp\.net$/i.test(jid)) { res.status(400).json({ error: "معرّف غير صالح" }); return; }
+      if (!/@s\.whatsapp\.net$/i.test(jid) && !/@lid$/i.test(jid)) { res.status(400).json({ error: "معرّف غير صالح" }); return; }
       const cacheKey = uid + "|" + jid;
       const hit = _chatPicCache.get(cacheKey);
       if (hit && Date.now() - hit.at < CHAT_PIC_TTL) {
@@ -3090,7 +3142,7 @@ async function delRule(){
 load();
 setInterval(()=>{if(!document.hidden)load()}, 30000);
 </script>
-<script defer src="/chats-web.js?v=8.59.0" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=8.59.0"></script>
+<script defer src="/chats-web.js?v=8.59.1" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
+<script defer src="/group-chat-web.js?v=8.59.1"></script>
 </body>
 </html>`;

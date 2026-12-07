@@ -48,7 +48,8 @@ test("الدردشة الفردية مقبولة في رسائل/بث/إرسال
 
 test("قائمة الشات تعرض الفردي فقط وتُخفي المُخفى", () => {
   const block = webapp.slice(webapp.indexOf('app.get("/api/wa/chats", guard'), webapp.lastIndexOf('[AUTO-JOIN v8.56.0]'));
-  assert.match(block, /if \(!\/@s\\\.whatsapp\\\.net\$\/i\.test\(jid\)\) continue;/);
+  // [CHATS v8.59.1] الفردي صار يشمل @s.whatsapp.net و@lid
+  assert.match(block, /if \(!\/@s\\\.whatsapp\\\.net\$\/i\.test\(jid\) && !\/@lid\$\/i\.test\(jid\)\) continue;/);
   assert.match(block, /if \(contact\?\.hidden\) continue;/);
   assert.match(block, /kind: "direct"/);
   assert.match(block, /Contacts\.listContacts\(uid\)/);
@@ -168,8 +169,8 @@ test("تبويب «الشات» موجود ومربوط بالقسم", () => {
   assert.match(webapp, /<button class="tab" data-tab="chats">/);
   assert.match(webapp, /\"groups\",\"chats\",\"members\"/);
   assert.match(webapp, /TAB === "chats"\) return window\.ChatsUI/);
-  assert.match(webapp, /<script defer src="\/chats-web\.js\?v=8\.59\.0"/);
-  assert.match(webapp, /<script defer src="\/group-chat-web\.js\?v=8\.59\.0"/);
+  assert.match(webapp, /<script defer src="\/chats-web\.js\?v=8\.59\.1"/);
+  assert.match(webapp, /<script defer src="\/group-chat-web\.js\?v=8\.59\.1"/);
 });
 
 test("واجهة الشات: قائمة + إضافة برقم + اسم + تنزيل البروفايل", () => {

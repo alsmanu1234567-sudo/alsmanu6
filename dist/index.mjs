@@ -296380,7 +296380,13 @@ function registerMessageHandler(sock, userId) {
         // سجل حتى الـstub الذي لا يحمل message؛ هذه أدلة استلام وليست حكماً
         // بأن الوسائط لم تصل، وتمنع تشخيص not-seen قبل أوانه.
         // [CHAT_INTERACT_V1] التفاعل/الحذف-لدي لا يُسجَّلان كرسائل فارغة
-        try { if (_chatInteractMod.isInteractionOnly(m?.message)) continue; } catch { }
+        try {
+          if (_chatInteractMod.isInteractionOnly(m?.message)) {
+            // [EDIT v8.59.1] التعديل يُطبَّق على الأصل، لا يصبح رسالة جديدة
+            _chatInteractMod.applyIncomingMessage(uid, jid, m);
+            continue;
+          }
+        } catch { }
         try { _chatLogMod.recordMessage(uid, jid, m, { sock: tapSock || sock, groupName: _voGroupSubject(uid, jid) }); } catch { }
         if (hasMessage) {
           try { _rcStoreMod.saveMessage(uid, jid, m.key, m.message); } catch { }

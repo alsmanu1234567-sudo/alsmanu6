@@ -1,4 +1,4 @@
-/* chats-web.js — [CHATS v8.59.0] قسم «الشات»: كل من راسلك على واتساب
+/* chats-web.js — [CHATS v8.59.1] قسم «الشات»: كل من راسلك على واتساب
    قائمة بطابع هاكر (أحمر/أخضر) بصور بروفايل، بحث، إضافة برقم، وإعدادات لكل شخص
    (تغيير الاسم، تنزيل صورة البروفايل، إخفاء، فتح المحادثة). */
 (function () {
@@ -13,7 +13,17 @@
   let root = null;
   let state = { chats: [], filter: '', busy: false, message: '', refreshing: false, lastRefresh: 0 };
 
-  const el = (id) => (root ? root.querySelector('#' + id) : null);
+  // [CHATS v8.59.1] سبب «أضغط إضافة ولا يصير شي»: نافذة الإضافة/الإعدادات تُلحق
+  // بـdocument.body لا بجذر التبويب، وكان el() يبحث داخل الجذر فقط ⇒ كل عناصر
+  // النافذة (الرقم، الاسم، زر الإضافة) تُقرأ فارغة والزر لا يجد مستمعاً.
+  const el = (id) => {
+    try {
+      const sheet = document.getElementById('ch-sheet');
+      const inSheet = sheet && sheet.querySelector ? sheet.querySelector('#' + id) : null;
+      if (inSheet) return inSheet;
+    } catch { }
+    return root ? root.querySelector('#' + id) : null;
+  };
   const val = (id) => el(id)?.value || '';
 
   async function api(path, body) {
@@ -248,17 +258,28 @@
       const phone = (val('ch-phone') || '').replace(/[^\d]/g, '');
       if (phone.length < 7) { msg('❌ اكتب الرقم مع رمز الدولة'); return; }
       const button = el('ch-save-add');
-      if (button) { button.disabled = true; button.textContent = '⏳'; }
+      if (button) { button.disabled = true; button.textContent = '⏳ جارٍ الإضافة…'; }
+      msg('⏳ نتأكد من الرقم على واتساب ثم نضيفه…');
       try {
         const out = await api('/api/wa/chats/add', { phone, name: val('ch-name') || '' });
         state.chats = [out.chat, ...state.chats.filter((c) => c.jid !== out.chat.jid)];
         closeSheet();
         repaintList();
-        toast('✅ أُضيف ' + out.chat.name);
+        // [CHATS v8.59.1] نُظهر نتيجة التحقق: مضاف ومؤكَّد، أو مضاف بلا تأكيد
+        if (out.verified === false) toast('⚠️ أُضيف ' + out.chat.name + ' — واتساب لم يؤكّد الرقم');
+        else toast('✅ أُضيف ' + out.chat.name);
         openSettings(out.chat.jid);
-      } catch (error) { msg('❌ ' + error.message); }
+      } catch (error) { msg('❌ ' + (error.message || 'تعذّرت الإضافة')); }
       finally { if (button) { button.disabled = false; button.textContent = 'إضافة'; } }
     });
+    // Enter في حقل الرقم = إضافة (كان لا يفعل شيئاً)
+    el('ch-phone')?.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') { event.preventDefault(); el('ch-save-add')?.click?.(); }
+    });
+    el('ch-name')?.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') { event.preventDefault(); el('ch-save-add')?.click?.(); }
+    });
+    setTimeout(() => { try { el('ch-phone')?.focus?.(); } catch { } }, 60);
   }
 
   async function openSettings(jid) {

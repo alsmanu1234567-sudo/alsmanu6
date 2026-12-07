@@ -40,9 +40,42 @@ export function revokeOf(message) {
   return null;
 }
 
+/** [EDIT v8.59.1] عقدة تعديل: { targetId, text } */
+export function editOf(message, depth = 0) {
+  try {
+    if (!message || typeof message !== "object" || depth > 4) return null;
+    // الشكل الحقيقي: editedMessage.protocolMessage.type=14 والمفتاح داخل
+    // protocolMessage.key.id، والنص في editedMessage.message
+    const wrapper = message.editedMessage;
+    if (wrapper) {
+      const inner = wrapper.message || {};
+      const proto = wrapper.protocolMessage || wrapper.message?.protocolMessage || {};
+      const text = inner.conversation
+        || inner.extendedTextMessage?.text
+        || inner.imageMessage?.caption
+        || inner.videoMessage?.caption
+        || inner.documentMessage?.caption
+        || proto.editedMessage?.conversation
+        || proto.editedMessage?.extendedTextMessage?.text
+        || "";
+      const targetId = String(proto?.key?.id || message.protocolMessage?.key?.id || "");
+      if (targetId && text) return { targetId, text: String(text) };
+    }
+    for (const key of WRAPPERS) {
+      if (message[key]?.message) {
+        const hit = editOf(message[key].message, depth + 1);
+        if (hit) return hit;
+      }
+    }
+  } catch { }
+  return null;
+}
+
 /** هل هذه الرسالة تفاعل أو حذف (أي ليست رسالة تُعرض كفقاعة)؟ */
 export function isInteractionOnly(message) {
-  return Boolean(reactionOf(message) || revokeOf(message));
+  // التعديل يُطبَّق على الأصل فلا يصبح فقاعة ثانية (وهو في نفس الوقت يحمل
+  // protocolMessage.type=14 فيبدو كحذف لبقية المسارات)
+  return Boolean(reactionOf(message) || revokeOf(message) || editOf(message));
 }
 
 /** رسالة واردة/صادرة من messages.upsert — يُرجع true إذا استُهلكت. */
@@ -50,6 +83,13 @@ export function applyIncomingMessage(uid, jid, msg) {
   try {
     const store = CL();
     const message = msg?.message;
+    // [EDIT v8.59.1] التعديل أولاً: الرسالة تحمل editedMessage وقد تحمل
+    // protocolMessage أيضاً فيجب ألا يُفسَّر كحذف.
+    const edit = editOf(message);
+    if (edit) {
+      store?.setEdited?.(uid, jid, edit.targetId, edit.text);
+      return true;
+    }
     const reaction = reactionOf(message);
     if (reaction) {
       const targetId = String(reaction.key?.id || "");
@@ -65,6 +105,8 @@ export function applyIncomingMessage(uid, jid, msg) {
     }
     const revoke = revokeOf(message);
     if (revoke) {
+      const edit = editOf(message);
+      if (edit) { store?.setEdited?.(uid, jid, edit.targetId, edit.text); return true; }
       store?.noteRevoked?.(uid, jid, revoke.targetId, revoke.at);
       return true;
     }
@@ -78,6 +120,11 @@ export function applyIncomingUpdate(uid, jid, update) {
     const store = CL();
     const message = update?.update?.message;
     if (!message) return false;
+    const edit = editOf(message);
+    if (edit) {
+      store?.setEdited?.(uid, jid, edit.targetId, edit.text);
+      return true;
+    }
     const reaction = reactionOf(message);
     if (reaction) {
       const targetId = String(reaction.key?.id || update?.key?.id || "");
@@ -93,6 +140,8 @@ export function applyIncomingUpdate(uid, jid, update) {
     }
     const revoke = revokeOf(message);
     if (revoke) {
+      const edit = editOf(message);
+      if (edit) { store?.setEdited?.(uid, jid, edit.targetId, edit.text); return true; }
       store?.noteRevoked?.(uid, jid, revoke.targetId, revoke.at);
       return true;
     }

@@ -100,8 +100,74 @@ test("حذف صاحب الرسالة يترك مكانها بعلامة «حُذ
   assert.equal(list.length, 1, "الرسالة لم تُمسح من السجل");
   assert.equal(list[0].id, "MSG2");
   assert.equal(list[0].revoked, true);
-  assert.equal(list[0].text, "", "نص الرسالة المحذوفة لا يظهر");
+  // [REVOKE v8.59.1] بطلب المالك: المحتوى يبقى كما هو + سطر «حُذفت» فقط
+  assert.equal(list[0].text, "رسالة سأحذفها", "نص الرسالة يبقى في مكانه");
   assert.equal(list[0].name, "محمد", "صاحب الرسالة يبقى معروفاً");
+});
+
+test("حذف رسالة وسائط لا يمسح الصورة — تبقى مع علامة حُذفت", () => {
+  ChatLog._resetChatLog();
+  ChatLog.recordMessage(UID, GROUP, {
+    key: { id: "IMG1", remoteJid: GROUP, fromMe: false, participant: "249900000001@s.whatsapp.net" },
+    message: { imageMessage: { caption: "صورة", mimetype: "image/jpeg", fileLength: 2048, mediaKey: "k" } },
+    messageTimestamp: Math.floor(Date.now() / 1000),
+    pushName: "محمد",
+  });
+  Interact.applyIncomingMessage(UID, GROUP, {
+    key: { id: "RV-IMG", remoteJid: GROUP },
+    message: { protocolMessage: { type: 0, key: { id: "IMG1" }, timestamp: Math.floor(Date.now() / 1000) } },
+  });
+  const entry = ChatLog.getMessage(UID, GROUP, "IMG1");
+  assert.equal(entry.revoked, true);
+  assert.equal(entry.type, "image", "نوع الوسائط يبقى");
+  assert.equal(entry.hasMedia, true, "الوسائط تبقى قابلة للعرض");
+  assert.equal(entry.text, "صورة", "التعليق يبقى");
+});
+
+/* ───────────── ٢ب) التعديل: الجديد فوق والقديم تحته ───────────── */
+test("تعديل رسالة يحفظ النص القديم ويضع الجديد مكانه", () => {
+  seed(GROUP, "EDIT1", "النص القديم");
+  const consumed = Interact.applyIncomingMessage(UID, GROUP, {
+    key: { id: "EDIT-EVT", remoteJid: GROUP, participant: "249900000001@s.whatsapp.net" },
+    message: {
+      editedMessage: {
+        message: { protocolMessage: { key: { id: "EDIT1" }, type: 14, editedMessage: { conversation: "النص الجديد" } } },
+        conversation: "النص الجديد",
+      },
+    },
+  });
+  assert.equal(consumed, true, "التعديل لا يُنشئ رسالة جديدة");
+  const list = ChatLog.listMessages(UID, GROUP, 10);
+  assert.equal(list.length, 1, "لا فقاعة ثانية للتعديل");
+  assert.equal(list[0].text, "النص الجديد");
+  assert.equal(list[0].originalText, "النص القديم", "النص القديم محفوظ للعرض تحته");
+  assert.equal(list[0].edited, true);
+});
+
+test("تعديل مرتين لا يضيّع الأصل، والتعديل المحلي يعمل أيضاً", () => {
+  seed(GROUP, "EDIT2", "الأول");
+  Interact.applyIncomingMessage(UID, GROUP, {
+    key: { id: "E1", remoteJid: GROUP },
+    message: { editedMessage: { message: { conversation: "الثاني" }, protocolMessage: { key: { id: "EDIT2" } } } },
+  });
+  Interact.applyIncomingMessage(UID, GROUP, {
+    key: { id: "E2", remoteJid: GROUP },
+    message: { editedMessage: { message: { conversation: "الثالث" }, protocolMessage: { key: { id: "EDIT2" } } } },
+  });
+  const entry = ChatLog.getMessage(UID, GROUP, "EDIT2");
+  assert.equal(entry.text, "الثالث");
+  assert.equal(entry.originalText, "الأول", "الأصل يبقى أول نص لا آخر نص");
+  assert.equal(ChatLog.setEdited(UID, GROUP, "EDIT2", "الرابع"), true);
+  assert.equal(ChatLog.getMessage(UID, GROUP, "EDIT2").text, "الرابع");
+});
+
+test("الواجهة تعرض الجديد فوق والقديم تحته + زر تعديل لرسائلي", () => {
+  assert.match(groupUi, /class="hck-orig"/);
+  assert.match(groupUi, /قبل التعديل/);
+  assert.match(groupUi, /data-editbtn=/);
+  assert.match(groupUi, /api\('\/api\/wa\/chat\/edit'/);
+  assert.match(webapp, /"\/api\/wa\/chat\/edit"/);
+  assert.match(webapp, /DmSend\.editMessage/);
 });
 
 test("تحديث حذف يصل عبر messages.update أيضاً (update.message)", () => {
@@ -212,10 +278,12 @@ test("الواجهة: نافذة إيموجيات أولها القلب + زر �
   assert.match(groupUi, /api\('\/api\/wa\/chat\/react'/);
 });
 
-test("الواجهة: كلمة «حُذفت» تبقى داخل رسالة صاحبها", () => {
+test("الواجهة: كلمة «حُذفت» تبقى داخل رسالة صاحبها بلا محو المحتوى", () => {
   assert.match(groupUi, /revoked: Boolean\(message\.revoked \?\? current\.revoked\)/);
   assert.match(groupUi, /حُذفت هذه الرسالة/);
   assert.match(groupUi, /hck-msg\.revoked/);
+  // النص والوسائط تُرسم للرسالة المحذوفة (لا يبقى سطر الحذف وحده)
+  assert.match(groupUi, /\$\{text\}\$\{deletedLine\}\$\{mediaBlock\(m\)\}/);
 });
 
 test("الواجهة: دائرة بروفايل بجانب الرسالة تفتح بطاقة العضو", () => {
@@ -239,4 +307,31 @@ test("الواجهة: الوصول أسرع — تحديث فوري ومراقب
   assert.match(groupUi, /if \(open && idle < 7000\) return;/);
   assert.match(chatsUi, /startAutoRefresh/);
   assert.match(chatsUi, /}, 12000\);/);
+});
+
+/* ───────────── ٧) قسم الشات: @lid + الإضافة برقم ───────────── */
+test("قسم الشات يقبل معرّفات @lid (المرسلون الذين لا يظهرون)", async () => {
+  const Contacts = await load("dist/lib/contacts.mjs");
+  assert.equal(Contacts.isLidJid("123456789012345@lid"), true);
+  assert.equal(Contacts.isLidJid("249912345678@s.whatsapp.net"), false);
+  assert.equal(Contacts.isChatJid("123456789012345@lid"), true, "@lid محادثة فردية صالحة");
+  assert.equal(Contacts.displayNumber("123456789012345@lid"), "123456789012345");
+  // القائمة كانت تستبعد @lid نهائياً
+  assert.match(webapp, /@lid\$\/i\.test\(jid\)\) continue/);
+  assert.match(webapp, /Contacts\.displayNumber\(jid\)/);
+  assert.match(groupUi, /@lid\$\/i\.test\(rawJid\)/);
+});
+
+test("الإضافة برقم تتحقق من واتساب وتُطبّع الرقم", () => {
+  const block = webapp.slice(webapp.indexOf('app.post("/api/wa/chats/add"'), webapp.indexOf('app.post("/api/wa/chats/name"'));
+  assert.match(block, /onWhatsApp/, "يجب التحقق من وجود الرقم قبل الإضافة");
+  assert.match(block, /verified/, "النتيجة تُبلغ الواجهة هل الرقم مؤكَّد");
+  assert.match(block, /Contacts\.normalizePhone/);
+});
+
+test("نافذة الإضافة تقرأ الحقول من مكانها الصحيح (سبب «لا يصير شي»)", () => {
+  // el() كان يبحث داخل جذر التبويب فقط، والنافذة تُلحق بـbody ⇒ الحقول فارغة
+  assert.match(chatsUi, /document\.getElementById\('ch-sheet'\)/);
+  assert.match(chatsUi, /sheet\.querySelector\('#' \+ id\)/);
+  assert.match(chatsUi, /ch-save-add/);
 });

@@ -1,4 +1,4 @@
-/* group-chat-web.js — [HACKER-UI v8.59.0] نفس الواجهة تخدم المجموعة والمحادثة الفردية
+/* group-chat-web.js — [HACKER-UI v8.59.1] نفس الواجهة تخدم المجموعة والمحادثة الفردية
    إعادة بناء كاملة: دردشة بطابع «هاكر» (أحمر دم + أخضر حمضي + خلفية هكر)،
    بطاقة عضو تملأ الشاشة، وعلامات صح حقيقية مبنية على إيصالات واتساب
    (messages.update + message-receipt.update) لا على قيمة ابتدائية. */
@@ -220,8 +220,14 @@
   .hck-pf:hover{transform:scale(1.08);border-color:#8bff3d}
   .hck-pf img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
   .hck-msg.revoked{border-style:dashed;background:linear-gradient(165deg,rgba(22,9,13,.92),rgba(8,6,9,.94))}
-  .hck-rev{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:#c8a7ad;font-style:italic}
-  .hck-rev b{color:#ff8b99;font-weight:900;font-style:normal}
+  .hck-rev{display:inline-flex;align-items:center;gap:6px;margin-top:6px;padding:3px 8px;border-radius:6px;
+    border:1px dashed #ff203866;background:#2a040b88;font-size:11px;color:#ffc2ca}
+  .hck-rev b{color:#ff8b99;font-weight:900}
+  .hck-orig{margin-top:6px;padding:6px 8px;border-radius:6px;border-right:2px solid #ffd166;
+    background:#00000055;color:#b9a98f;font-size:11.5px;line-height:1.6;text-decoration:line-through;white-space:pre-wrap}
+  .hck-orig span{display:block;margin-bottom:3px;font-family:ui-monospace,monospace;font-size:9px;
+    letter-spacing:.5px;color:#ffd166;text-decoration:none}
+  .hck-edited{font-family:ui-monospace,monospace;font-size:9px;color:#ffd166;opacity:.9}
   .hck-reactrow{display:flex;flex-wrap:wrap;gap:5px;margin-top:7px}
   .hck-react{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:999px;cursor:pointer;
     border:1px solid #ff203855;background:#1b0410;color:#ffe3e7;font-size:13px;line-height:1.2}
@@ -373,21 +379,32 @@
   function bubble(m) {
     const mine = m.fromMe ? ' me' : '';
     const revoked = Boolean(m.revoked);
-    const kind = (!revoked && m.type && m.type !== 'text') ? `<div class="hck-kind">◈ ${esc(labelOf(m))}${m.seconds ? ' · ' + esc(m.seconds) + 'ث' : ''}</div>` : '';
-    const reply = (!revoked && m.replyTo) ? `<div class="hck-rep">↩ ${esc(m.replyPreview || m.replyTo)}</div>` : '';
-    const text = (!revoked && m.text) ? `<div class="hck-txt">${esc(m.text)}</div>` : '';
+    const edited = Boolean(m.edited);
+    const kind = (m.type && m.type !== 'text') ? `<div class="hck-kind">◈ ${esc(labelOf(m))}${m.seconds ? ' · ' + esc(m.seconds) + 'ث' : ''}</div>` : '';
+    const reply = m.replyTo ? `<div class="hck-rep">↩ ${esc(m.replyPreview || m.replyTo)}</div>` : '';
+    // [EDIT v8.59.1] النص الجديد فوق، والنص القديم تحته في نفس الرسالة
+    const original = edited && m.originalText && m.originalText !== m.text
+      ? `<div class="hck-orig" title="النص قبل التعديل"><span>قبل التعديل</span>${esc(m.originalText)}</div>`
+      : '';
+    const editedTag = edited ? `<span class="hck-edited" title="${esc(new Date(Number(m.editedAt) || Date.now()).toLocaleTimeString('ar', { hour: '2-digit', minute: '2-digit' }))}">✎ عُدّلت</span>` : '';
+    const text = m.text ? `<div class="hck-txt">${esc(m.text)}</div>${original}` : original;
+    // الرسالة المحذوفة تبقى كما هي + سطر «حُذفت» فقط
     const deletedLine = revoked
-      ? `<div class="hck-rev">🚫 <b>حُذفت هذه الرسالة</b> — بقيت في مكانها عند صاحبها</div>`
+      ? `<div class="hck-rev">🚫 <b>حُذفت هذه الرسالة</b></div>`
       : '';
     const who = (!m.fromMe && m.name)
       ? `<div class="hck-who" data-pf="${esc(m.id)}" data-member="${esc(m.id)}" title="اضغط لفتح بروفايل العضو">◤ ${esc(m.name)}</div>`
       : '';
     const dl = (!revoked && !m.fromMe && (m.hasMedia || m.type === 'document')) ? `<button class="hck-dl" data-dl="${esc(m.id)}">⇩ تيليجرام</button>` : '';
     const reactBtn = revoked ? '' : `<button class="hck-rbtn" data-reactbtn="${esc(m.id)}" title="تفاعل بإيموجي">😊</button>`;
+    // [EDIT v8.59.1] تعديل رسالتي أنا فقط (واتساب لا يقبل تعديل رسائل الآخرين)
+    const editBtn = (m.fromMe && !revoked)
+      ? `<button class="hck-rbtn" data-editbtn="${esc(m.id)}" title="تعديل الرسالة">✎</button>`
+      : '';
     return `<article class="hck-msg${mine}${m.pending ? ' pending' : ''}${revoked ? ' revoked' : ''}" data-id="${esc(m.id)}" data-preview="${esc((m.text || labelOf(m) || '').slice(0, 110))}">
       <div class="hck-headline">${profileCircle(m)}<div style="flex:1;min-width:0">${who}${reply}${kind}</div></div>
-      ${text}${deletedLine}${revoked ? '' : mediaBlock(m)}${revoked ? '' : reactionsBlock(m)}
-      <div class="hck-meta"><span>${esc(m.time || nowTime())}</span>${dl}${reactBtn}${ticksFor(m)}</div>
+      ${text}${deletedLine}${mediaBlock(m)}${revoked ? '' : reactionsBlock(m)}
+      <div class="hck-meta"><span>${esc(m.time || nowTime())}</span>${editedTag}${dl}${editBtn}${reactBtn}${ticksFor(m)}</div>
     </article>`;
   }
 
@@ -458,6 +475,27 @@
     state.reactionTarget = null;
   }
 
+  async function editMessage(message) {
+    if (!message || !message.fromMe) { toast('يمكنك تعديل رسائلك فقط'); return; }
+    const current = String(message.text || '');
+    const next = window.prompt('النص الجديد للرسالة:', current);
+    if (next == null) return;
+    const body = String(next).trim();
+    if (!body || body === current) return;
+    try {
+      const out = await api('/api/wa/chat/edit', { jid: state.jid, id: message.id, text: body, phoneNumber: state.phoneNumber });
+      const updated = state.messages.find((m) => String(m.id) === String(message.id));
+      if (updated) {
+        if (!updated.edited) updated.originalText = current || updated.text || null;
+        updated.text = body;
+        updated.edited = true;
+        updated.editedAt = Date.now();
+      }
+      render(state.messages, true);
+      setNote(out.synced ? '🟢 عُدّلت الرسالة على واتساب' : '🟡 ' + (out.message || 'حُفظ التعديل هنا'), out.synced ? 'ok' : 'warn');
+    } catch (error) { toast('تعذّر التعديل: ' + error.message); }
+  }
+
   async function sendReaction(message, emoji) {
     if (!message) return;
     const target = message;
@@ -486,6 +524,13 @@
       if (event.target.closest?.('[data-media]') || event.target.closest?.('[data-dl]') || event.target.closest?.('[data-reactbtn]') || event.target.closest?.('[data-pf]') || event.target.closest?.('.hck-react')) return;
       setReply({ id: message.id, preview: node.dataset.preview, type: message.type });
     };
+    // [EDIT v8.59.1] تعديل رسالتي: نكتب النص الجديد ويبقى القديم ظاهراً تحته
+    node.querySelectorAll('[data-editbtn]').forEach((button) => button.addEventListener('click', (event) => {
+      event.stopPropagation();
+      node.dataset.skip = '1';
+      editMessage(message);
+      setTimeout(() => { delete node.dataset.skip; }, 420);
+    }));
     // زر التفاعل السريع داخل الفقاعة
     node.querySelectorAll('[data-reactbtn]').forEach((button) => button.addEventListener('click', (event) => {
       event.stopPropagation();
@@ -892,6 +937,9 @@
       state.messages.splice(index, 1, {
         ...current, ...message, reactions,
         revoked: Boolean(message.revoked ?? current.revoked),
+        edited: Boolean(message.edited ?? current.edited),
+        originalText: message.originalText ?? current.originalText ?? null,
+        editedAt: message.editedAt ?? current.editedAt ?? null,
         ack: Math.max(Number(current.ack || 0), Number(message.ack || 0)),
       });
       render(state.messages, true);
@@ -1070,6 +1118,9 @@
         // التفاعلات و«حُذفت» تبقى حتى لو جاء السجل بلا هذه الحقول
         reactions: (Array.isArray(item.reactions) && item.reactions.length) ? item.reactions : (old.reactions || []),
         revoked: Boolean(item.revoked ?? old.revoked),
+        edited: Boolean(item.edited ?? old.edited),
+        originalText: item.originalText ?? old.originalText ?? null,
+        editedAt: item.editedAt ?? old.editedAt ?? null,
         ack: Math.max(Number(old.ack || 0), Number(item.ack || 0)),
       });
     };
@@ -1349,7 +1400,8 @@
     const options = (first && typeof first === 'object') ? first : { jid: first, name: nameArg, phoneNumber: phoneArg };
     const { jid, name, phoneNumber } = options;
     const rawJid = String(jid || '');
-    const isDirect = /@s\.whatsapp\.net$/i.test(rawJid);
+    // [CHATS v8.59.1] @lid = محادثة فردية أيضاً (شكل شائع للمرسلين الجدد)
+    const isDirect = /@s\.whatsapp\.net$/i.test(rawJid) || /@lid$/i.test(rawJid);
     if (!isDirect && !rawJid.endsWith('@g.us')) return;
     ensureStyle();
     build();

@@ -22,7 +22,8 @@ async function chatLogModule() {
 }
 
 export function isDirectJid(jid) {
-  return /@s\.whatsapp\.net$/i.test(String(jid || ""));
+  // [CHATS v8.59.1] @lid معرّف فردي يُرسل له واتساب بنفس الطريقة
+  return /@s\.whatsapp\.net$/i.test(String(jid || "")) || /@lid$/i.test(String(jid || ""));
 }
 
 /** يحلّ سوكت الإرسال لمحادثة فردية.
@@ -47,6 +48,33 @@ export async function resolveDirectSockAsync(uid, jid, options = {}) {
     const { resolveChatSock } = await import("./chat-sockets.mjs");
     return await resolveChatSock(uid, jid, options);
   } catch { return null; }
+}
+
+/** [EDIT v8.59.1] تعديل رسالة أرسلتها أنت (فردي أو مجموعة).
+ *  واتساب يقبل التعديل على رسائلنا خلال 15 دقيقة، والسجل يُحدَّث دائماً حتى
+ *  لو رفض واتساب (المالك يريد رؤية النسختين في نفس الفقاعة). */
+export async function editMessage({ uid, jid, messageId, text, fromMe = false, participant = null, sock = null } = {}) {
+  const chatJid = String(jid || "").trim();
+  const targetId = String(messageId || "").trim();
+  const body = String(text || "").trim();
+  if (!chatJid) throw new Error("معرّف المحادثة غير صالح");
+  if (!targetId) throw new Error("لم تُحدَّد الرسالة");
+  if (!body) throw new Error("اكتب النص الجديد أولاً");
+  if (body.length > 3500) throw new Error("الرسالة أطول من 3500 حرف");
+  const store = await chatLogModule();
+  const applyLocal = () => { try { store?.setEdited?.(uid, chatJid, targetId, body); } catch { } };
+  if (!fromMe) { applyLocal(); return { ok: true, id: targetId, text: body, synced: false, message: "محفوظ محلياً (ليست رسالتك)" }; }
+  const socket = sock || resolveDirectSock(uid, chatJid);
+  if (!socket?.sendMessage) { applyLocal(); return { ok: true, id: targetId, text: body, synced: false, message: "حُفظ التعديل محلياً — واتساب غير متصل" }; }
+  const key = { remoteJid: chatJid, id: targetId, fromMe: true, ...(participant ? { participant: String(participant) } : {}) };
+  try {
+    await socket.sendMessage(chatJid, { text: body, edit: key });
+    applyLocal();
+    return { ok: true, id: targetId, text: body, synced: true, message: "تم تعديل الرسالة على واتساب" };
+  } catch (error) {
+    applyLocal();
+    return { ok: true, id: targetId, text: body, synced: false, message: "حُفظ التعديل هنا لكن واتساب رفضه: " + String(error?.message || error).slice(0, 120) };
+  }
 }
 
 /** [CHAT-INTERACT v8.59.0] تفاعل على رسالة موجودة (فردي أو مجموعة). */

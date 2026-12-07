@@ -58,6 +58,8 @@ function canonJid(jid) {
     left = left.replace(/:(?:device|\d+)$/i, "");
     return `${left}@s.whatsapp.net`;
   }
+  // [CHATS v8.59.1] معرّفات @lid فردية حقيقية (واتساب يخفي الرقم وراءها)
+  if (domain === "lid") return `${left}@lid`;
   if (domain === "newsletter") return `${left}@newsletter`;
   return raw;
 }
@@ -297,10 +299,50 @@ function applyRevocation(chat, targetId, at) {
   if (!entry) return false;
   entry.revoked = true;
   entry.revokedAt = Number(at) || Date.now();
-  // لا نُبقي النص الأصلي ظاهراً في الويب (نفس سلوك واتساب)
-  entry.text = "";
-  entry.thumb = null;
-  entry.hasMedia = false;
+  // [REVOKE v8.59.1] بطلب المالك: الرسالة تبقى كما هي (نص/صورة/وسائط) ونضيف
+  // فقط سطر «حُذفت» تحتها. سابقاً كنّا نمحو المحتوى (سلوك واتساب) وكان هذا
+  // يخالف المطلوب: «الرسالة تكون في مكانها... بس في كلمة حُذفت فقط».
+  return true;
+}
+
+/** [EDIT v8.59.1] هل هذه الرسالة تعديلٌ لرسالة سابقة؟ يعيد { targetId, text }. */
+export function editNodeOf(message, depth = 0) {
+  try {
+    if (!message || typeof message !== "object" || depth > 4) return null;
+    const wrapper = message.editedMessage;
+    if (wrapper?.message) {
+      const inner = wrapper.message;
+      const text = inner.conversation
+        || inner.extendedTextMessage?.text
+        || inner.imageMessage?.caption
+        || inner.videoMessage?.caption
+        || inner.documentMessage?.caption
+        || "";
+      const proto = wrapper.protocolMessage || wrapper.message?.protocolMessage || {};
+      const targetId = String(proto?.key?.id || message.protocolMessage?.key?.id || "");
+      if (targetId) return { targetId, text: String(text || "") };
+    }
+    for (const w of WRAPPERS) {
+      if (message[w]?.message) {
+        const hit = editNodeOf(message[w].message, depth + 1);
+        if (hit) return hit;
+      }
+    }
+  } catch { }
+  return null;
+}
+
+/** [EDIT v8.59.1] تُطبَّق الرسالة المعدّلة على الأصل وتُحفظ النسخة القديمة. */
+function applyEdit(chat, targetId, text, at) {
+  const entry = (chat.msgs || []).find((x) => x.id === String(targetId));
+  if (!entry) return false;
+  const next = String(text || "");
+  if (!next) return false;
+  // النسخة القديمة تُحفظ مرة واحدة فقط (لو عُدّلت مرتين لا نضيّع الأصل)
+  if (!entry.edited) entry.originalText = entry.text || null;
+  entry.text = next;
+  entry.edited = true;
+  entry.editedAt = Number(at) || Date.now();
   return true;
 }
 
@@ -308,6 +350,11 @@ function applyRevocation(chat, targetId, at) {
 function applyProtocolNode(chat, node) {
   if (!chat) return null;
   try {
+    const edit = editNodeOf(node);
+    if (edit) {
+      const applied = applyEdit(chat, edit.targetId, edit.text, Date.now());
+      return applied ? { kind: "edit", id: edit.targetId } : null;
+    }
     const reaction = reactionNodeOf(node);
     if (reaction) {
       const key = reaction.key || {};
@@ -376,6 +423,10 @@ function entryFor(jid, msg, { sock = null, groupName = null, tsOverride = null }
     reactions: [],
     revoked: false,
     revokedAt: null,
+    // [EDIT v8.59.1] الرسالة المعدّلة تُظهر الجديد فوق والقديم تحته في نفس الفقاعة
+    edited: false,
+    editedAt: null,
+    originalText: null,
     replyTo: ctx?.quotedMessageId || ctx?.stanzaId || null,
     replyPreview: ctx?.quotedMessage ? (textOf(ctx.quotedMessage) || classifyMessage(ctx.quotedMessage).type) : null,
     // 0 لا شيء · 1 أُرسلت · 2 وصلت · 3 قُرئت · 4 شُغّلت
@@ -493,6 +544,19 @@ export function setReaction(uid, jid, targetId, { emoji = "", sender = "", name 
     const chat = bucket(uid).get(chatJid);
     if (!chat || !targetId) return false;
     if (!applyReaction(chat, String(targetId), { emoji, sender, name, fromMe, at: Date.now() })) return false;
+    const entry = chat.msgs.find((x) => x.id === String(targetId));
+    if (entry) emitEntryUpdate(uid, chatJid, entry);
+    return true;
+  } catch { return false; }
+}
+
+/** [EDIT v8.59.1] تعديل رسالة من البوت/الويب (يُطبَّق على السجل فوراً). */
+export function setEdited(uid, jid, targetId, text, at = Date.now()) {
+  try {
+    const chatJid = canonJid(jid);
+    const chat = bucket(uid).get(chatJid);
+    if (!chat || !targetId) return false;
+    if (!applyEdit(chat, String(targetId), text, at)) return false;
     const entry = chat.msgs.find((x) => x.id === String(targetId));
     if (entry) emitEntryUpdate(uid, chatJid, entry);
     return true;
