@@ -457,19 +457,25 @@
       ? `<div class="hck-orig" title="النص قبل التعديل"><span>قبل التعديل</span>${esc(m.originalText)}</div>`
       : '';
     const editedTag = edited ? `<span class="hck-edited" title="${esc(new Date(Number(m.editedAt) || Date.now()).toLocaleTimeString('ar', { hour: '2-digit', minute: '2-digit' }))}">✎ عُدّلت</span>` : '';
-    // [TRANSLATE v8.60.0] الترجمة تظهر أولاً، والأصل تحتها بخط صغير
-    // [TRANSLATE v8.63.0] طلب المستخدم: لا نص أصلي فوق الترجمة إطلاقاً —
-    // الرسالة تصل بالترجمة فقط. (الترجمة موجودة في m.text أصلاً).
-    const translatedOf = m.translated && (m.translated.lang)
-      ? `<div class="hck-tr" title="مترجمة تلقائياً"><span>🌐 ${esc(langLabel(m.translated.lang))}</span>${esc(m.translated.text || m.text || '')}</div>`
+    // [TRANSLATE v8.64.0] كانت الفقاعة تُفرَّغ تماماً عند تفعيل الترجمة:
+    // m.translated موجود لكن النص فارغ (رسالة قديمة/ترجمة لم تُحفظ) ⇒
+    // «الرسالة بتروح وفي الشات بتختفي النص». الآن:
+    //   • الترجمة تُعرض إن وُجد نصها، وإلا يُعرض النص الأصلي كما هو.
+    //   • لا تُفرَّغ الفقاعة أبداً طالما هناك أي نص.
+    const translatedText = String(m.translated?.text || '').trim();
+    const hasTranslation = Boolean(m.translated && (translatedText || String(m.text || '').trim()));
+    const translatedOf = hasTranslation
+      ? `<div class="hck-tr" title="مترجمة تلقائياً"><span>🌐 ${esc(langLabel(m.translated.lang || 'auto'))}</span>${esc(translatedText || m.text || '')}</div>`
       : '';
-    // [TRANSLATE v8.60.0] عند وجود ترجمة: النص المترجم هو الظاهر فقط،
-    // والأصل يظهر بالضغط على «الأصل» (طلب المستخدم: تصل مترجمة فقط).
-    // عند وجود ترجمة: الترجمة وحدها هي النص (لا نص أصلي)
-    const text = m.translated
+    // الفقاعة: الترجمة إن وُجدت، وإلا النص الأصلي — ولا حالة فراغ
+    const text = hasTranslation
       ? ''
       : (m.text ? `<div class="hck-txt">${esc(m.text)}</div>${original}` : original);
     const translated = translatedOf;
+    // احتياط أخير: رسالة نصية بلا أي نص معروض ⇒ نعرض النص الخام بدل فقاعة فارغة
+    const fallbackText = (!hasTranslation && !m.text && !original && m.replyPreview)
+      ? `<div class="hck-txt">${esc(m.replyPreview)}</div>`
+      : '';
     // الرسالة المحذوفة تبقى كما هي + سطر «حُذفت» فقط
     const deletedLine = revoked
       ? `<div class="hck-rev">🚫 <b>حُذفت هذه الرسالة</b></div>`
@@ -485,7 +491,7 @@
       : '';
     return `<article class="hck-msg${mine}${m.pending ? ' pending' : ''}${revoked ? ' revoked' : ''}" data-id="${esc(m.id)}" data-preview="${esc((m.text || labelOf(m) || '').slice(0, 110))}">
       <div class="hck-headline">${profileCircle(m)}<div style="flex:1;min-width:0">${who}${reply}${kind}</div></div>
-      ${text}${translated}${deletedLine}${mediaBlock(m)}${revoked ? '' : reactionsBlock(m)}
+      ${text}${translated}${fallbackText}${deletedLine}${mediaBlock(m)}${revoked ? '' : reactionsBlock(m)}
       <div class="hck-meta"><span>${esc(m.time || nowTime())}</span>${editedTag}${dl}${editBtn}${reactBtn}${ticksFor(m)}</div>
     </article>`;
   }
@@ -763,6 +769,19 @@
       if (action === 'pic-telegram') {
         const out = await api('/api/wa/chat/profile/pic/telegram', { jid: state.jid, phoneNumber: state.phoneNumber, name: state.name });
         sheetMsg(out.message || '✅ أُرسلت صورة البروفايل', 'ok', 'hck-opts-msg');
+      } else if (action === 'diag') {
+        const out = await api('/api/wa/chat/diag?jid=' + encodeURIComponent(state.jid));
+        const lines = [
+          `المحادثة: ${out.jid}`,
+          `chatExists: ${out.chatExists ? 'نعم' : 'لا'}`,
+          `requestUid: ${out.requestUid} · canonUid: ${out.canonUid} · owner: ${out.ownerUid}`,
+          `canonFn: ${out.canonFn ? 'موجود' : 'مفقود'}`,
+          `لغة الواردة: ${out.incomingLanguage || 'معطّلة'}`,
+          `لغات الصادرة: ${(out.outgoingLanguages || []).join(', ') || 'معطّلة'}`,
+          `آخر ${out.lastMessages?.length || 0} رسالة:`,
+          ...(out.lastMessages || []).map((row) => `  • ${row.fromMe ? 'أنا' : 'هم'} | ${row.translated ? 'مترجمة' : 'أصلية'} | ${row.text || '(بلا نص)'}`),
+        ];
+        toast(lines.join('\n'));
       } else if (action === 'pic-download') {
         const url = '/api/wa/chat/profile/pic?jid=' + encodeURIComponent(state.jid) +
           '&token=' + encodeURIComponent(tokenOf()) + '&v=' + Date.now() +
@@ -932,6 +951,7 @@
         '<button class="hm-btn" id="opts-close">✕ إغلاق</button>',
         '<button class="hm-btn" data-act="pic-telegram">📩 أرسل صورة البروفايل لتيليجرام</button>',
         '<button class="hm-btn" data-act="pic-download">⬇ تنزيل صورة البروفايل</button>',
+        '<button class="hm-btn" data-act="diag">🩺 فحص الترجمة والرسائل</button>',
       ].join('');
       const saveBtn = acts.querySelector('#opts-save');
       if (saveBtn) saveBtn.onclick = () => saveChatOptions();

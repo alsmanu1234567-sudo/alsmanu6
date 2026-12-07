@@ -518,7 +518,7 @@ function fmtTime(ts) {
 /** قائمة رسائل محادثة (بلا `raw` — للعرض في الويب). */
 export function listMessages(uid, jid, limit = 80) {
   try {
-    const chat = bucket(uid).get(canonJid(jid));
+    const chat = bucket(canonUid(uid)).get(canonJid(jid));
     if (!chat) return [];
     return chat.msgs.slice(-Math.max(1, limit)).map(({ raw, ...rest }) => ({ ...rest, time: fmtTime(rest.ts) }));
   } catch { return []; }
@@ -610,17 +610,39 @@ export function chatsOf(uid) {
 /** رسالة كاملة (مع raw) — للاقتباس أو تنزيل الوسائط. */
 export function getMessage(uid, jid, id) {
   try {
-    const chat = bucket(uid).get(canonJid(jid));
+    const chat = bucket(canonUid(uid)).get(canonJid(jid));
     if (!chat) return null;
     return chat.msgs.find((x) => x.id === String(id)) || null;
   } catch { return null; }
+}
+
+// [TRANSLATE v8.64.0] توحيد المُعرّف في كل دوال القراءة — تعليق سابق في الأعلى
+// يقول إن هذا تمّ لكن listMessages/groupInfo/sockFor كانت لا تزال تستخدم
+// bucket(uid) الخام ⇒ فرق بين الكتابة (userId) والقراءة (ownerUid) يعطي «لا رسائل».
+const selfUid = (fn) => {
+  const original = fn;
+  return function patched(uid, ...rest) {
+    const a = canonUid(uid);
+    return original.call(this, a, ...rest);
+  };
+};
+
+/** [TRANSLATE v8.64.0] هل يوجد أي سجل تحت أي مُعرّف مطابق؟ */
+export function chatExists(uid, jid) {
+  try {
+    const chatJid = canonJid(jid);
+    for (const candidate of [canonUid(uid), String(uid || "")].filter(Boolean)) {
+      if (bucket(candidate).get(chatJid)) return true;
+    }
+    return false;
+  } catch { return false; }
 }
 
 /** معلومات المحادثة: الاسم، الرقم المستقبِل، السوكت. */
 export function groupInfo(uid, jid) {
   try {
     const chatJid = canonJid(jid);
-    const chat = bucket(uid).get(chatJid);
+    const chat = bucket(canonUid(uid)).get(chatJid);
     if (!chat) return { jid: chatJid, name: null, phoneNumber: null, count: 0 };
     return { jid: chatJid, name: chat.name, phoneNumber: chat.number, count: chat.msgs.length, sock: chat.sock || null };
   } catch { return { jid: canonJid(jid), name: null, phoneNumber: null, count: 0, sock: null }; }
@@ -631,7 +653,7 @@ export function groupInfo(uid, jid) {
  *  الرقم المطلوب بدل «آخر سوكت» (وإلا وصل الردّ من رقم آخر). */
 export function sockFor(uid, jid, phoneNumber = null) {
   try {
-    const chat = bucket(uid).get(canonJid(jid));
+    const chat = bucket(canonUid(uid)).get(canonJid(jid));
     if (!chat) return null;
     const wanted = String(phoneNumber || "").replace(/[^0-9]/g, "");
     if (wanted && chat.socks instanceof Map) {
@@ -646,7 +668,7 @@ export function sockFor(uid, jid, phoneNumber = null) {
 
 /** كل المحادثات المسجّلة (للاختيار السريع). */
 export function listChats(uid) {  try {
-    return [...bucket(uid).entries()].map(([jid, chat]) => ({
+    return [...bucket(canonUid(uid)).entries()].map(([jid, chat]) => ({
       jid,
       name: chat.name,
       phoneNumber: chat.number,

@@ -77,6 +77,16 @@ try {
     } catch { return String(u); }
   };
 } catch { }
+// [TRANSLATE v8.64.0] نُثبّت المالك مرة واحدة كي تتطابق مفاتيح سجل المحادثة
+// وإعدادات الترجمة بين الباندل (userId) والويب آب (ownerUid).
+try {
+  import("./webapp-auth.mjs").then((mod) => {
+    try {
+      const owner = String(mod?.ownerUid?.() || "").trim();
+      if (owner) globalThis.__OWNER_UID__ = owner;
+    } catch { }
+  }).catch(() => { });
+} catch { }
 try {
   globalThis.__WA_TAP_STATS__ = () => ({
     version: _botVersion(),
@@ -296408,6 +296418,16 @@ function registerMessageHandler(sock, userId) {
   // ── [TYPING v8.63.0] «فلان يكتب…» — presence وارِد من واتساب ──
   // Baileys يبثّ presenceUpdate لكل عضو يكتب؛ نُخزّنه وننشر حدثاً لحظياً
   // فيظهر في ترويسة المحادثة بلا إعادة تحميل. best-effort بالكامل.
+  // [TRANSLATE v8.64.0] قبل أي كتابة في السجل: تأكّد أن المالك مثبّت
+  try {
+    if (!globalThis.__OWNER_UID__) {
+      const maybeOwner = String(
+        (typeof config !== "undefined" && (config?.developerId || config?.ownerId || config?.ownerUid)) ||
+        globalThis.__BOT_OWNER__ || "",
+      ).trim();
+      if (maybeOwner) globalThis.__OWNER_UID__ = maybeOwner;
+    }
+  } catch { }
   try {
     // نسجّل الموديول مرة واحدة ليستخدمه المستمع بلا dynamic import داخل حلقة
     import("./lib/typing.mjs").then((mod) => {

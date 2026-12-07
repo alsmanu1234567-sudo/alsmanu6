@@ -1355,6 +1355,31 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     }
   });
 
+  // ══════════ [TRANSLATE v8.64.0] تشخيص حقيقي للترجمة والمفتاح ══════════
+  // يجيب على سؤال «لماذا لا تصل الرسائل/الترجمة؟» برقم لا بتخمين:
+  // هل يوجد سجل تحت هذا المُعرّف؟ هل الإعدادات تحت نفس المفتاح؟ ما لغة الواردة؟
+  app.get("/api/wa/chat/diag", guard(async (uid, req) => {
+    const jid = canonChatJid(req.query?.jid);
+    if (!isChatJid(jid)) throw new Error("اختر محادثة أولاً");
+    const canonUid = (() => { try { return String(globalThis.__UID_CANON__?.(uid) || uid); } catch { return String(uid); } })();
+    let exists = false;
+    try { exists = Boolean(CL().chatExists?.(uid, jid)); } catch { }
+    const list = (() => { try { return CL().listMessages(uid, jid, 3); } catch { return []; } })();
+    const options = ChatOptions.getOptions(uid, jid);
+    return {
+      ok: true, jid,
+      requestUid: String(uid), canonUid,
+      ownerUid: (() => { try { return ownerUid(); } catch { return null; } })(),
+      canonFn: typeof globalThis.__UID_CANON__ === "function",
+      chatExists: exists,
+      lastMessages: list.map((row) => ({ id: row.id, fromMe: row.fromMe, text: String(row.text || "").slice(0, 40), translated: Boolean(row.translated) })),
+      incomingLanguage: ChatOptions.incomingLanguage(uid, jid),
+      outgoingLanguages: ChatOptions.outgoingLanguages(uid, jid),
+      options,
+      translateProvider: { maxText: 4000 },
+    };
+  }));
+
   // ══════════ [TYPING v8.63.0] مؤشر الكتابة ══════════
   // يُستدعى من الواجهة أثناء الكتابة (throttled في العميل) ⇒ يرى الطرف الآخر «يكتب…»
   app.post("/api/wa/chat/typing", parseJson, guard(async (uid, req) => {
@@ -1928,7 +1953,7 @@ const HTML_PAGE = `<!DOCTYPE html>
 <script defer src="/my-msgs-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'mymsgs') render()"></script>
 <script defer src="/ai-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'ai') render()"></script>
 <script defer src="/status-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'status') render()"></script>
-<script defer src="/auto-join-web.js?v=8.63.0" onload="if (typeof TAB !== 'undefined' && TAB === 'autoJoin') render()"></script>
+<script defer src="/auto-join-web.js?v=8.64.0" onload="if (typeof TAB !== 'undefined' && TAB === 'autoJoin') render()"></script>
 <script defer src="/auto-replies.js" onload="if (typeof TAB !== 'undefined' && TAB === 'replies') render()"></script>
 <style>
 :root{
@@ -3315,7 +3340,7 @@ async function delRule(){
 load();
 setInterval(()=>{if(!document.hidden)load()}, 30000);
 </script>
-<script defer src="/chats-web.js?v=8.63.0" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=8.63.0"></script>
+<script defer src="/chats-web.js?v=8.64.0" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
+<script defer src="/group-chat-web.js?v=8.64.0"></script>
 </body>
 </html>`;

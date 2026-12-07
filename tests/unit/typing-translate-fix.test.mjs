@@ -101,7 +101,8 @@ test("الترجمة الصادرة تخرج بالترجمة فقط بلا نص
 test("الواجهة لا تعرض نصاً أصلياً فوق الترجمة", () => {
   assert.doesNotMatch(UI, /data-origbtn/);
   // عند وجود ترجمة لا يُعاد نص m.text الأصلي
-  assert.match(UI, /const text = m\.translated\s*\n\s*\? ''\s*\n/);
+  // [TRANSLATE v8.64.0] الفرع الآن مبني على hasTranslation وليس m.translated مباشرة
+  assert.match(UI, /const text = hasTranslation/);
 });
 
 test("إعدادات الترجمة تُقرأ بالمُعرّف الموحّد (__UID_CANON__)", async () => {

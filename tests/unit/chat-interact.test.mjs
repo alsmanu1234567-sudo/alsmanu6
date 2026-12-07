@@ -283,7 +283,7 @@ test("الواجهة: كلمة «حُذفت» تبقى داخل رسالة صا�
   assert.match(groupUi, /حُذفت هذه الرسالة/);
   assert.match(groupUi, /hck-msg\.revoked/);
   // النص والوسائط تُرسم للرسالة المحذوفة (لا يبقى سطر الحذف وحده)
-  assert.match(groupUi, /\$\{text\}\$\{translated\}\$\{deletedLine\}\$\{mediaBlock\(m\)\}/);
+  assert.match(groupUi, /\$\{text\}\$\{translated\}\$\{fallbackText\}\$\{deletedLine\}\$\{mediaBlock\(m\)\}/);
 });
 
 test("الواجهة: دائرة بروفايل بجانب الرسالة تفتح بطاقة العضو", () => {
