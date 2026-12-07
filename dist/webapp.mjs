@@ -13,7 +13,9 @@ import { userForToken, resolveUid, webappOpenWithoutToken, ownerUid, webappBaseU
 import * as MemberCard from "./lib/member-card.mjs";
 import * as AutoJoinRT from "../services/wa-auto-join-runtime.mjs";   // [AUTO-JOIN v8.56.0] محرّك الانضمام + سوكت حيّ
 import { createLiveHub, makeSameBucket } from "./lib/chat-live.mjs";
-import * as Receipts from "./lib/receipts.mjs";   // [RECEIPTS v8.57.0] علامات صح حقيقية من واتساب   // [LIVE-HUB v8.55.0] بثّ لا يضيع رسالة
+import * as Receipts from "./lib/receipts.mjs";
+import * as Contacts from "./lib/contacts.mjs";      // [CHATS v8.58.0] دفتر جهات المحادثات الفردية
+import * as DmSend from "./lib/dm-send.mjs";        // [CHATS v8.58.0] إرسال مباشر لشخص   // [RECEIPTS v8.57.0] علامات صح حقيقية من واتساب   // [LIVE-HUB v8.55.0] بثّ لا يضيع رسالة
 import * as TgSend from "./lib/tg-send.mjs";
 import {
   webGetOverview,
@@ -811,6 +813,15 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     res.setHeader("Cache-Control", "no-store");
     res.end(readFileSync(fileURLToPath(new URL("../public/group-chat-web.js", import.meta.url))));
   });
+  // [CHATS v8.58.0] واجهة قسم «الشات» (المحادثات الفردية)
+  app.get("/chats-web.js", (_req, res) => {
+    res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+    res.setHeader("Cache-Control", "no-store");
+    res.end(readFileSync(fileURLToPath(new URL("../public/chats-web.js", import.meta.url))));
+  });
+  // [CHATS v8.58.0] الدردشة الفردية صارت مسموحة بجانب المجموعة
+  const isChatJid = (jid) => /@g\.us$/i.test(String(jid || "")) || /@s\.whatsapp\.net$/i.test(String(jid || ""));
+  const chatKind = (jid) => (/@g\.us$/i.test(String(jid || "")) ? "group" : "direct");
   const canonChatJid = (value) => {
     const raw = String(value || "").trim();
     const at = raw.lastIndexOf("@");
@@ -892,7 +903,8 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   app.get("/api/wa/chat/messages", guard(async (uid, req) => {
     liveAttach();
     const jid = canonChatJid(req.query?.jid);
-    if (!jid.endsWith("@g.us")) throw new Error("اختر مجموعة أولاً");
+    if (!isChatJid(jid)) throw new Error("اختر مجموعة أو محادثة أولاً");
+    const isDirect = chatKind(jid) === "direct";
     const limit = Math.min(150, Math.max(10, Number(req.query?.limit) || 80));
     // [LIVE-HUB v8.55.0] since=millis ⇒ نُرجع فقط ما هو أحدث (تسوية رخيصة
     // يستخدمها العميل كشبكة أمان إذا انقطع البث بلا إشعار).
@@ -902,13 +914,23 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     let messages = CL().listMessages(uid, jid, since > 0 ? Math.min(150, Math.max(limit, 60)) : limit);
     if (since > 0) messages = messages.filter((message) => Number(message.ts || 0) > since);
     const lastTs = messages.reduce((max, message) => Math.max(max, Number(message.ts || 0)), 0);
+    // [CHATS v8.58.0] للمحادثة الفردية: الاسم المخصّص ثم pushName ثم الرقم
+    const contact = isDirect ? Contacts.getContact(uid, jid) : null;
+    const lastEntry = isDirect ? (CL().listMessages(uid, jid, 1)[0] || null) : null;
+    const directNumber = isDirect ? Contacts.numberFromJid(jid) : null;
     return {
+      kind: chatKind(jid),
       group: {
         jid,
-        name: info.name || saved?.name || null,
-        phoneNumber: info.phoneNumber || saved?.phoneNumber || null,
+        name: isDirect
+          ? (contact?.name || lastEntry?.name || (directNumber ? "+" + directNumber : null))
+          : (info.name || saved?.name || null),
+        customName: isDirect ? (contact?.name || null) : null,
+        contactName: isDirect ? (lastEntry?.name || null) : null,
+        number: directNumber,
+        phoneNumber: isDirect ? directNumber : (info.phoneNumber || saved?.phoneNumber || null),
         count: info.count,
-        connected: Boolean(info.sock || saved?.phoneNumber),
+        connected: Boolean(info.sock || saved?.phoneNumber || (isDirect && DmSend.resolveDirectSock(uid, jid))),
       },
       messages,
       since,
@@ -1003,7 +1025,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     const uid = resolveUid(req);
     if (!uid) { res.status(401).json({ error: "غير مصرح" }); return; }
     const jid = canonChatJid(req.query?.jid);
-    if (!jid.endsWith("@g.us")) { res.status(400).json({ error: "اختر مجموعة أولاً" }); return; }
+    if (!isChatJid(jid)) { res.status(400).json({ error: "اختر مجموعة أو محادثة أولاً" }); return; }
     const lastEventId = Number(req.headers?.["last-event-id"]) || 0;
     let cursor = Number(req.query?.since) || lastEventId || 0;
     res.writeHead(200, {
@@ -1053,7 +1075,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     const uid = resolveUid(req);
     if (!uid) { res.status(401).json({ error: "غير مصرح" }); return; }
     const jid = canonChatJid(req.query?.jid);
-    if (!jid.endsWith("@g.us")) { res.status(400).json({ error: "اختر مجموعة أولاً" }); return; }
+    if (!isChatJid(jid)) { res.status(400).json({ error: "اختر مجموعة أو محادثة أولاً" }); return; }
     const cursor = Number(req.query?.since) || 0;
     const timeoutMs = Math.min(25000, Math.max(2000, Number(req.query?.timeout) || 20000));
     try {
@@ -1070,8 +1092,19 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     const text = String(req.body?.text || "").trim();
     const replyTo = String(req.body?.replyTo || "").trim();
     const requestedPhone = String(req.body?.phoneNumber || "").trim();
-    if (!jid.endsWith("@g.us")) throw new Error("معرّف المجموعة غير صالح");
+    if (!isChatJid(jid)) throw new Error("معرّف المحادثة غير صالح");
     if (!text) throw new Error("اكتب رسالة أولاً");
+    // [CHATS v8.58.0] محادثة فردية: مسار إرسال مستقل ثم تسجيل فوري في السجل
+    if (chatKind(jid) === "direct") {
+      const quotedEntry = replyTo ? CL().getMessage(uid, jid, replyTo) : null;
+      const out = await DmSend.sendDirectText({ uid, jid, text, quoted: quotedEntry?.raw || null });
+      const saved = out.id ? CL().getMessage(uid, jid, out.id) : null;
+      const pubSaved = saved ? Object.fromEntries(Object.entries(saved).filter(([k]) => k !== "raw")) : null;
+      return {
+        sent: true, jid, kind: "direct", quoted: Boolean(quotedEntry),
+        message: pubSaved ? { ...pubSaved, time: new Date(pubSaved.ts).toLocaleTimeString("ar", { hour: "2-digit", minute: "2-digit", timeZone: "Africa/Khartoum" }) } : null,
+      };
+    }
     const info = CL().groupInfo(uid, jid);
     const savedGroup = overviewGroupFor(uid, jid);
     const quotedEntry = replyTo ? CL().getMessage(uid, jid, replyTo) : null;
@@ -1123,10 +1156,20 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     const replyTo = String(req.query?.replyTo || "").trim();
     const phoneNumber = String(req.query?.phoneNumber || "").trim();
     const fileName = String(req.headers["x-file-name"] || "").slice(0, 180);
-    if (!jid.endsWith("@g.us")) throw new Error("معرّف المجموعة غير صالح");
+    if (!isChatJid(jid)) throw new Error("معرّف المحادثة غير صالح");
     const buffer = req.body;
     if (!buffer?.length) throw new Error("لم يُرسل أي ملف");
     if (buffer.length > 16 * 1024 * 1024) throw new Error("الحجم أكبر من 16 ميجابايت");
+    // [CHATS v8.58.0] وسائط المحادثة الفردية
+    if (chatKind(jid) === "direct") {
+      const out = await DmSend.sendDirectMedia({
+        uid, jid, buffer, kind,
+        caption,
+        fileName,
+        mime: String(req.headers["x-mime"] || ""),
+      });
+      return { sent: true, jid, kind: "direct", id: out.id || null };
+    }
     const selected = await webResolveGroupSocket(uid, jid, phoneNumber, { preferredSock: CL().sockFor(uid, jid) });
     const sock = selected.sock;
     const quotedEntry = replyTo ? CL().getMessage(uid, jid, replyTo) : null;
@@ -1255,6 +1298,154 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
       receipts: (() => { try { return Receipts.stats_(); } catch { return null; } })(),
     };
   }));
+
+  // ══════════ [CHATS v8.58.0] قسم «الشات»: كل من راسلك + إضافة برقم + اسم مخصّص ══════════
+  // مصدر المحادثات = سجل الرسائل (يسجّل كل رسالة واردة تلقائياً)، ويضيف عليه
+  // دفتر الجهات: اسم مخصّص، جهات مضافة يدوياً، وإخفاء محادثة بلا حذفها.
+  const _chatPicCache = new Map(); // jid → { at, buffer, type }
+  const CHAT_PIC_TTL = 10 * 60 * 1000;
+
+  app.get("/api/wa/chats", guard(async (uid) => {
+    const store = CL();
+    const chats = (() => { try { return store.listChats(uid) || []; } catch { return []; } })();
+    const book = Contacts.listContacts(uid);
+    const bookMap = new Map(book.map((entry) => [entry.jid, entry]));
+    const rows = [];
+    const seen = new Set();
+    for (const chat of chats) {
+      const jid = canonChatJid(chat?.jid);
+      if (!/@s\.whatsapp\.net$/i.test(jid)) continue;   // الدردشة الفردية فقط
+      seen.add(jid);
+      const contact = bookMap.get(jid);
+      if (contact?.hidden) continue;
+      const last = (() => { try { return (store.listMessages(uid, jid, 1) || [])[0] || null; } catch { return null; } })();
+      const number = Contacts.numberFromJid(jid);
+      rows.push({
+        jid,
+        kind: "direct",
+        number,
+        name: contact?.name || last?.name || ("+" + number),
+        customName: contact?.name || null,
+        pushName: last?.name || null,
+        manual: Boolean(contact?.manual),
+        preview: last ? String(last.text || last.type || "") : "",
+        fromMe: Boolean(last?.fromMe),
+        lastTs: Number(last?.ts || chat?.lastTs || 0),
+        count: Number(chat?.count || 0),
+        hasLiveSocket: Boolean(DmSend.resolveDirectSock(uid, jid)),
+      });
+    }
+    // جهات مضافة يدوياً بلا أي رسالة بعد
+    for (const contact of book) {
+      const jid = String(contact?.jid || "");
+      if (seen.has(jid) || contact?.hidden) continue;
+      if (!/@s\.whatsapp\.net$/i.test(jid)) continue;
+      const number = Contacts.numberFromJid(jid);
+      rows.push({
+        jid, kind: "direct", number,
+        name: contact.name || ("+" + number),
+        customName: contact.name || null, pushName: null, manual: true,
+        preview: "", fromMe: false, lastTs: 0, count: 0,
+        hasLiveSocket: Boolean(DmSend.resolveDirectSock(uid, jid)),
+      });
+    }
+    rows.sort((a, b) => Number(b.lastTs || 0) - Number(a.lastTs || 0));
+    return { ok: true, chats: rows, total: rows.length };
+  }));
+
+  // إضافة شخص برقمه — يُنشئ محادثة فارغة قابلة للفتح والإرسال فوراً
+  app.post("/api/wa/chats/add", parseJson, guard(async (uid, req) => {
+    const phone = String(req.body?.phone || "").trim();
+    const name = String(req.body?.name || "").trim();
+    const contact = Contacts.addByPhone(uid, phone, name);
+    const number = Contacts.numberFromJid(contact.jid);
+    return {
+      ok: true,
+      chat: {
+        jid: contact.jid, kind: "direct", number,
+        name: contact.name || ("+" + number),
+        customName: contact.name || null, pushName: null, manual: true,
+        preview: "", fromMe: false, lastTs: Date.now(), count: 0,
+        hasLiveSocket: Boolean(DmSend.resolveDirectSock(uid, contact.jid)),
+      },
+    };
+  }));
+
+  // تغيير اسم الشخص/الجهة (اسم مخصّص يتقدّم على اسم واتساب)
+  app.post("/api/wa/chats/name", parseJson, guard(async (uid, req) => {
+    const jid = canonChatJid(req.body?.jid);
+    if (!/@s\.whatsapp\.net$/i.test(jid)) throw new Error("معرّف المحادثة غير صالح");
+    const name = String(req.body?.name || "").trim();
+    if (name.length > 60) throw new Error("الاسم أطول من 60 حرفاً");
+    const contact = Contacts.setName(uid, jid, name);
+    return { ok: true, jid, name: contact.name || null, number: Contacts.numberFromJid(jid) };
+  }));
+
+  // إخفاء محادثة من القائمة (لا يمسح الرسائل ولا يحجب الشخص)
+  app.post("/api/wa/chats/hide", parseJson, guard(async (uid, req) => {
+    const jid = canonChatJid(req.body?.jid);
+    if (!/@s\.whatsapp\.net$/i.test(jid)) throw new Error("معرّف المحادثة غير صالح");
+    const hidden = req.body?.hidden !== false;
+    Contacts.hideChat(uid, jid, hidden);
+    return { ok: true, jid, hidden };
+  }));
+
+  // ملف الشخص: الاسم، الرقم، الاسم المخصّص، وحالة توفّر الصورة
+  app.get("/api/wa/chats/profile", guard(async (uid, req) => {
+    const jid = canonChatJid(req.query?.jid);
+    if (!/@s\.whatsapp\.net$/i.test(jid)) throw new Error("معرّف المحادثة غير صالح");
+    const contact = Contacts.getContact(uid, jid);
+    const last = (() => { try { return (CL().listMessages(uid, jid, 1) || [])[0] || null; } catch { return null; } })();
+    const sock = DmSend.resolveDirectSock(uid, jid);
+    let about = null;
+    try {
+      if (sock?.fetchStatus) {
+        const status = await sock.fetchStatus(jid);
+        about = status?.status || null;
+      }
+    } catch { }
+    return {
+      ok: true, jid, kind: "direct",
+      number: Contacts.numberFromJid(jid),
+      name: contact?.name || last?.name || ("+" + Contacts.numberFromJid(jid)),
+      customName: contact?.name || null,
+      pushName: last?.name || null,
+      about,
+      manual: Boolean(contact?.manual),
+      hasLiveSocket: Boolean(sock),
+      pictureUrl: `/api/wa/chats/pic?jid=${encodeURIComponent(jid)}&v=${Number(contact?.updatedAt || last?.ts || 0)}`,
+      totalMessages: (() => { try { return (CL().listMessages(uid, jid, 150) || []).length; } catch { return 0; } })(),
+    };
+  }));
+
+  // صورة بروفايل الشخص (تُجلب من واتساب وتُخدم من الخادم ⇒ تعمل داخل الويب آب)
+  app.get("/api/wa/chats/pic", async (req, res) => {
+    try {
+      const uid = resolveUid(req);
+      if (!uid) { res.status(401).json({ error: "غير مصرح" }); return; }
+      const jid = canonChatJid(req.query?.jid);
+      if (!/@s\.whatsapp\.net$/i.test(jid)) { res.status(400).json({ error: "معرّف غير صالح" }); return; }
+      const cacheKey = uid + "|" + jid;
+      const hit = _chatPicCache.get(cacheKey);
+      if (hit && Date.now() - hit.at < CHAT_PIC_TTL) {
+        res.setHeader("Content-Type", hit.type);
+        res.setHeader("Cache-Control", "private, max-age=600");
+        res.end(hit.buffer);
+        return;
+      }
+      const sock = DmSend.resolveDirectSock(uid, jid);
+      if (!sock) { res.status(404).json({ error: "واتساب غير متصل" }); return; }
+      const pic = await MemberCard.memberPicture(sock, jid, jid);
+      if (!pic?.buffer?.length) { res.status(404).json({ error: "لا توجد صورة" }); return; }
+      if (_chatPicCache.size > 200) _chatPicCache.clear();
+      _chatPicCache.set(cacheKey, { at: Date.now(), buffer: pic.buffer, type: pic.mimetype || "image/jpeg" });
+      res.setHeader("Content-Type", pic.mimetype || "image/jpeg");
+      res.setHeader("Cache-Control", "private, max-age=600");
+      res.end(pic.buffer);
+    } catch (error) {
+      try { res.status(404).json({ error: String(error?.message || error) }); } catch { }
+    }
+  });
 
   // ══════════ [AUTO-JOIN v8.56.0] قسم الانضمام التلقائي: إعدادات + معالجة + سجل ══════════
   // المحرّك يعيش في services/wa-auto-join.mjs (سياسة + قرار + سجل)، وهذا القسم
@@ -1547,6 +1738,7 @@ body{background:radial-gradient(ellipse at 5% 0%,rgba(192,141,255,.18),transpare
   <button class="tab" data-tab="status">📸 الحالات</button>
   <button class="tab" data-tab="members">👥 مركز الأعضاء</button>
   <button class="tab" data-tab="groups">👥 المجموعات</button>
+  <button class="tab" data-tab="chats">💬 الشات</button>
   <button class="tab" data-tab="replies">💬 الردود</button>
   <button class="tab" data-tab="ai">✦ الذكاء</button>
   <button class="tab" data-tab="messages">💬 الرسائل</button>
@@ -1643,7 +1835,7 @@ const TOKEN = qs.get("token") || localStorage.getItem("fw_token") || "";
 if (qs.get("token")) localStorage.setItem("fw_token", qs.get("token"));
 
 let ST = { numbers:[], channels:[], groups:[], rules:[], waConnected:false };
-let TAB = ["dashboard","messages","groups","members","replies","channels","ai","mymsgs","autoJoin","status","sessions"].includes(qs.get("section")) ? qs.get("section") : "rules";
+let TAB = ["dashboard","messages","groups","chats","members","replies","channels","ai","mymsgs","autoJoin","status","sessions"].includes(qs.get("section")) ? qs.get("section") : "rules";
 let Q = "";
 let GROUP_FILTER = "all";
 let GROUPS_LOADING = false;
@@ -1716,7 +1908,8 @@ document.getElementById("srchIn").addEventListener("input", (e)=>{
     document.getElementById("chPreview").classList.add("hide");
     // البحث العام لا يعيد رسم «رسائلي» أثناء الكتابة؛ حتى لا تُفقد
     // القيم غير المحفوظة في بطاقة نسخ بالتفاعل.
-    if(TAB!=="messages" && TAB!=="members" && !(TAB==="mymsgs" && document.querySelector("#view .mm")))render();
+    if(TAB==="chats"){ if(window.ChatsUI&&window.ChatsUI.setFilter) window.ChatsUI.setFilter(Q); }
+    else if(TAB!=="messages" && TAB!=="members" && !(TAB==="mymsgs" && document.querySelector("#view .mm")))render();
   }
 });
 
@@ -1754,14 +1947,14 @@ async function addChannel(jsonStr){
 
 // ─── التبويبات ──────────────────────────────────────────────────
 function selectTab(tab, shouldRender=true){
-  TAB = ["dashboard", "messages", "groups", "members", "channels", "replies", "ai", "mymsgs", "autoJoin", "status", "sessions"].includes(tab) ? tab : "rules";
+  TAB = ["dashboard", "messages", "groups", "chats", "members", "channels", "replies", "ai", "mymsgs", "autoJoin", "status", "sessions"].includes(tab) ? tab : "rules";
   document.querySelectorAll(".tab").forEach(t=>t.classList.toggle("act", t.dataset.tab===TAB));
   document.getElementById("fab").style.display = TAB==="rules" ? "" : "none";
-  document.getElementById("srchIn").placeholder = TAB==="groups"
+  document.getElementById("srchIn").placeholder = TAB==="chats" ? "ابحث باسم الشخص أو رقمه…" : TAB==="groups"
     ? "ابحث باسم المجموعة أو معرّفها…"
     : TAB==="channels" ? "ابحث بالاسم… أو الصق رابط قناة واتساب" : TAB==="replies" ? "ابحث عن رد أو مفتاح…" : TAB==="ai" ? "ابحث عن نموذج أو رقم…" : TAB==="mymsgs" ? "ابحث عن ميزة…" : "ابحث باسم القاعدة…";
   const title = document.querySelector(".hdr h1");
-  if (title?.firstChild) title.firstChild.nodeValue = TAB==="status" ? "📸 الحالات " : TAB==="groups" ? "👥 إدارة المجموعات " : TAB==="replies" ? "💬 الردود التلقائية " : TAB==="ai" ? "✦ الذكاء الاصطناعي " : TAB==="mymsgs" ? "📨 رسائلي " : TAB==="autoJoin" ? "🔗 الانضمام التلقائي " : "📡 إدارة التحويلات ";
+  if (title?.firstChild) title.firstChild.nodeValue = TAB==="status" ? "📸 الحالات " : TAB==="groups" ? "👥 إدارة المجموعات " : TAB==="chats" ? "💬 الشات " : TAB==="replies" ? "💬 الردود التلقائية " : TAB==="ai" ? "✦ الذكاء الاصطناعي " : TAB==="mymsgs" ? "📨 رسائلي " : TAB==="autoJoin" ? "🔗 الانضمام التلقائي " : "📡 إدارة التحويلات ";
   if (shouldRender) render();
 }
 
@@ -1810,6 +2003,7 @@ function render(){
   if (TAB === "replies") return window.RepliesUI ? window.RepliesUI.render(v, Q) : (v.innerHTML = '<div class="empty">جارٍ تحميل قسم الردود…</div>');
   if (TAB === "autoJoin") return window.AutoJoinUI ? window.AutoJoinUI.render(v) : (v.innerHTML = '<div class="empty">جارٍ تحميل الانضمام التلقائي…</div>');
   if (TAB === "sessions") return window.SessionUI ? window.SessionUI.render(v) : (v.innerHTML = '<div class="empty">جارٍ تحميل قسم الجلسات…</div>');
+  if (TAB === "chats") return window.ChatsUI ? window.ChatsUI.render(v) : (v.innerHTML = '<div class="empty">جارٍ تحميل قسم الشات…</div>');
   renderGroups(v);
 }
 
@@ -2780,6 +2974,7 @@ async function delRule(){
 load();
 setInterval(()=>{if(!document.hidden)load()}, 30000);
 </script>
-<script defer src="/group-chat-web.js?v=8.57.0"></script>
+<script defer src="/chats-web.js?v=8.58.0" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
+<script defer src="/group-chat-web.js?v=8.58.0"></script>
 </body>
 </html>`;

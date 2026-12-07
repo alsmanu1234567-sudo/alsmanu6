@@ -88,6 +88,10 @@ test("تشغيل الواجهة فعلياً: النداء الموضعي وال
   const objectArg = await runWith([{ jid: "120363000000000778@g.us", name: "أخرى", phoneNumber: "249112" }]);
   assert.ok(objectArg.some((url) => url.startsWith("/api/wa/chat/messages")), "النداء الكائني لم يطلب السجل");
 
-  const rejected = await runWith(["120363000000000779@s.whatsapp.net"]);
-  assert.equal(rejected.length, 0, "لا تُفتح دردشة مجموعة لمعرّف ليس @g.us");
+  // [CHATS v8.58.0] المحادثة الفردية صارت تُفتح بنفس الواجهة (قسم الشات)
+  const direct = await runWith([{ jid: "249912345678@s.whatsapp.net", name: "شخص", phoneNumber: "249912345678" }]);
+  assert.ok(direct.some((url) => url.startsWith("/api/wa/chat/messages")), "المحادثة الفردية لم تُفتح");
+
+  const rejected = await runWith(["120363000000000779@newsletter"]);
+  assert.equal(rejected.length, 0, "يُرفض أي معرّف ليس مجموعة ولا محادثة فردية");
 });

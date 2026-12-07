@@ -1,4 +1,4 @@
-/* group-chat-web.js — [HACKER-UI v8.57.0]
+/* group-chat-web.js — [HACKER-UI v8.58.0] نفس الواجهة تخدم المجموعة والمحادثة الفردية
    إعادة بناء كاملة: دردشة بطابع «هاكر» (أحمر دم + أخضر حمضي + خلفية هكر)،
    بطاقة عضو تملأ الشاشة، وعلامات صح حقيقية مبنية على إيصالات واتساب
    (messages.update + message-receipt.update) لا على قيمة ابتدائية. */
@@ -26,7 +26,7 @@
   }
 
   const state = {
-    jid: '', name: '', phoneNumber: '', messages: [], receipts: {}, filter: '', reply: null,
+    jid: '', name: '', phoneNumber: '', kind: 'group', messages: [], receipts: {}, filter: '', reply: null,
     sending: false, loading: false, es: null, streamTimer: null, streamGeneration: 0,
     reconnectDelay: 1200, cursor: 0, lastEventAt: 0, lpBusy: false, watchdog: null,
     lastCatch: 0, memberRequest: 0, pending: new Map(), rec: null,
@@ -61,6 +61,8 @@
   .hck-pill.live{color:#a9ff7a;border-color:#8bff3d4d;background:#0a1805}.hck-pill.live i{background:var(--acid);box-shadow:0 0 8px var(--acid)}
   .hck-pill.bad{color:#ffb3b3;border-color:#ff20388c;background:#25040a}
   @keyframes hck-pulse{0%,100%{opacity:1}50%{opacity:.25}}
+  .hck-av img{width:100%;height:100%;object-fit:cover;border-radius:11px}
+  .hck-title{cursor:pointer}
   .hck-ico{width:38px;height:38px;flex:none;display:grid;place-items:center;border-radius:10px;cursor:pointer;font-size:16px;
     border:1px solid #ff203833;background:#14040988;color:#ffd9de}
   .hck-ico:hover{background:#2a0710;border-color:#ff203880}
@@ -472,6 +474,11 @@
     node.textContent = text;
   }
   async function openMemberSheet(message) {
+    // [CHATS v8.58.0] في المحادثة الفردية تُفتح بطاقة الشخص (اسم/بروفايل/تنزيل/إخفاء)
+    if (state.kind === 'direct') {
+      if (window.ChatsUI && window.ChatsUI.openSettings) { window.ChatsUI.openSettings(state.jid); return; }
+      return;
+    }
     if (!message) return;
     if (message.fromMe) { toast('هذه رسالتك — افتح بطاقة أي عضو آخر'); return; }
     const id = message.participant || message.author;
@@ -858,9 +865,10 @@
     bg.id = 'hck-bg';
     bg.innerHTML = `<div class="hck-layer">
       <header class="hck-head">
-        <div class="hck-av">☠</div>
+        <div class="hck-av" id="hck-av">☠</div>
         <div class="hck-title"><b id="hck-title">المحادثة</b><small id="hck-sub">// SECURE_CHANNEL</small></div>
         <span class="hck-pill" id="hck-state"><i></i><span>جارٍ الاتصال</span></span>
+        <button class="hck-ico" id="hck-settings" title="إعدادات الشخص" style="display:none">⚙</button>
         <button class="hck-ico" id="hck-test" title="فحص">🩺</button>
         <button class="hck-ico" id="hck-reload" title="تحديث">↻</button>
         <button class="hck-ico" id="hck-close" title="إغلاق">✕</button>
@@ -883,6 +891,8 @@
     </div>`;
     document.body.appendChild(bg);
     el('hck-close').onclick = close;
+    el('hck-settings').onclick = () => { if (window.ChatsUI && window.ChatsUI.openSettings) window.ChatsUI.openSettings(state.jid); };
+    el('hck-title').onclick = () => { if (state.kind === 'direct' && window.ChatsUI && window.ChatsUI.openSettings) window.ChatsUI.openSettings(state.jid); };
     el('hck-reload').onclick = () => load(true);
     el('hck-test').onclick = () => selftest(true);
     el('hck-replycancel').onclick = () => setReply(null);
@@ -916,11 +926,14 @@
     // [GROUP-CHAT-CONTRACT] يقبل {jid,name,phoneNumber} والشكل الموضعي القديم
     const options = (first && typeof first === 'object') ? first : { jid: first, name: nameArg, phoneNumber: phoneArg };
     const { jid, name, phoneNumber } = options;
-    if (!String(jid || '').endsWith('@g.us')) return;
+    const rawJid = String(jid || '');
+    const isDirect = /@s\.whatsapp\.net$/i.test(rawJid);
+    if (!isDirect && !rawJid.endsWith('@g.us')) return;
     ensureStyle();
     build();
     closeMemberSheet();
     state.jid = String(jid);
+    state.kind = isDirect ? 'direct' : 'group';
     state.name = String(name || jid);
     state.phoneNumber = String(phoneNumber || '');
     state.messages = [];
@@ -932,7 +945,23 @@
     const title = q('#hck-title b');
     if (title) title.textContent = state.name || 'المحادثة';
     const sub = el('hck-sub');
-    if (sub) sub.textContent = '// ' + state.jid + (state.phoneNumber ? ' · +' + state.phoneNumber : '');
+    const number = String(state.jid).split('@')[0] || '';
+    if (sub) sub.textContent = (isDirect ? '// DM · +' + number : '// ' + state.jid) + (state.phoneNumber && !isDirect ? ' · +' + state.phoneNumber : '');
+    const avatar = el('hck-av');
+    if (avatar) {
+      if (isDirect) {
+        const pic = '/api/wa/chats/pic?jid=' + encodeURIComponent(state.jid) + '&token=' + encodeURIComponent(tokenOf()) + '&v=' + Date.now();
+        avatar.textContent = '☠';
+        if (typeof Image === 'function') {
+          const profileImg = new Image();
+          profileImg.alt = 'بروفايل';
+          profileImg.onload = () => { try { avatar.textContent = ''; avatar.appendChild(profileImg); } catch { } };
+          profileImg.src = pic;
+        }
+      } else { avatar.textContent = '☠'; }
+    }
+    const settingsBtn = el('hck-settings');
+    if (settingsBtn) settingsBtn.style.display = isDirect ? '' : 'none';
     const find = el('hck-find');
     if (find) find.value = '';
     el('hck-bg')?.classList?.add?.('open');
@@ -954,6 +983,7 @@
     try { if (state.rec?.state === 'recording') state.rec.stop(); } catch { }
     state.rec = null;
     state.jid = '';
+    state.kind = 'group';
     state.messages = [];
     state.pending.clear();
   }
