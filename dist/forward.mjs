@@ -3,7 +3,7 @@
 // [FIX-PER-USER] كل مستخدم يرى قنواته وقواعده ومجموعاته فقط
 // تحويل الرسائل بين القنوات والمجموعات والأشخاص تلقائياً
 // ═══════════════════════════════════════════════════════════════════
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from "fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, unlinkSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import { randomUUID } from "crypto";
@@ -83,7 +83,9 @@ export function unregisterForwardSock(phoneNumber, ownerUid) {
 }
 
 function _normalizePhone(value) {
-  return String(value || "").replace(/[^0-9]/g, "");
+  // [FIX-PHONE v8.92.1] بادئة الاتصال الدولي 00 ليست جزءاً من الرقم —
+  // إبقاؤها يجعل "00966…" لا يطابق "966…" فتُتخطّى القاعدة بصمت.
+  return String(value || "").replace(/[^0-9]/g, "").replace(/^00+/, "");
 }
 function _samePhone(a, b) {
   const x = _normalizePhone(a), y = _normalizePhone(b);
@@ -183,8 +185,39 @@ function loadRules() {
   try { return JSON.parse(readFileSync(RULES_FILE, "utf8")); }
   catch { return []; }
 }
+// [SAFE-WRITE v8.92.1] كتابة ذرّية (ملف مؤقت ثم إعادة تسمية). الكتابة المباشرة
+// كانت تُعرّض القراءة المتزامنة لملف نصف مكتوب ⇒ JSON غير صالح ⇒ loadRules
+// تُرجع [] ⇒ كل قواعد التحويل تختفي بصمت.
+function _atomicWrite(file, text) {
+  const tmp = `${file}.tmp-${process.pid}`;
+  try {
+    writeFileSync(tmp, text, "utf8");
+    renameSync(tmp, file);
+    return true;
+  } catch {
+    try { writeFileSync(file, text, "utf8"); return true; } catch { return false; }
+  } finally {
+    try { if (existsSync(tmp)) unlinkSync(tmp); } catch { }
+  }
+}
+// معرّفات حُذفت صراحةً — تمنع دمج الحفظ من إحيائها
+const _deletedRuleIds = new Set();
+
 function saveRules(rules) {
-  writeFileSync(RULES_FILE, JSON.stringify(rules, null, 2), "utf8");
+  // [SAFE-WRITE v8.92.1] دمج قبل الكتابة: قاعدة أضافها طلب آخر بين قراءتنا
+  // وكتابتنا كانت تُمحى. نُبقي كل قاعدة على القرص لم تُحذف صراحةً.
+  let next = Array.isArray(rules) ? rules.slice() : [];
+  try {
+    const onDisk = JSON.parse(readFileSync(RULES_FILE, "utf8"));
+    if (Array.isArray(onDisk)) {
+      const have = new Set(next.map((r) => r?.id).filter(Boolean));
+      for (const r of onDisk) {
+        if (!r?.id || have.has(r.id) || _deletedRuleIds.has(r.id)) continue;
+        next.push(r);
+      }
+    }
+  } catch { }
+  _atomicWrite(RULES_FILE, JSON.stringify(next, null, 2));
   _cacheInvalidate();
 }
 function loadChats() {
@@ -197,7 +230,7 @@ function loadChats() {
   catch { return { groups: [], channels: [] }; }
 }
 function saveChats(chats) {
-  writeFileSync(CHATS_FILE, JSON.stringify(chats, null, 2), "utf8");
+  _atomicWrite(CHATS_FILE, JSON.stringify(chats, null, 2));
   _cacheInvalidate();
 }
 
@@ -568,7 +601,10 @@ export async function applyForwardRules(sock, msg) {
 
     for (const rule of rules) {
       if (!rule.sources.includes(fromJid)) continue;
-      if (rule.sourceNumber && receivingNumber && rule.sourceNumber !== receivingNumber) continue;
+      // [FIX-PHONE v8.92.1] القاعدة تحمل الرقم أرقاماً فقط (normalizePhone)،
+      // بينما _ownNumberOfSock تُرجع "+966…" بعلامة زائد ⇒ كانت المقارنة
+      // تفشل دائماً فتُتخطّى كل قاعدة لها رقم ناقل **بصمت**. نُطبّع الطرفين.
+      if (rule.sourceNumber && receivingNumber && _normalizePhone(rule.sourceNumber) !== _normalizePhone(receivingNumber)) continue;
       // [FIX-PER-USER] قاعدة مستخدم آخر لا تُنفَّذ على سوكت غير سوكته
       if (rule.ownerUid && sockOwner && String(rule.ownerUid) !== String(sockOwner)) continue;
       // [MULTI-DEST v8.85.0] 🎯 عدة وجهات لكل قاعدة — الحقل القديم destination يعمل كما هو
@@ -1547,6 +1583,7 @@ export async function handleForwardCallback(query) {
     const rule = rules.find((r) => r.id === ruleId && String(r.ownerUid) === uid);
     if (!rule) return true;
     rules = rules.filter((r) => r.id !== ruleId);
+    _deletedRuleIds.add(ruleId);   // [SAFE-WRITE] دمج الحفظ لا يُحييها
   try { forwardStatsForget(ruleId); } catch { }
     saveRules(rules);
     await edit(`🗑️ *تم حذف القاعدة*\n\n${rule.name}`, fwMenuKb(uid, userRules(uid).length));
@@ -2298,6 +2335,7 @@ export function webDeleteRule(uid, ruleId) {
   const rule = rules.find((r) => r.id === ruleId && String(r.ownerUid) === uid);
   if (!rule) throw new Error("القاعدة غير موجودة");
   rules = rules.filter((r) => r.id !== ruleId);
+  _deletedRuleIds.add(ruleId);   // [SAFE-WRITE] دمج الحفظ لا يُحييها
   try { forwardStatsForget(ruleId); } catch { }
   saveRules(rules);
   return { removed: true };
