@@ -563,11 +563,18 @@ function _voGroupsList(userId) {
 }
 
 /** إعدادات «عرض مرة واحدة» الموحّدة (رسائلي + الإعدادات القديمة). */
+/** [VIEW-ONCE v8.78.0] هل الميزة مطلوبة أصلاً؟ (افتراضياً لا) */
+function _viewOnceEnabledFor(uid) {
+  if (process.env.VIEW_ONCE_ENABLED !== "1") return false;
+  try { return _voSettingsOf(typeof user === "object" ? user : {}).enabled === true; } catch { return false; }
+}
+
 function _voSettingsOf(user) {
   const s = user?.viewOnceSettings || {};
   const ms = user?.msgSettings || {};
-  // [v8.38.0] الافتراضي مفعّل — «عرض مرة واحدة» يصل تلقائياً بلا أي أمر
-  const enabled = ms.viewOnceEnabled ?? s.enabled ?? true;
+  // [VIEW-ONCE v8.78.0] ⛔ أُوقف نهائياً بطلب المستخدم — لا حفظ ولا إعادة إرسال،
+  // ولا التزام بذاكرة. لا يُفعَّل إلا بمتغيّر بيئة صريح VIEW_ONCE_ENABLED=1.
+  const enabled = process.env.VIEW_ONCE_ENABLED === "1" ? (ms.viewOnceEnabled ?? s.enabled ?? true) : false;
   const groups = Array.isArray(s.groups) ? s.groups.filter(Boolean) : [];
   const target = ms.viewOnceTarget ?? s.target ?? "all";
   return { enabled: Boolean(enabled), groups, target };
@@ -898,6 +905,10 @@ async function _voDebugText(userId) {
 
 /** [VIEW-ONCE v8.37.0] أمر /viewonce — تشغيل/إيقاف/قصر الإرسال على مجموعة. */
 function _viewOnceCommand(userId, arg) {
+  // [VIEW-ONCE v8.78.0] ⛔ الميزة محذوفة بطلب المستخدم — لا تُنفّذ أي إعداد.
+  if (process.env.VIEW_ONCE_ENABLED !== "1") {
+    return { ok: false, removed: true, message: "⛔ ميزة «عرض مرة واحدة» أُوقفت وحُذفت. لن يُحفظ أي وسيط ولن يُعاد إرساله." };
+  }
   const user = getUser(userId) || {};
   const raw = String(arg || "").trim();
   const norm = _viewOnceMod.normalizeName(raw);
@@ -296414,7 +296425,13 @@ function registerMessageHandler(sock, userId) {
         if (hasMessage) {
           try { _rcStoreMod.saveMessage(uid, jid, m.key, m.message); } catch { }
         }
-        if (scan) {
+        // [VIEW-ONCE v8.78.0] ⛔ الميزة موقوفة: لا حفظ في الرام ولا إعادة إرسال تلقائي.
+        // نتخطى كل كتلة «عرض مرة واحدة» فوراً — أرخص وأسرع وأخف ذاكرةً.
+        if (scan && !_viewOnceEnabledFor(uid)) {
+          _voSentIds.delete(`${uid}|${jid}|${id}`);
+        }
+        if (scan && !_viewOnceEnabledFor(uid)) { /* موقوفة */ }
+        else if (scan) {
           const key = `${uid}|${jid}|${id}`;
           const already = _voSentIds.get(key);
           if (!already || Date.now() - already > 6 * 60 * 60 * 1000) {

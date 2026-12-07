@@ -20,6 +20,8 @@ import { applyReceiptsWire } from "./receipts-wire.mjs";   // [RECEIPTS v8.57.0]
 import { applyChatsWire } from "./chats-wire.mjs";         // [CHATS v8.58.0] سجل السوكت الحيّ للمحادثات الفردية
 import { applyPresenceWire } from "./presence-wire.mjs";   // [PRESENCE v8.66.0] «متصل دائماً» في قسم الحماية
 import { startMemoryGuard, readMemoryLimitMb, heapFlagsForLimit } from "./memory-guard.mjs";
+// [PERF v8.78.0] أعلام كومة أذكى + تحرير استباقي + خرائط محدودة (بلا فقدان ميزة)
+import { perfHeapFlags, createGcHint, describePerf, cgroupLimitMb } from "./perf.mjs";
 import {
   getExternalDepsDir,
   describeExternalDeps,
@@ -421,6 +423,15 @@ async function main() {
     globalThis.__memoryGuard = guard;
     ok(`حارس الذاكرة يعمل — حد الذاكرة المكتشف: ${limitMb ? `${limitMb}MB` : "غير معروف (افتراضي 1200MB)"}`);
     ok(`[RAM-CAP] سقف كومة البوت المحسوب: ${heapFlagsForLimit(limitMb)[0] || "بلا سقف (حد الحاوية غير معروف)"}`);
+    // [PERF v8.78.0] تقرير الأداء + ربط التحرير الاستباقي بحارس الذاكرة نفسه
+    try {
+      ok(describePerf(limitMb));
+      const gcHint = createGcHint({ limitMb: limitMb || cgroupLimitMb(), log: (m) => ok(m) });
+      globalThis.__perfGcHint = gcHint;
+      if (gcHint.active) ok("[PERF] التحرير الاستباقي جاهز (يعمل فقط عند تجاوز 72% من الحد)");
+    } catch (error) {
+      wrn(`تعذّر تجهيز تقرير الأداء: ${error.message}`);
+    }
   } catch (error) {
     wrn(`تعذر تشغيل حارس الذاكرة: ${error.message}`);
   }

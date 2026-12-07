@@ -28,12 +28,16 @@ const DATA_DIR = (() => {
 const ROOT = join(DATA_DIR, "react-copy");
 const MEDIA_DIR = join(ROOT, "media");
 
+// [PERF v8.78.0] حدود أخف بلا فقدان ميزة: إعادة الإرسال تحتاج آخر رسالة فقط
+// (الردّ على فيديو/صورة) — لا 80. ونقلّل الوسائط في الرام إلى 4 بحدّ 12MB.
+// كل قيمة قابلة للتغيير بمتغيّر بيئة لمن يريد القديم.
+const _num = (v, d) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : d);
 export const STORE_LIMITS = {
-  messagesPerGroup: 80,
-  groups: 25,
-  messageTtlMs: 24 * 60 * 60 * 1000,
-  mediaItems: 8,
-  mediaBudget: 24 * 1024 * 1024,
+  messagesPerGroup: _num(process.env.STORE_MESSAGES_PER_GROUP, 20),
+  groups: _num(process.env.STORE_GROUPS, 15),
+  messageTtlMs: _num(process.env.STORE_MESSAGE_TTL_H, 6) * 60 * 60 * 1000,
+  mediaItems: _num(process.env.STORE_MEDIA_ITEMS, 4),
+  mediaBudget: _num(process.env.STORE_MEDIA_BUDGET_MB, 12) * 1024 * 1024,
   mediaItemMax: 16 * 1024 * 1024,
   mediaTtlMs: 24 * 60 * 60 * 1000,
 };
@@ -120,6 +124,21 @@ function pruneMessages(entry) {
   }
 }
 
+/** [PERF v8.78.0] يُبقي ما يلزم لإعادة الإرسال فقط عند تجاوز الحجم. */
+function _slimForStore(message) {
+  try {
+    if (!message || typeof message !== "object") return message;
+    const size = JSON.stringify(message).length;
+    if (size <= 24 * 1024) return message;
+    const keep = ["conversation", "extendedTextMessage", "imageMessage", "videoMessage", "audioMessage",
+      "documentMessage", "stickerMessage", "contactMessage", "locationMessage", "reactionMessage",
+      "protocolMessage", "viewOnceMessage", "viewOnceMessageV2", "viewOnceMessageV2Extension", "editedMessage"];
+    const out = {};
+    for (const k of keep) if (message[k]) out[k] = message[k];
+    return Object.keys(out).length ? out : message;
+  } catch { return message; }
+}
+
 /** [VO-MERGE v8.55.0] يدمج كل أغلفة view-once لا V2 فقط. */
 function _richerMessage(oldMsg, newMsg) {
   const score = (m) => {
@@ -157,7 +176,10 @@ export function saveMessage(userId, jid, key, message, { replace = false } = {})
       return true;
     }
     if (!existing) {
-      list.push({ id: key.id, key, message, ts: Date.now() });
+      // [PERF v8.78.0] الرسائل الضخمة (استندات/ميتاداتا) تُخفَّف قبل الحفظ
+      // مع إبقاء كل ما تحتاجه إعادة الإرسال والتفاعل.
+      const slim = _slimForStore(message);
+      list.push({ id: key.id, key, message: slim, ts: Date.now() });
       pruneMessages(entry);
       scheduleFlush(userId);
     }
