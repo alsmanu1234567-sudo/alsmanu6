@@ -57,7 +57,17 @@ export function normalizePhone(raw, { defaultCountry = "249" } = {}) {
   if (text.length < 7) return { ok: false, reason: "too-short" };
   if (text.length > 15) return { ok: false, reason: "too-long" };
   if (text.startsWith("0")) return { ok: false, reason: "no-country-code" };
-  return { ok: true, digits: text, e164: `+${text}`, pretty: `+${text}` };
+  // [v8.79.3] 🐛 كان يقبل +11111111111 و +249000000000 كأرقام صحيحة.
+  // الآن: رمز الدولة يجب أن يكون موجوداً فعلاً، والجزء الوطني أرقام حقيقية.
+  const _code = CODE_ORDER.find((c) => text.startsWith(c));
+  if (!_code) return { ok: false, reason: "unknown-country-code" };
+  const _national = text.slice(_code.length);
+  const _expectLen = COUNTRIES[_code]?.len || 0;
+  if (_national.length < 5) return { ok: false, reason: "too-short" };
+  if (_expectLen && _national.length > _expectLen + 2) return { ok: false, reason: "wrong-length" };
+  // لا يقبل رقماً كله صفر أو كله رقم واحد مكرر (وهمي)
+  if (/^0+$/.test(_national) || /^(\d)\1+$/.test(_national)) return { ok: false, reason: "placeholder-number" };
+  return { ok: true, digits: text, e164: `+${text}`, pretty: `+${text}`, country: _code };
 }
 
 // هل يبدأ الرقم برمز دولة معروف؟ (يُستخدم حين لا توجد دولة افتراضية)

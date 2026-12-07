@@ -110,6 +110,10 @@ export async function buildNumberInfo({ uid, rawNumber, sock = null, contacts = 
       "too-short": "الرقم قصير جداً",
       "too-long": "الرقم أطول من المسموح",
       "no-country-code": "أدخل رمز الدولة (مثال +249...)",
+      // [v8.79.3] أسباب جديدة للتشخيص الدقيق
+      "unknown-country-code": "رمز الدولة غير معروف — أمثلة: +249 السودان · +20 مصر · +966 السعودية",
+      "wrong-length": "عدد أرقام الرقم غير صحيح لهذه الدولة — تأكد منه",
+      "placeholder-number": "هذا رقم وهمي (كل أرقامه متشابهة أو أصفار) — تحقق منه",
     };
     return { ok: false, reason: parsed.reason, message: reasons[parsed.reason] || "رقم غير صالح" };
   }

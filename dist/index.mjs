@@ -565,8 +565,13 @@ function _voGroupsList(userId) {
 /** إعدادات «عرض مرة واحدة» الموحّدة (رسائلي + الإعدادات القديمة). */
 /** [VIEW-ONCE v8.78.0] هل الميزة مطلوبة أصلاً؟ (افتراضياً لا) */
 function _viewOnceEnabledFor(uid) {
+  // [v8.79.3] 🐛 كان يستخدم `user` غير المعرّف في نطاقه — كان يعمل فقط بفضل catch.
+  // الصحيح: قراءة المستخدم من المخزن بمُعرّفه.
   if (process.env.VIEW_ONCE_ENABLED !== "1") return false;
-  try { return _voSettingsOf(typeof user === "object" ? user : {}).enabled === true; } catch { return false; }
+  try {
+    const u = typeof getUser === "function" ? getUser(uid) : null;
+    return _voSettingsOf(u && typeof u === "object" ? u : {}).enabled === true;
+  } catch { return false; }
 }
 
 function _voSettingsOf(user) {
@@ -298945,7 +298950,7 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
                 _niFromReply = String(_targetJid).split("@")[0].replace(/\D/g, "");
               } else if (_targetJid && String(_targetJid).includes("@lid")) {
                 // [v8.79.1] 🔑 معرّفات LID: واتساب يخفي الرقم ويرسل معرّفاً داخلياً.
-                // ①先从 السياق (participantAlt/senderPn)
+                // ① من السياق المرفق (participantAlt/senderPn)
                 const _alt = _ctx.participantAlt || _ctx.senderPn || msg.key?.participantAlt
                   || msg.key?.senderPn || msg.key?.remoteJidAlt || _ctx.remoteJidAlt || "";
                 if (_alt) _niFromReply = String(_alt).split("@")[0].replace(/\D/g, "");
