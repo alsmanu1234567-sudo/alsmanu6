@@ -163,6 +163,30 @@ export function createAutoReplyWebService({getUserReplies,inMemoryDB,persistRepl
       }
       throw Error('عملية جماعية غير معروفة');
     },
-    async upload(uid,{name,data,type,mime}) {uid=String(uid);if(!MEDIA.has(type))throw Error('نوع الملف غير مدعوم');const encoded=String(data||'');if(!/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)||encoded.length>5_600_000)throw Error('الملف غير صالح أو أكبر من 4 ميغابايت');const buffer=Buffer.from(encoded,'base64');if(!buffer.length||buffer.length>4*1024*1024)throw Error('الملف غير صالح أو أكبر من 4 ميغابايت');const mt=String(mime||''); if (['image','video','audio'].includes(type) && !mt.startsWith(type+'/')) throw Error('نوع الملف لا يطابق نوع الرد'); if(type==='sticker' && !(buffer.length>=12 && buffer.toString('ascii',0,4)==='RIFF' && buffer.toString('ascii',8,12)==='WEBP')) throw Error('الملصق يجب أن يكون ملف WebP صالحاً'); const cleanName=path.basename(String(name||'file')).replace(/[^a-zA-Z0-9._-]/g,'_').slice(-120)||'file';const ext=path.extname(cleanName).slice(0,12).replace(/[^.a-zA-Z0-9]/g,'');const dir=mediaRoot(uid);await mkdir(dir,{recursive:true});const file=path.join(dir,randomUUID()+ext);await writeFile(file,buffer,{flag:'wx'});return {replyContent:'local:'+file,_audioMime:STR(mime,120,'نوع الملف'),_fileName:cleanName};}
+    async upload(uid,{name,data,type,mime}) {uid=String(uid);if(!MEDIA.has(type))throw Error('نوع الملف غير مدعوم');const encoded=String(data||'');if(!/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)||encoded.length>5_600_000)throw Error('الملف غير صالح أو أكبر من 4 ميغابايت');const buffer=Buffer.from(encoded,'base64');if(!buffer.length||buffer.length>4*1024*1024)throw Error('الملف غير صالح أو أكبر من 4 ميغابايت');const mt=String(mime||''); if (['image','video','audio'].includes(type) && !mt.startsWith(type+'/')) throw Error('نوع الملف لا يطابق نوع الرد');
+  // [UPLOAD-SEC v8.83.1] 🔒 SVG يسمح بتشغيل JavaScript وداخل صفحة الويب آب
+  // ⇒ خطر XSS حقيقي. الصور المسموحة: jpeg/png/webp/gif فقط.
+  if (type === 'image') {
+    const ALLOWED = ['image/jpeg','image/jpg','image/png','image/webp','image/gif'];
+    if (!ALLOWED.includes(mt.toLowerCase())) throw Error('صيغة الصورة غير مدعومة؛ استخدم JPG أو PNG أو WebP');
+  } if(type==='sticker' && !(buffer.length>=12 && buffer.toString('ascii',0,4)==='RIFF' && buffer.toString('ascii',8,12)==='WEBP')) throw Error('الملصق يجب أن يكون ملف WebP صالحاً'); const cleanName=path.basename(String(name||'file')).replace(/[^a-zA-Z0-9._-]/g,'_').slice(-120)||'file';// [UPLOAD-EXT v8.83.1] 🐛 كاميرا المتصفح ترسل «camera-photo» بلا امتداد
+  // ⇒ كان الملف يُحفظ بلا امتداد فتُفقد قدرة التعرف على نوعه عند القراءة.
+  // الآن: الامتداد من نوع MIME، ثم من بايتات الملف، ثم من الاسم.
+  let ext = path.extname(cleanName).slice(0,12).replace(/[^.a-zA-Z0-9]/g,'');
+  if (!ext) {
+    const MIME_EXT = {'image/jpeg':'.jpg','image/png':'.png','image/webp':'.webp','image/gif':'.gif',
+      'video/mp4':'.mp4','video/webm':'.webm','audio/mpeg':'.mp3','audio/ogg':'.ogg','audio/mp4':'.m4a','audio/wav':'.wav'};
+    ext = MIME_EXT[mt.toLowerCase()] || '';
+  }
+  if (!ext) {
+    // بصمة البايتات — أدق من أي اسم
+    const b = buffer;
+    if (b.length>8 && b[0]===0x89 && b[1]===0x50 && b[2]===0x4e && b[3]===0x47) ext='.png';
+    else if (b.length>3 && b[0]===0xff && b[1]===0xd8 && b[2]===0xff) ext='.jpg';
+    else if (b.length>12 && b.toString('ascii',0,4)==='RIFF' && b.toString('ascii',8,12)==='WEBP') ext='.webp';
+    else if (b.length>6 && b.toString('ascii',0,3)==='GIF') ext='.gif';
+    else if (b.length>12 && b.toString('ascii',4,8)==='ftyp') ext='.mp4';
+  }
+  const dir=mediaRoot(uid);await mkdir(dir,{recursive:true});const file=path.join(dir,randomUUID()+ext);await writeFile(file,buffer,{flag:'wx'});return {replyContent:'local:'+file,_audioMime:STR(mime,120,'نوع الملف'),_fileName:cleanName};}
   };
 }

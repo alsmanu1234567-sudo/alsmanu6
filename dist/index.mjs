@@ -26,7 +26,7 @@ import {webappUrlFor,webappBaseUrl,tokenForUser,isSafePublicBase,ensureOwnerAcce
 import { sendInteractiveAutoReply, resolveInteractiveAnswer, resolveInteractiveAction, formatInteractiveFallback } from '../services/auto-reply-interactive.mjs';
 import { looksLikeCommand as _arLooksLikeCommand, executeReplyCommand as _arExecuteCommand } from '../services/reply-command-exec.mjs';
 import { setMessageCutoff, advanceMessageCutoff, setMessageProcessingPaused } from "../engine/message-cutoff.mjs";
-import { isGeneratedAutoReply, protectAutoReplySocket, matchesReplyTarget } from '../services/auto-reply-routing.mjs';
+import { isGeneratedAutoReply, protectAutoReplySocket, matchesReplyTarget, matchesReplyTrigger } from '../services/auto-reply-routing.mjs';
 import { attachGroupGuard, detachGroupGuard, exportGuardSettings, importGuardSettings, listGuardUserIds } from '../services/group-guard.mjs';
 import { sendAiReply, getAiCardConfig, setAiCardEnabled } from '../services/ai-card.mjs';
 import * as _waSockMod from './lib/wa-sock.mjs';
@@ -296772,7 +296772,10 @@ function registerMessageHandler(sock, userId) {
       }
       const cacheKey = `${userId}:${jid}`;
       async function runAutoReplies(baseSock, msg, text, senderName) {
-        if (!text || isGeneratedAutoReply(msg.key?.id)) return;
+        // [ROUTING v8.83.1] كان `if (!text)` يُسقط أي صورة/ملصق بلا تعليق
+        // ⇒ قاعدة «الهدف المجهول» (مفتاح فارغ = طابق الكل) لم تعمل أبداً على الوسائط.
+        // الآن: نمنع الرسائل المولّدة فقط، ونترك المطابقة تحكم.
+        if (isGeneratedAutoReply(msg.key?.id)) return;
         const sock = msg.key?.fromMe ? protectAutoReplySocket(baseSock) : baseSock;
         const senderJid = msg.key?.fromMe ? (baseSock.user?.id || jid) : (msg.key?.participant || jid);
         const rawPhone = (baseSock.user?.id || "").split(":")[0].split("@")[0].replace(/[^0-9]/g, "");
@@ -296796,7 +296799,11 @@ function registerMessageHandler(sock, userId) {
         if ((reply.scope === "groups" || reply.scope === "group") && !isGroup) continue;
         // [REPLY-ADV v8.33.0] مجموعات مستثناة: البوت لا يرد فيها إطلاقاً
         if (isGroup && Array.isArray(reply.excludeGroups) && reply.excludeGroups.includes(jid)) continue;
-        let matched = false;
+        // [ROUTING v8.83.1] 🐛 المنطق المكرّر كان يفوّت حالة «هدف مجهول بلا مفتاح»
+        // التي تعني «طابق أي رسالة». الآن نستخدم المطابق المشترك نفسه المستخدم
+        // في التشخيص والاختبارات ⇒ سلوك واحد لا نسختان.
+        const _sharedMatch = matchesReplyTrigger(reply, text);
+        let matched = _sharedMatch;
         const trigger = reply.caseSensitive ? reply.trigger : reply.trigger.toLowerCase();
         let matchText = text;
         const msgText = reply.caseSensitive ? matchText : matchText.toLowerCase();
@@ -296822,6 +296829,8 @@ function registerMessageHandler(sock, userId) {
           default:
             matched = msgText === trigger;
         }
+        // القرار المشترك هو المرجع الأخير: حالات «الهدف المجهول» لا يعرفها المحرك المكرّر
+        if (_sharedMatch) matched = true;
         if (!matched) continue;
         if (reply.scheduleFrom && reply.scheduleTo) {
           const now = /* @__PURE__ */ new Date();
@@ -299673,7 +299682,10 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
         return;
       }
       // [VIEW-ONCE-EARLY v8.38.0] انتقل الفحص إلى أعلى دالة _dispatchIncomingMsg
-      const text = msg.message?.conversation || msg.message?.extendedTextMessage?.text || "";
+      // [ROUTING v8.83.1] 🐛 كان استخراجاً بدائياً يفوّت أزرار القوائم والردود الرقمية
+      // ⇒ ردود المستخدم على الأزرار لم تُطابق أي قاعدة تلقائية. الآن نستخدم extractText
+      // التي تعالج ephemeral/viewOnce/التسميات/القوائم/أزرار الرد.
+      const text = extractText(msg);
       const user = getUser(userId);
       const ms2 = user.msgSettings || {};
       const fwdEnabled = ms2.forwardToTelegram || user.forwardWaToTg;
@@ -299788,7 +299800,15 @@ ${senderName}: ${text}` });
           }
         }
       }
-      await runAutoReplies(sock, msg, text, senderName);
+      // [ROUTING v8.83.1] يُمرَّر النص حتى لو كان فارغاً: قواعد «الهدف المجهول»
+      // تطابق الوسائط بلا تعليق، والمطابقة المشتركة تحكم بدل حارس بليد.
+      // [ROUTING v8.83.1] النص قد يكون فارغاً (صورة/ملصق بلا تعليق): قواعد
+      // «الهدف المجهول» تطابقها، لذلك لا نحجب الاستدعاء بشرط !text.
+      if (!text) {
+        await runAutoReplies(sock, msg, text, senderName);
+      } else {
+        await runAutoReplies(sock, msg, text, senderName);
+      }
   }
   // Track this socket’s synced named contacts for status publication.
   const rememberStatusContacts = list => {
