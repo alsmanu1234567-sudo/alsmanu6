@@ -134,6 +134,13 @@ function _ownedEntryForPhone(uid, phoneNumber) {
   }
   return null;
 }
+/** [CHATS v8.59.0] سوكت رقم يملكه هذا المستخدم (للويب آب وقسم الشات).
+ *  كان محجوباً داخلياً فتفشل بطاقة المجموعة وبروفايل الشخص بعد إعادة التشغيل. */
+export function sockForNumber(uid, phoneNumber) {
+  const entry = _ownedEntryForPhone(uid, phoneNumber);
+  return _socketIsUsable(entry?.sock) ? entry.sock : null;
+}
+
 // [SESSION-RESOLVER] مُحلّل احتياطي يُحقن من index.mjs — يبحث في مخزن جلسات
 // البوت الرئيسي (inMemoryDB.sessions) بنفس طريقة بقية أقسام البوت.
 // هذا يضمن أن قسم التحويلات والـ WebApp يجدان الجلسة حتى لو لم يُسجَّل
@@ -2020,4 +2027,31 @@ export async function webChatPicture(uid, jid) {
   const sock = _sockForUser(String(uid));
   if (!sock?.profilePictureUrl) return null;
   try { return await sock.profilePictureUrl(jid, "preview"); } catch { return null; }
+}
+
+/** [GROUP-PROFILE v8.59.0] صورة المجموعة كـ Buffer عبر سوكت يملكها المستخدم.
+ *  الرأس كان يعرض جمجمة فقط لأن كل مسارات الصور كانت للرسائل الفردية. */
+export async function webGroupPicture(uid, jid, phoneNumber = null) {
+  const target = String(jid || "").trim();
+  if (!target.endsWith("@g.us")) return null;
+  const wanted = _normalizePhone(phoneNumber);
+  let sock = wanted ? sockForNumber(uid, wanted) : null;
+  if (!sock) {
+    for (const entry of _socksByNumber.values()) {
+      if (String(entry?.ownerUid) !== String(uid)) continue;
+      if (_socketIsUsable(entry?.sock)) { sock = entry.sock; break; }
+    }
+  }
+  if (!sock?.profilePictureUrl) return null;
+  let url = null;
+  try { url = await sock.profilePictureUrl(target, "image"); } catch { url = null; }
+  if (!url) { try { url = await sock.profilePictureUrl(target, "preview"); } catch { url = null; } }
+  if (!url) return null;
+  try {
+    const response = await fetch(url, { signal: AbortSignal.timeout(15000) });
+    if (!response.ok) return null;
+    const buffer = Buffer.from(await response.arrayBuffer());
+    if (!buffer.length || buffer.length > 4 * 1024 * 1024) return null;
+    return { buffer, mimetype: response.headers.get("content-type") || "image/jpeg" };
+  } catch { return null; }
 }

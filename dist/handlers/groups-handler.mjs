@@ -1428,6 +1428,12 @@ function maskedGroupMember(participant) {
   };
 }
 
+/** [GROUP-PROFILE v8.59.0] سوكت المجموعة لبقية أقسام الويب (كان داخلياً فقط).
+ *  بروفايل المجموعة في المحادثة يحتاجه ليقرأ metadata من نفس الرقم. */
+export async function findGroupSocket(userId, groupId, phoneNumber = null) {
+  return await findSocketForGroup(String(userId), String(groupId || "").trim(), phoneNumber || null);
+}
+
 export async function getWebGroupDetails(userId, groupId, phoneNumber) {
   userId = String(userId);
   groupId = String(groupId || "").trim();

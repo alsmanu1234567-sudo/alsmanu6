@@ -15,6 +15,7 @@ import * as AutoJoinRT from "../services/wa-auto-join-runtime.mjs";   // [AUTO-J
 import { createLiveHub, makeSameBucket } from "./lib/chat-live.mjs";
 import * as Receipts from "./lib/receipts.mjs";
 import * as Contacts from "./lib/contacts.mjs";      // [CHATS v8.58.0] دفتر جهات المحادثات الفردية
+import * as GroupProfile from "./lib/group-profile.mjs";   // [GROUP-PROFILE v8.59.0] بروفايل المجموعة + خياراتها
 import * as DmSend from "./lib/dm-send.mjs";        // [CHATS v8.58.0] إرسال مباشر لشخص   // [RECEIPTS v8.57.0] علامات صح حقيقية من واتساب   // [LIVE-HUB v8.55.0] بثّ لا يضيع رسالة
 import * as TgSend from "./lib/tg-send.mjs";
 import {
@@ -871,7 +872,12 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
       const events = CL().chatEvents;
       if (!events || typeof events.on !== "function") { _liveAttached = false; return; }
       events.on("entry", (payload = {}) => {
-        try { liveHub.push({ kind: "message", uid: String(payload.uid || ""), jid: canonChatJid(payload.jid), message: payload.entry }); } catch { }
+        try {
+          // [CHAT-INTERACT v8.59.0] تحديث رسالة قائمة (تفاعل/حذف-لدي) يجب أن
+          // يصل فوراً للواجهة بدل انتظار التحميل الكامل.
+          const kind = payload.entry?.updated ? "update" : "message";
+          liveHub.push({ kind, uid: String(payload.uid || ""), jid: canonChatJid(payload.jid), message: payload.entry });
+        } catch { }
       });
       events.on("ack", (payload = {}) => {
         try { liveHub.push({ kind: "ack", uid: String(payload.uid || ""), jid: canonChatJid(payload.jid), id: payload.id, ack: payload.ack }); } catch { }
@@ -891,12 +897,13 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   const liveEncode = (event) => {
     if (event.kind === "ack") return { type: "ack", id: event.id, ack: event.ack, seq: event.seq };
     if (event.kind === "receipt") return { type: "receipt", id: event.id, receipt: event.receipt, seq: event.seq };
+    if (event.kind === "update") return { type: "update", message: event.message, seq: event.seq };
     return { type: "message", message: event.message, seq: event.seq };
   };
   // ما فات العميل منذ آخر seq رآه (يعيده SSE عند إعادة الاتصال أو long-poll)
   const liveCatch = (uid, jid, afterSeq, limit = 80) => liveHub
     .since(Number(afterSeq) || 0, liveMatch(uid, jid))
-    .filter((event) => event.kind === "message" || event.kind === "ack" || event.kind === "receipt")
+    .filter((event) => event.kind === "message" || event.kind === "update" || event.kind === "ack" || event.kind === "receipt")
     .slice(-limit)
     .map(liveEncode);
 
@@ -911,6 +918,8 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     const since = Number(req.query?.since) || 0;
     const info = CL().groupInfo(uid, jid);
     const saved = overviewGroupFor(uid, jid);
+    // [CHATS v8.59.0] الرقم المختار يحكم اختيار السوكت عند تعدد الأرقام
+    const requestedPhone = String(req.query?.phoneNumber || "").trim();
     let messages = CL().listMessages(uid, jid, since > 0 ? Math.min(150, Math.max(limit, 60)) : limit);
     if (since > 0) messages = messages.filter((message) => Number(message.ts || 0) > since);
     const lastTs = messages.reduce((max, message) => Math.max(max, Number(message.ts || 0)), 0);
@@ -930,7 +939,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
         number: directNumber,
         phoneNumber: isDirect ? directNumber : (info.phoneNumber || saved?.phoneNumber || null),
         count: info.count,
-        connected: Boolean(info.sock || saved?.phoneNumber || (isDirect && DmSend.resolveDirectSock(uid, jid))),
+        connected: Boolean(CL().sockFor(uid, jid, requestedPhone || null) || saved?.phoneNumber || (isDirect && DmSend.resolveDirectSock(uid, jid))),
       },
       messages,
       since,
@@ -939,6 +948,99 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
       receipts: (() => { try { return Receipts.snapshot(uid, jid, messages.map((m) => m.id)); } catch { return {}; } })(),
     };
   }));
+  // ══════════ [GROUP-PROFILE v8.59.0] بروفايل المجموعة + خياراتها ══════════
+  // الرأس كان جمجمة ثابتة بلا أي مفتاح للخيارات. هنا: بطاقة المجموعة (اسم،
+  // وصف، أعضاء، مشرفون، رابط دعوة) + خيارات واتساب الحقيقية + الحماية.
+  const _groupPicCache = new Map(); // `${uid}|${jid}` → { at, buffer, type }
+  const GROUP_PIC_TTL = 10 * 60 * 1000;
+
+  app.post("/api/wa/chat/group/profile", parseJson, guard(async (uid, req) => {
+    const jid = canonChatJid(req.body?.jid);
+    if (!jid.endsWith("@g.us")) throw new Error("معرّف المجموعة غير صالح");
+    const phoneNumber = String(req.body?.phoneNumber || "").trim() || null;
+    const sock = await (async () => {
+      try {
+        const selected = await webResolveGroupSocket(uid, jid, phoneNumber || undefined, { preferredSock: CL().sockFor(uid, jid) });
+        return selected?.sock || null;
+      } catch { return CL().sockFor(uid, jid) || null; }
+    })();
+    const profile = await GroupProfile.groupProfile({ uid, jid, phoneNumber, sock, guard: _memberGuard() });
+    profile.phoneNumber = phoneNumber;
+    profile.connected = Boolean(sock);
+    return profile;
+  }));
+
+  app.get("/api/wa/chat/group/pic", async (req, res) => {
+    try {
+      const uid = resolveUid(req);
+      if (!uid) { res.status(401).json({ error: "غير مصرح" }); return; }
+      const jid = canonChatJid(req.query?.jid);
+      if (!jid.endsWith("@g.us")) { res.status(400).json({ error: "معرّف غير صالح" }); return; }
+      const phoneNumber = String(req.query?.phoneNumber || "").trim() || null;
+      const key = uid + "|" + jid + "|" + String(phoneNumber || "");
+      const hit = _groupPicCache.get(key);
+      if (hit && Date.now() - hit.at < GROUP_PIC_TTL) {
+        res.setHeader("Content-Type", hit.type);
+        res.setHeader("Cache-Control", "private, max-age=600");
+        res.end(hit.buffer);
+        return;
+      }
+      const sock = CL().sockFor(uid, jid) || (await (async () => {
+        try { return (await webResolveGroupSocket(uid, jid, phoneNumber || undefined))?.sock || null; } catch { return null; }
+      })());
+      const pic = await GroupProfile.groupPicture(sock, { uid, jid, phoneNumber });
+      if (!pic?.buffer?.length) { res.status(404).json({ error: "لا توجد صورة" }); return; }
+      if (_groupPicCache.size > 120) _groupPicCache.clear();
+      _groupPicCache.set(key, { at: Date.now(), buffer: pic.buffer, type: pic.mimetype || "image/jpeg" });
+      res.setHeader("Content-Type", pic.mimetype || "image/jpeg");
+      res.setHeader("Cache-Control", "private, max-age=600");
+      res.end(pic.buffer);
+    } catch (error) {
+      try { res.status(404).json({ error: String(error?.message || error) }); } catch { }
+    }
+  });
+
+  app.post("/api/wa/chat/group/action", parseJson, guard(async (uid, req) => {
+    const jid = canonChatJid(req.body?.jid);
+    if (!jid.endsWith("@g.us")) throw new Error("معرّف المجموعة غير صالح");
+    const action = String(req.body?.action || "").trim().toLowerCase();
+    const phoneNumber = String(req.body?.phoneNumber || "").trim() || null;
+    const sock = CL().sockFor(uid, jid) || (await (async () => {
+      try { return (await webResolveGroupSocket(uid, jid, phoneNumber || undefined))?.sock || null; } catch { return null; }
+    })());
+    if (!sock) throw new Error("واتساب غير متصل لهذه المجموعة");
+    return GroupProfile.groupAction({ uid, jid, action, sock, payload: req.body || {} });
+  }));
+
+  // ══════════ [CHAT-INTERACT v8.59.0] تفاعل بإيموجي على رسالة ══════════
+  // كان أي تفاعل يصل كرسالة فارغة في الواجهة. الآن يُرسل من هنا ويُطبَّق على
+  // السجل مباشرة، فيظهر تحت الرسالة الأصلية (والقلب أول الإيموجيات).
+  app.post("/api/wa/chat/react", parseJson, guard(async (uid, req) => {
+    const jid = canonChatJid(req.body?.jid);
+    if (!isChatJid(jid)) throw new Error("معرّف المحادثة غير صالح");
+    const messageId = String(req.body?.id || "").trim();
+    const emoji = String(req.body?.emoji || "").trim();
+    const entry = (() => { try { return CL().getMessage(uid, jid, messageId); } catch { return null; } })();
+    if (!entry) throw new Error("الرسالة غير موجودة في السجل");
+    if (chatKind(jid) === "direct") {
+      const out = await DmSend.sendReaction({
+        uid, jid, messageId, emoji,
+        fromMe: Boolean(entry.fromMe),
+        participant: entry.participant || null,
+      });
+      return { ...out, jid, reactions: (() => { try { return CL().getMessage(uid, jid, messageId)?.reactions || []; } catch { return []; } })() };
+    }
+    const reactionPhone = String(req.body?.phoneNumber || "").trim() || null;
+    const sock = CL().sockFor(uid, jid, reactionPhone) || (await (async () => {
+      try { return (await webResolveGroupSocket(uid, jid, reactionPhone || undefined))?.sock || null; } catch { return null; }
+    })());
+    if (!sock?.sendMessage) throw new Error("واتساب غير متصل لهذه المجموعة");
+    const key = { remoteJid: jid, id: messageId, fromMe: Boolean(entry.fromMe), ...(entry.participant ? { participant: entry.participant } : {}) };
+    await sock.sendMessage(jid, { react: { text: emoji, key } });
+    try { CL().setReaction?.(uid, jid, messageId, { emoji, sender: "me", fromMe: true }); } catch { }
+    return { ok: true, jid, id: messageId, emoji, reactions: (() => { try { return CL().getMessage(uid, jid, messageId)?.reactions || []; } catch { return []; } })() };
+  }));
+
   // ══════════ [v8.51.0] بطاقة العضو: بيانات + إجراءات ══════════
   const _memberGuard = () => {
     try { return globalThis.__GROUP_GUARD__ || groupGuard || null; } catch { return null; }
@@ -1057,7 +1159,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     // ③ نبض «data» لا تعليق: العميل يقيس به حياة القناة (وليس مجرد اتصال مفتوح)
     const hb = setInterval(() => {
       try { send({ type: "ping", at: Date.now(), cursor: liveHub.seq }); } catch { }
-    }, 10000);
+    }, 5000);
     try { hb.unref?.(); } catch { }
     const done = () => {
       clearInterval(hb);
@@ -1080,7 +1182,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     const timeoutMs = Math.min(25000, Math.max(2000, Number(req.query?.timeout) || 20000));
     try {
       const out = await liveHub.wait({ after: cursor, match: liveMatch(uid, jid), timeoutMs });
-      const events = out.events.filter((event) => event.kind === "message" || event.kind === "ack" || event.kind === "receipt").map(liveEncode);
+      const events = out.events.filter((event) => event.kind === "message" || event.kind === "update" || event.kind === "ack" || event.kind === "receipt").map(liveEncode);
       if (!res.headersSent) res.json({ ok: true, events, cursor: out.seq, timedOut: out.timedOut, now: Date.now() });
     } catch (error) {
       if (!res.headersSent) res.status(500).json({ error: String(error?.message || error) });
@@ -1307,6 +1409,18 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
 
   app.get("/api/wa/chats", guard(async (uid) => {
     const store = CL();
+    // [CHATS v8.59.0] مصدر «متصل» الحقيقي هو سجل أرقام forward.mjs، لا سجل
+    // المحادثة وحده (فارغ بعد إعادة التشغيل) ⇒ كانت النقطة الخضراء تكذب.
+    const liveSockets = await (async () => {
+      try {
+        const mod = await import("./lib/chat-sockets.mjs");
+        return await mod.forwardSockets(uid);
+      } catch { return []; }
+    })();
+    const hasLive = (jid) => {
+      try { if (DmSend.resolveDirectSock(uid, jid)) return true; } catch { }
+      return liveSockets.some((entry) => Boolean(entry?.sock?.sendMessage));
+    };
     const chats = (() => { try { return store.listChats(uid) || []; } catch { return []; } })();
     const book = Contacts.listContacts(uid);
     const bookMap = new Map(book.map((entry) => [entry.jid, entry]));
@@ -1332,7 +1446,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
         fromMe: Boolean(last?.fromMe),
         lastTs: Number(last?.ts || chat?.lastTs || 0),
         count: Number(chat?.count || 0),
-        hasLiveSocket: Boolean(DmSend.resolveDirectSock(uid, jid)),
+        hasLiveSocket: hasLive(jid),
       });
     }
     // جهات مضافة يدوياً بلا أي رسالة بعد
@@ -1346,7 +1460,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
         name: contact.name || ("+" + number),
         customName: contact.name || null, pushName: null, manual: true,
         preview: "", fromMe: false, lastTs: 0, count: 0,
-        hasLiveSocket: Boolean(DmSend.resolveDirectSock(uid, jid)),
+        hasLiveSocket: hasLive(jid),
       });
     }
     rows.sort((a, b) => Number(b.lastTs || 0) - Number(a.lastTs || 0));
@@ -1419,6 +1533,8 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   }));
 
   // صورة بروفايل الشخص (تُجلب من واتساب وتُخدم من الخادم ⇒ تعمل داخل الويب آب)
+  // [CHATS v8.59.0] الصورة الفردية كانت تُخزَّن بمفتاح uid|jid وهذا صحيح، لكن
+  // تحميلها يتكرر عند كل فتح للقائمة. أضفنا also تحويل «الرقم» فقط ⇒ نفس المفتاح.
   app.get("/api/wa/chats/pic", async (req, res) => {
     try {
       const uid = resolveUid(req);
@@ -2974,7 +3090,7 @@ async function delRule(){
 load();
 setInterval(()=>{if(!document.hidden)load()}, 30000);
 </script>
-<script defer src="/chats-web.js?v=8.58.0" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=8.58.0"></script>
+<script defer src="/chats-web.js?v=8.59.0" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
+<script defer src="/group-chat-web.js?v=8.59.0"></script>
 </body>
 </html>`;

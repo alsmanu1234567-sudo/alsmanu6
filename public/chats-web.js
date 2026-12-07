@@ -1,4 +1,4 @@
-/* chats-web.js — [CHATS v8.58.0] قسم «الشات»: كل من راسلك على واتساب
+/* chats-web.js — [CHATS v8.59.0] قسم «الشات»: كل من راسلك على واتساب
    قائمة بطابع هاكر (أحمر/أخضر) بصور بروفايل، بحث، إضافة برقم، وإعدادات لكل شخص
    (تغيير الاسم، تنزيل صورة البروفايل، إخفاء، فتح المحادثة). */
 (function () {
@@ -11,7 +11,7 @@
     catch { return window.TOKEN || ''; }
   };
   let root = null;
-  let state = { chats: [], filter: '', busy: false, message: '' };
+  let state = { chats: [], filter: '', busy: false, message: '', refreshing: false, lastRefresh: 0 };
 
   const el = (id) => (root ? root.querySelector('#' + id) : null);
   const val = (id) => el(id)?.value || '';
@@ -340,18 +340,36 @@
 
   window.ChatsUI = {
     async render(view) {
+      window.ChatsUI.stopAutoRefresh();
       root = view;
       view.innerHTML = '<div class="ch-empty"><b>// SCANNING</b>جارٍ جلب المحادثات…</div>';
       try {
         const out = await api('/api/wa/chats');
         state.chats = out.chats || [];
         paint(view);
+        window.ChatsUI.startAutoRefresh();
       } catch (error) {
         view.innerHTML = `<div class="ch-empty"><b>⚠ فشل</b>${esc(error.message)}<br><br><button class="ch-add" id="ch-retry">إعادة المحاولة</button></div>`;
         view.querySelector('#ch-retry')?.addEventListener('click', () => window.ChatsUI.render(view));
       }
     },
-    refresh() { return api('/api/wa/chats').then((out) => { state.chats = out.chats || []; if (root) repaintList(); }); },
+    // [FAST v8.59.0] تُنادى من واجهة المحادثة لحظة وصول رسالة، فلا تنتظر
+    // القائمة المؤقّت الدوري (30 ثانية) حتى يظهر مرسل جديد أو نصه الأخير.
+    // بلا وميض: نحدّث النموذج ثم نعيد رسم الصفوف فقط، ونتجاهل النداءات المتلاحقة.
+    refresh(quiet) {
+      const now = Date.now();
+      if (state.refreshing) return Promise.resolve();
+      if (quiet && now - (state.lastRefresh || 0) < 250) return Promise.resolve();
+      state.lastRefresh = now;
+      state.refreshing = true;
+      return api('/api/wa/chats')
+        .then((out) => {
+          state.chats = out.chats || [];
+          if (root) repaintList();
+        })
+        .catch(() => { })
+        .finally(() => { state.refreshing = false; });
+    },
     setFilter(value) {
       state.filter = String(value || '').trim();
       const find = el('ch-find');
@@ -359,5 +377,21 @@
       if (root) repaintList();
     },
     openSettings,
+    // [FAST v8.59.0] تحديث دوري خفيف أثناء فتح تبويب الشات (كل 12 ثانية)
+    // بدل انتظار تحديث الصفحة العام كل 30 ثانية أو إعادة الرسم اليدوية.
+    startAutoRefresh() {
+      if (state.autoTimer || typeof setInterval !== 'function') return;
+      state.autoTimer = setInterval(() => {
+        try {
+          if (typeof document !== 'undefined' && document.hidden) return;
+          if (!root || !root.isConnected) return;
+          window.ChatsUI.refresh(true);
+        } catch { }
+      }, 12000);
+      try { state.autoTimer.unref?.(); } catch { }
+    },
+    stopAutoRefresh() {
+      if (state.autoTimer) { clearInterval(state.autoTimer); state.autoTimer = null; }
+    },
   };
 })();

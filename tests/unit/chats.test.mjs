@@ -123,13 +123,19 @@ test("إرسال وسائط فردية يبني الحمولة الصحيحة", 
   await assert.rejects(() => DmSend.sendDirectMedia({ uid: "u4", jid: "249922222222@s.whatsapp.net", buffer: null, sock }), /ملف/);
 });
 
-test("حلّ السوكت: السجل الحي يعمل كاحتياط", () => {
+test("حلّ السوكت: سجل المحادثة ثم السجل الحي ثم سجل أرقام forward", () => {
   LiveSocks._resetLiveSocksForTest();
   const sock = { sendMessage: async () => ({}) };
   LiveSocks.rememberSock("u5", sock);
   assert.equal(DmSend.resolveDirectSock("u5", "249933333333@s.whatsapp.net"), sock);
   LiveSocks.forgetSock("u5");
+  // [CHATS v8.59.0] بعد إفراغ السجلين لا يوجد سوكت ⇒ null صريح (لا كائن مزيّف)
   assert.equal(DmSend.resolveDirectSock("u5", "249933333333@s.whatsapp.net"), null);
+});
+
+test("حلّ السوكت: الباندل يسجّل السوكت الحيّ لكل مستخدم", () => {
+  const index = readFileSync(new URL("dist/index.mjs", ROOT), "utf8");
+  assert.match(index, /_liveSocksMod\.rememberSock\(String\(userId\), sock\)/);
 });
 
 /* ───────────── ٤) توصيل السوكت الحيّ بالباندل ───────────── */
@@ -162,7 +168,8 @@ test("تبويب «الشات» موجود ومربوط بالقسم", () => {
   assert.match(webapp, /<button class="tab" data-tab="chats">/);
   assert.match(webapp, /\"groups\",\"chats\",\"members\"/);
   assert.match(webapp, /TAB === "chats"\) return window\.ChatsUI/);
-  assert.match(webapp, /<script defer src="\/chats-web\.js\?v=8\.58\.0"/);
+  assert.match(webapp, /<script defer src="\/chats-web\.js\?v=8\.59\.0"/);
+  assert.match(webapp, /<script defer src="\/group-chat-web\.js\?v=8\.59\.0"/);
 });
 
 test("واجهة الشات: قائمة + إضافة برقم + اسم + تنزيل البروفايل", () => {

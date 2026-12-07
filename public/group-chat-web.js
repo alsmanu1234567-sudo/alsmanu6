@@ -1,4 +1,4 @@
-/* group-chat-web.js — [HACKER-UI v8.58.0] نفس الواجهة تخدم المجموعة والمحادثة الفردية
+/* group-chat-web.js — [HACKER-UI v8.59.0] نفس الواجهة تخدم المجموعة والمحادثة الفردية
    إعادة بناء كاملة: دردشة بطابع «هاكر» (أحمر دم + أخضر حمضي + خلفية هكر)،
    بطاقة عضو تملأ الشاشة، وعلامات صح حقيقية مبنية على إيصالات واتساب
    (messages.update + message-receipt.update) لا على قيمة ابتدائية. */
@@ -30,6 +30,8 @@
     sending: false, loading: false, es: null, streamTimer: null, streamGeneration: 0,
     reconnectDelay: 1200, cursor: 0, lastEventAt: 0, lpBusy: false, watchdog: null,
     lastCatch: 0, memberRequest: 0, pending: new Map(), rec: null,
+    // [CHAT-INTERACT v8.59.0] تفاعلات + بروفايل المجموعة + الصور
+    reactionTarget: null, quickNode: null, groupProfile: null, avatarKey: '', seen: new Set(),
   };
 
   /* ────────────────────────── الثيم ────────────────────────── */
@@ -148,13 +150,13 @@
     background:#000000f2}.hck-lb>*{max-width:100%;max-height:92vh;border-radius:12px}
 
   /* ══════ بطاقة العضو: تملأ الشاشة — طابع هاكر ══════ */
-  #hck-member{position:fixed;inset:0;z-index:10030;display:none;direction:rtl;color:var(--bone);overflow:hidden;
+  #hck-member,#hck-group{position:fixed;inset:0;z-index:10030;display:none;direction:rtl;color:var(--bone);overflow:hidden;
     background:#04060a;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Tahoma,Arial,sans-serif}
-  #hck-member.open{display:block;animation:hck-fade .2s ease-out}
+  #hck-member.open,#hck-group.open{display:block;animation:hck-fade .2s ease-out}
   @keyframes hck-fade{from{opacity:0}to{opacity:1}}
-  #hck-member::before{content:"";position:absolute;inset:0;background-image:url(${BG_IMAGE});background-size:cover;
+  #hck-member::before,#hck-group::before{content:"";position:absolute;inset:0;background-image:url(${BG_IMAGE});background-size:cover;
     background-position:center;opacity:.5;filter:saturate(1.4) contrast(1.2)}
-  #hck-member::after{content:"";position:absolute;inset:0;
+  #hck-member::after,#hck-group::after{content:"";position:absolute;inset:0;
     background:radial-gradient(120% 80% at 50% 0%,rgba(255,32,56,.22),transparent 60%),linear-gradient(180deg,rgba(4,4,8,.9),rgba(6,2,6,.97)),
       repeating-linear-gradient(180deg,rgba(255,32,56,.05) 0 1px,transparent 1px 3px)}
   .hm-shell{position:relative;z-index:2;height:100%;display:grid;grid-template-rows:auto 1fr auto;min-height:0}
@@ -207,6 +209,59 @@
   .hm-msg.on{display:block}
   .hm-msg.ok{color:#a9ff7a;background:#0a1805;border:1px solid #8bff3d44}
   .hm-msg.err{color:#ffb3bd;background:#2a040b;border:1px solid #ff203866}
+  /* ══════ [CHAT-INTERACT v8.59.0] تفاعل · حذف-لدي · دائرة صاحب الرسالة ══════ */
+  .hck-av{cursor:pointer;overflow:hidden;position:relative}
+  .hck-av img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:11px}
+  .hck-av:active{transform:scale(.96)}
+  .hck-headline{display:flex;align-items:center;gap:8px;margin-bottom:5px}
+  .hck-pf{width:30px;height:30px;flex:none;border-radius:50%;overflow:hidden;display:grid;place-items:center;position:relative;
+    background:radial-gradient(circle at 30% 20%,#3a0510,#0b0709);border:1px solid #ff203866;cursor:pointer;
+    font-size:13px;color:#ffb3bd;transition:transform .14s,border-color .14s}
+  .hck-pf:hover{transform:scale(1.08);border-color:#8bff3d}
+  .hck-pf img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+  .hck-msg.revoked{border-style:dashed;background:linear-gradient(165deg,rgba(22,9,13,.92),rgba(8,6,9,.94))}
+  .hck-rev{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:#c8a7ad;font-style:italic}
+  .hck-rev b{color:#ff8b99;font-weight:900;font-style:normal}
+  .hck-reactrow{display:flex;flex-wrap:wrap;gap:5px;margin-top:7px}
+  .hck-react{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:999px;cursor:pointer;
+    border:1px solid #ff203855;background:#1b0410;color:#ffe3e7;font-size:13px;line-height:1.2}
+  .hck-react:hover{border-color:#8bff3d;box-shadow:0 0 0 2px #8bff3d22}
+  .hck-react.mine{border-color:#8bff3d88;background:#0a1805}
+  .hck-react .n{font-family:ui-monospace,monospace;font-size:10px;color:#ffb3bd}
+  .hck-react.mine .n{color:#a9ff7a}
+  .hck-rbtn{width:24px;height:24px;display:grid;place-items:center;border-radius:50%;cursor:pointer;font-size:12px;
+    border:1px solid #ff203836;background:#16040999;color:#ffd9de;opacity:.7;transition:opacity .12s,transform .12s}
+  .hck-rbtn:hover{opacity:1;transform:scale(1.12);border-color:#8bff3d}
+  .hck-quick{position:fixed;z-index:10025;display:flex;gap:3px;padding:6px;border-radius:999px;direction:ltr;
+    border:1px solid #ff2038aa;background:#120309f5;box-shadow:0 16px 40px #000000dd;animation:hck-pop .14s ease-out}
+  @keyframes hck-pop{from{opacity:0;transform:scale(.85)}to{opacity:1;transform:scale(1)}}
+  .hck-quick button{width:33px;height:33px;border:0;border-radius:50%;cursor:pointer;font-size:18px;background:#1e0510;color:#fff}
+  .hck-quick button:hover{background:#3a0714;transform:scale(1.12)}
+  #hck-emojis{position:fixed;inset:0;z-index:10035;display:none;align-items:center;justify-content:center;padding:14px;
+    background:#000000cc;backdrop-filter:blur(6px);direction:rtl}
+  #hck-emojis.open{display:flex}
+  .he-card{width:min(420px,100%);max-height:88vh;overflow:auto;border-radius:18px;padding:15px;
+    border:1px solid #ff203855;background:linear-gradient(165deg,#1b0410,#0a060c);box-shadow:0 26px 70px #000000cc}
+  .he-card h3{margin:0 0 3px;font-size:15px;color:#ffe3e7}
+  .he-card .he-sub{margin:0 0 10px;font-family:ui-monospace,monospace;font-size:10.5px;color:#ff8b99;direction:ltr;text-align:right}
+  .he-prev{margin:0 0 11px;padding:8px 10px;border-radius:8px;border-right:2px solid #8bff3d;
+    background:#00000066;color:#b9c9bb;font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .he-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(46px,1fr));gap:7px}
+  .he-grid button{aspect-ratio:1;display:grid;place-items:center;font-size:22px;border-radius:11px;cursor:pointer;
+    border:1px solid #ff203836;background:#16040999;transition:transform .12s,border-color .12s}
+  .he-grid button:hover{transform:scale(1.1);border-color:#8bff3d;background:#0d2007}
+  .he-grid button.first{border-color:#ff203899;background:linear-gradient(160deg,#3a0510,#1a0207);box-shadow:0 0 16px #ff203855}
+  .he-acts{display:grid;grid-template-columns:1fr;gap:8px;margin-top:12px}
+  .hm-toggle{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 0;
+    border-top:1px dashed #ff203822;font-size:12.5px}
+  .hm-toggle:first-of-type{border-top:0}
+  .hm-toggle small{display:block;margin-top:2px;font-size:10px;color:#8b7077}
+  .hm-sw{width:46px;height:26px;flex:none;border-radius:999px;border:1px solid #ff203855;background:#1a0308;
+    position:relative;cursor:pointer;transition:background .16s,border-color .16s}
+  .hm-sw::after{content:"";position:absolute;top:2px;left:2px;width:20px;height:20px;border-radius:50%;
+    background:#ff8b99;transition:transform .16s,background .16s}
+  .hm-sw.on{border-color:#8bff3d88;background:#0a1805}
+  .hm-sw.on::after{transform:translateX(20px);background:#8bff3d}
   @media(min-width:760px){.hm-shell{max-width:720px;margin:0 auto;border-inline:1px solid #ff20382e}}
   @media(max-width:560px){.hck-msg{max-width:92%;font-size:13.5px}.hck-av{width:40px;height:40px}.hm-acts{grid-template-columns:1fr}.hm-btn.kick{grid-column:auto}}
   `;
@@ -288,18 +343,51 @@
     return `<div class="hck-file"><span>📄</span><div class="fi"><b>${esc(m.fileName || 'ملف مرفق')}</b><span>${esc(m.mimetype || 'ملف')}</span></div><button class="hck-dl" data-dl="${esc(m.id)}">تيليجرام</button></div>`;
   }
 
+  // [CHAT-INTERACT v8.59.0] تجميع التفاعلات: كل شخص تفاعل واحد، ونعرض الرمز + العدد
+  function reactionsBlock(m) {
+    const list = Array.isArray(m.reactions) ? m.reactions : [];
+    if (!list.length) return '';
+    const groups = new Map();
+    for (const item of list) {
+      const emoji = String(item?.emoji || '').trim();
+      if (!emoji) continue;
+      const row = groups.get(emoji) || { emoji, count: 0, mine: false, names: [] };
+      row.count += 1;
+      if (item.fromMe) row.mine = true;
+      if (item.name) row.names.push(item.name);
+      groups.set(emoji, row);
+    }
+    if (!groups.size) return '';
+    const chips = [...groups.values()].map((row) => `<span class="hck-react${row.mine ? ' mine' : ''}" data-react="${esc(row.emoji)}" title="${esc(row.names.join(' · ') || 'تفاعل')}">${esc(row.emoji)}<span class="n">${row.count}</span></span>`).join('');
+    return `<div class="hck-reactrow">${chips}</div>`;
+  }
+
+  // دائرة بروفايل صاحب الرسالة (بدل الاسم الميت)
+  function profileCircle(m) {
+    const who = m.participant || m.senderKey || (m.fromMe ? state.jid : '');
+    if (!who && !m.name) return '';
+    const label = m.fromMe ? 'أنت' : (m.name || '');
+    return `<div class="hck-pf" data-pf="${esc(m.id)}" data-member="${esc(m.id)}" title="${esc(label || 'البروفايل')}">${esc((label || '☠').trim().slice(0, 1) || '☠')}</div>`;
+  }
+
   function bubble(m) {
     const mine = m.fromMe ? ' me' : '';
-    const kind = m.type && m.type !== 'text' ? `<div class="hck-kind">◈ ${esc(labelOf(m))}${m.seconds ? ' · ' + esc(m.seconds) + 'ث' : ''}</div>` : '';
-    const reply = m.replyTo ? `<div class="hck-rep">↩ ${esc(m.replyPreview || m.replyTo)}</div>` : '';
-    const text = m.text ? `<div class="hck-txt">${esc(m.text)}</div>` : '';
-    const who = !m.fromMe && m.name
-      ? `<div class="hck-who" data-member="${esc(m.id)}" title="اضغط لفتح بطاقة العضو">◤ ${esc(m.name)}</div>`
+    const revoked = Boolean(m.revoked);
+    const kind = (!revoked && m.type && m.type !== 'text') ? `<div class="hck-kind">◈ ${esc(labelOf(m))}${m.seconds ? ' · ' + esc(m.seconds) + 'ث' : ''}</div>` : '';
+    const reply = (!revoked && m.replyTo) ? `<div class="hck-rep">↩ ${esc(m.replyPreview || m.replyTo)}</div>` : '';
+    const text = (!revoked && m.text) ? `<div class="hck-txt">${esc(m.text)}</div>` : '';
+    const deletedLine = revoked
+      ? `<div class="hck-rev">🚫 <b>حُذفت هذه الرسالة</b> — بقيت في مكانها عند صاحبها</div>`
       : '';
-    const dl = (!m.fromMe && (m.hasMedia || m.type === 'document')) ? `<button class="hck-dl" data-dl="${esc(m.id)}">⇩ تيليجرام</button>` : '';
-    return `<article class="hck-msg${mine}${m.pending ? ' pending' : ''}" data-id="${esc(m.id)}" data-preview="${esc((m.text || labelOf(m) || '').slice(0, 110))}">
-      ${who}${reply}${kind}${text}${mediaBlock(m)}
-      <div class="hck-meta"><span>${esc(m.time || nowTime())}</span>${dl}${ticksFor(m)}</div>
+    const who = (!m.fromMe && m.name)
+      ? `<div class="hck-who" data-pf="${esc(m.id)}" data-member="${esc(m.id)}" title="اضغط لفتح بروفايل العضو">◤ ${esc(m.name)}</div>`
+      : '';
+    const dl = (!revoked && !m.fromMe && (m.hasMedia || m.type === 'document')) ? `<button class="hck-dl" data-dl="${esc(m.id)}">⇩ تيليجرام</button>` : '';
+    const reactBtn = revoked ? '' : `<button class="hck-rbtn" data-reactbtn="${esc(m.id)}" title="تفاعل بإيموجي">😊</button>`;
+    return `<article class="hck-msg${mine}${m.pending ? ' pending' : ''}${revoked ? ' revoked' : ''}" data-id="${esc(m.id)}" data-preview="${esc((m.text || labelOf(m) || '').slice(0, 110))}">
+      <div class="hck-headline">${profileCircle(m)}<div style="flex:1;min-width:0">${who}${reply}${kind}</div></div>
+      ${text}${deletedLine}${revoked ? '' : mediaBlock(m)}${revoked ? '' : reactionsBlock(m)}
+      <div class="hck-meta"><span>${esc(m.time || nowTime())}</span>${dl}${reactBtn}${ticksFor(m)}</div>
     </article>`;
   }
 
@@ -333,14 +421,87 @@
     }
   }
 
+  /* ═════════ [CHAT-INTERACT v8.59.0] نافذة الإيموجيات: القلب أولاً ═════════ */
+  const REACTIONS = ['❤️', '👍', '😂', '😮', '😢', '🙏', '🔥', '💯', '👏', '🤝', '🤔', '😍', '😡', '🥰', '🎉', '💔', '👌', '🤯', '😴', '✅', '❌', '☠️', '💀', '🖤'];
+
+  function openReactionSheet(message) {
+    if (!message) return;
+    state.reactionTarget = message;
+    let bg = el('hck-emojis');
+    if (!bg) {
+      bg = document.createElement('div');
+      bg.id = 'hck-emojis';
+      document.body.appendChild(bg);
+      bg.addEventListener('click', (event) => { if (event.target === bg) closeReactionSheet(); });
+    }
+    const mine = (Array.isArray(message.reactions) ? message.reactions : []).find((r) => r.fromMe);
+    const preview = String(message.text || labelOf(message) || 'رسالة').slice(0, 90);
+    bg.innerHTML = `<div class="he-card">
+      <h3>تفاعل بإيموجي</h3>
+      <p class="he-sub">// PICK_REACTION · ${esc(message.name || (message.fromMe ? 'أنت' : ''))}</p>
+      <div class="he-prev">${esc(preview)}</div>
+      <div class="he-grid">${REACTIONS.map((emoji, index) => `<button data-emoji="${esc(emoji)}" class="${index === 0 ? 'first' : ''}" title="${index === 0 ? 'القلب — الأكثر استخداماً' : emoji}">${esc(emoji)}</button>`).join('')}</div>
+      <div class="he-acts">
+        ${mine ? `<button class="hck-dl" id="he-remove" style="min-height:42px">✕ إزالة تفاعلي (${esc(mine.emoji)})</button>` : ''}
+      </div>
+    </div>`;
+    bg.className = 'open';
+    bg.querySelectorAll('[data-emoji]').forEach((button) => {
+      button.onclick = () => sendReaction(message, button.dataset.emoji);
+    });
+    el('he-remove')?.addEventListener('click', () => sendReaction(message, ''));
+  }
+
+  function closeReactionSheet() {
+    const bg = el('hck-emojis');
+    if (bg) bg.className = '';
+    state.reactionTarget = null;
+  }
+
+  async function sendReaction(message, emoji) {
+    if (!message) return;
+    const target = message;
+    closeReactionSheet();
+    // تفاؤلي: نحدّث الرسالة فوراً حتى لا يبدو الزر ميتاً
+    const list = Array.isArray(target.reactions) ? target.reactions.filter((r) => !r.fromMe) : [];
+    if (emoji) list.push({ emoji, fromMe: true, at: Date.now() });
+    target.reactions = list;
+    render(state.messages, true);
+    try {
+      const out = await api('/api/wa/chat/react', { jid: state.jid, id: target.id, emoji, phoneNumber: state.phoneNumber });
+      if (Array.isArray(out.reactions)) { target.reactions = out.reactions; render(state.messages, true); }
+      setNote(emoji ? '🟢 أُرسل التفاعل ' + emoji : '🟡 أُزيل تفاعلك', 'ok');
+    } catch (error) {
+      target.reactions = (Array.isArray(target.reactions) ? target.reactions : []).filter((r) => !r.fromMe);
+      render(state.messages, true);
+      toast('تعذّر التفاعل: ' + error.message);
+      setNote('❌ ' + error.message, 'err');
+    }
+  }
+
   function wireMessage(node, message) {
     longPress(node, message);
     node.onclick = (event) => {
       if (node.dataset.skip) return;
-      if (event.target.closest?.('[data-media]') || event.target.closest?.('[data-dl]')) return;
+      if (event.target.closest?.('[data-media]') || event.target.closest?.('[data-dl]') || event.target.closest?.('[data-reactbtn]') || event.target.closest?.('[data-pf]') || event.target.closest?.('.hck-react')) return;
       setReply({ id: message.id, preview: node.dataset.preview, type: message.type });
     };
-    node.querySelectorAll('[data-member]').forEach((label) => label.addEventListener('click', (event) => {
+    // زر التفاعل السريع داخل الفقاعة
+    node.querySelectorAll('[data-reactbtn]').forEach((button) => button.addEventListener('click', (event) => {
+      event.stopPropagation();
+      node.dataset.skip = '1';
+      openReactionSheet(message);
+      setTimeout(() => { delete node.dataset.skip; }, 420);
+    }));
+    // الضغط على التفاعل الظاهر = تفاعل/إزالة سريعة بنفس الإيموجي
+    node.querySelectorAll('[data-react]').forEach((chip) => chip.addEventListener('click', (event) => {
+      event.stopPropagation();
+      const emoji = chip.dataset.react || '';
+      const mine = (Array.isArray(message.reactions) ? message.reactions : []).some((r) => r.fromMe && r.emoji === emoji);
+      sendReaction(message, mine ? '' : emoji);
+    }));
+    // دائرة البروفايل بجانب الرسالة
+    node.querySelectorAll('[data-pf]').forEach((label) => label.addEventListener('click', (event) => {
       event.stopPropagation();
       node.dataset.skip = '1';
       openMemberSheet(message);
@@ -407,24 +568,31 @@
       return d.toLocaleDateString('ar', { day: '2-digit', month: 'short' }) + ' · ' + d.toLocaleTimeString('ar', { hour: '2-digit', minute: '2-digit' });
     } catch { return ''; }
   }
-  function memberShell(inner) {
-    let bg = el('hck-member');
+  function memberShell(inner, shellId = 'hck-member', tag = 'MEMBER_INTEL') {
+    let bg = el(shellId);
     if (!bg) {
       bg = document.createElement('div');
-      bg.id = 'hck-member';
+      bg.id = shellId;
       document.body.appendChild(bg);
     }
     bg.innerHTML = `<div class="hm-shell">
-      <div class="hm-top"><button class="hm-x" id="hm-close" aria-label="إغلاق">✕</button>
-        <div class="hm-tag">// MEMBER_INTEL · WhatsApp</div><span style="font-size:15px">◈</span></div>
-      <div class="hm-scroll" id="hm-scroll">${inner}</div>
-      <div class="hm-acts" id="hm-acts"></div>
+      <div class="hm-top"><button class="hm-x" data-close="${esc(shellId)}" aria-label="إغلاق">✕</button>
+        <div class="hm-tag">// ${esc(tag)} · WhatsApp</div><span style="font-size:15px">◈</span></div>
+      <div class="hm-scroll" id="${esc(shellId)}-scroll">${inner}</div>
+      <div class="hm-acts" id="${esc(shellId)}-acts"></div>
     </div>`;
     bg.className = 'open';
-    el('hm-close')?.addEventListener('click', closeMemberSheet);
+    bg.querySelectorAll('[data-close]').forEach((button) => {
+      button.addEventListener('click', () => {
+        if (button.dataset.close === 'hck-group') closeGroupSheet();
+        else closeMemberSheet();
+      });
+    });
     return bg;
   }
   function closeMemberSheet() { state.memberRequest += 1; const bg = el('hck-member'); if (bg) bg.className = ''; }
+  // [GROUP-PROFILE v8.59.0] بطاقة المجموعة مستقلة عن بطاقة العضو
+  function closeGroupSheet() { const bg = el('hck-group'); if (bg) bg.className = ''; }
 
   function memberBody(card, id) {
     const face = card.pictureUrl
@@ -467,12 +635,175 @@
       ${card.isAdmin && !card.isSuperAdmin ? '<button class="hm-btn" data-act="demote">⬇️ أنزل من الإشراف</button>' : '<button class="hm-btn" data-act="promote">⬆️ ارفع مشرفاً</button>'}
       <button class="hm-btn kick" data-act="kick">🚪 اطرد من المجموعة</button>`;
   }
-  function sheetMsg(text, kind) {
-    const node = el('hm-msg');
+  function sheetMsg(text, kind, target = 'hm-msg') {
+    const node = el(target);
     if (!node) return;
     node.className = 'hm-msg on ' + (kind === 'err' ? 'err' : 'ok');
     node.textContent = text;
   }
+  /* ═════════ [GROUP-PROFILE v8.59.0] بروفايل المجموعة + خياراتها ═════════ */
+  // فوق مكان «الهيك العظمي» تظهر صورة المجموعة، والضغط عليها يفتح هذه البطاقة:
+  // خيارات واتساب الحقيقية (إرسال/تعديل معلومات المجموعة، قبول الأعضاء،
+  // الوصف، رابط الدعوة) + الحماية + قائمة الأعضاء + مغادرة المجموعة.
+  async function openGroupProfile() {
+    if (!state.jid) return;
+    if (state.kind === 'direct') {
+      if (window.ChatsUI && window.ChatsUI.openSettings) window.ChatsUI.openSettings(state.jid);
+      return;
+    }
+    state.groupProfileRequest = (state.groupProfileRequest || 0) + 1;
+    const request = state.groupProfileRequest;
+    memberShell('<div class="hm-load"><div class="hm-scan"></div><div>// جارٍ قراءة بروفايل المجموعة…</div></div>', 'hck-group', 'GROUP_PROFILE');
+    try {
+      const out = await api('/api/wa/chat/group/profile', { jid: state.jid, phoneNumber: state.phoneNumber });
+      if (request !== state.groupProfileRequest) return;
+      state.groupProfile = out;
+      memberShell(groupProfileBody(out), 'hck-group', 'GROUP_PROFILE');
+      const acts = el('hck-group-acts');
+      if (acts) acts.innerHTML = groupProfileActions(out);
+      acts?.querySelectorAll('[data-act]').forEach((button) => {
+        button.onclick = () => groupProfileAction(button.dataset.act, button, out);
+      });
+      const scroll = el('hck-group-scroll');
+      scroll?.querySelectorAll('[data-toggle]').forEach((node) => {
+        node.onclick = () => toggleGroupOption(node, out);
+      });
+      scroll?.querySelectorAll('[data-member-id]').forEach((node) => {
+        node.onclick = () => {
+          closeMemberSheet();
+          const message = state.messages.find((m) => (m.participant || m.senderKey) === node.dataset.memberId);
+          if (message) openMemberSheet(message);
+          else toast('لا توجد رسالة من هذا العضو بعد — أرسل له داخل القائمة');
+        };
+      });
+    } catch (error) {
+      if (request !== state.groupProfileRequest) return;
+      memberShell(`<div class="hm-sec"><h4><span>◇ ERROR</span><span>فشل</span></h4><div class="hm-empty" style="color:#ff8fb0">${esc(error.message)}</div></div>`, 'hck-group', 'GROUP_PROFILE');
+    }
+  }
+
+  function toggleRow(key, label, hint, on) {
+    return `<div class="hm-toggle"><div><b>${esc(label)}</b><small>${esc(hint || '')}</small></div>
+      <div class="hm-sw${on ? ' on' : ''}" data-toggle="${esc(key)}" role="switch" aria-checked="${on ? 'true' : 'false'}"></div></div>`;
+  }
+
+  function groupProfileBody(profile) {
+    const name = profile.name || state.name || 'المجموعة';
+    const picture = `/api/wa/chat/group/pic?jid=${encodeURIComponent(state.jid)}&token=${encodeURIComponent(tokenOf())}&v=${Date.now()}`;
+    const admins = (profile.members || []).filter((m) => m.isAdmin).slice(0, 12);
+    const badge = (text, cls) => `<span class="hm-badge ${cls || ''}">${esc(text)}</span>`;
+    const memberRows = (profile.members || []).slice(0, 60).map((member) => `
+      <div class="hm-kv" data-member-id="${esc(member.id)}" style="cursor:pointer">
+        <b>${esc(member.name || ('+' + member.number))}</b>
+        <span>${member.isSuperAdmin ? '👑' : member.isAdmin ? '🛡' : '+' + esc(member.number)}</span>
+      </div>`).join('') || '<div class="hm-empty">لا أعضاء ظاهرين</div>';
+    return `
+      <div class="hm-hero">
+        <div class="hm-ring"><div class="hm-face" id="hm-group-face"><span style="font-size:44px">☠</span></div></div>
+        <div class="hm-name">${esc(name)}</div>
+        <div class="hm-num">${esc(profile.memberCount || 0)} عضو · ${esc(profile.adminCount || 0)} مشرف</div>
+        <div class="hm-badges">
+          ${profile.isAdmin ? badge('🛡 أنت مشرف', 'ok') : badge('◇ عضو')}
+          ${profile.connected === false ? badge('⚠ غير متصل', 'bad') : badge('LIVE', 'ok')}
+          ${profile.approvalMode ? badge('موافقة المشرف', 'gold') : ''}
+        </div>
+      </div>
+      ${profile.description ? `<div class="hm-sec"><h4><span>◇ DESC</span><span>الوصف</span></h4><div class="hm-about">${esc(profile.description)}</div></div>` : ''}
+      <div class="hm-sec"><h4><span>◇ OPTIONS</span><span>خيارات المجموعة</span></h4>
+        ${toggleRow('announcement', 'إرسال الرسائل', 'المشرفون فقط يرسلون عند التشغيل', profile.announcement)}
+        ${toggleRow('locked', 'تعديل معلومات المجموعة', 'المشرفون فقط يعدّلون الاسم والوصف', profile.locked)}
+        ${toggleRow('approvalMode', 'قبول الأعضاء الجدد', 'يتطلب موافقة مشرف', profile.approvalMode)}
+      </div>
+      ${profile.guard ? `<div class="hm-sec"><h4><span>◇ GUARD</span><span>الحماية</span></h4>
+        ${toggleRow('guard.enabled', 'حماية المجموعة', 'الحذف/التحذير/الطرد الآلي', profile.guard.enabled)}
+        ${toggleRow('guard.linkGuard', 'منع الروابط', 'حذف روابط واتساب والدعوات', profile.guard.linkGuard)}
+        ${toggleRow('guard.wordGuard', 'منع الكلمات', 'الكلمات الممنوعة في قائمة الحماية', profile.guard.wordGuard)}
+        ${toggleRow('guard.stickerGuard', 'منع الملصقات', 'حذف الملصقات غير المسموحة', profile.guard.stickerGuard)}
+        ${toggleRow('guard.reactionGuard', 'منع تفاعلات معيّنة', 'مثل 🖕 — يُحذف التفاعل ويُحذَّر صاحبه', profile.guard.reactionGuard)}
+        <div class="hm-kv"><b>تحذيرات</b><span>${esc(profile.guard.warnings || 0)}</span></div>
+        <div class="hm-kv"><b>مطرودون مسجّلون</b><span>${esc(profile.guard.kicked || 0)}</span></div>
+      </div>` : ''}
+      <div class="hm-sec"><h4><span>◇ ADMINS</span><span>${admins.length}</span></h4>
+        ${admins.map((m) => `<div class="hm-kv" data-member-id="${esc(m.id)}" style="cursor:pointer"><b>${esc(m.name || ('+' + m.number))}</b><span>${m.isSuperAdmin ? '👑 مالك' : '🛡 مشرف'}</span></div>`).join('') || '<div class="hm-empty">لا مشرفين ظاهرين</div>'}
+      </div>
+      <div class="hm-sec"><h4><span>◇ MEMBERS</span><span>${esc(profile.memberCount || 0)}</span></h4>${memberRows}</div>
+      ${profile.inviteLink ? `<div class="hm-sec"><h4><span>◇ INVITE</span><span>رابط الدعوة</span></h4><div class="hm-about" style="direction:ltr;text-align:left">${esc(profile.inviteLink)}</div></div>` : ''}
+      <div class="hm-msg" id="hck-group-msg"></div>`;
+  }
+
+  function groupProfileActions(profile) {
+    return `
+      <button class="hm-btn acid" data-act="invite">🔗 ${profile.inviteLink ? 'انسخ رابط الدعوة' : 'اجلب رابط الدعوة'}</button>
+      <button class="hm-btn" data-act="rename">✏️ غيّر اسم المجموعة</button>
+      <button class="hm-btn" data-act="desc">📝 عدّل الوصف</button>
+      <button class="hm-btn" data-act="refresh">↻ تحديث البيانات</button>
+      <button class="hm-btn" data-act="guard-open">🛡 إعدادات الحماية الكاملة</button>
+      <button class="hm-btn kick" data-act="leave">🚪 مغادرة المجموعة</button>`;
+  }
+
+  async function toggleGroupOption(node, profile) {
+    const key = String(node.dataset.toggle || '');
+    if (!key) return;
+    const on = !node.classList.contains('on');
+    if (key.startsWith('guard.')) {
+      const field = key.slice(6);
+      node.classList.toggle('on', on);
+      try {
+        const out = await api('/api/wa/chat/group/action', { jid: state.jid, action: 'guard', phoneNumber: state.phoneNumber, patch: { [field]: on } });
+        sheetMsg(out.message || '✅ تم', 'ok', 'hck-group-msg');
+      } catch (error) { node.classList.toggle('on', !on); sheetMsg('❌ ' + error.message, 'err', 'hck-group-msg'); }
+      return;
+    }
+    node.classList.toggle('on', on);
+    try {
+      const out = await api('/api/wa/chat/group/action', { jid: state.jid, action: 'settings', phoneNumber: state.phoneNumber, [key]: on });
+      sheetMsg(out.message || '✅ تم تحديث الخيار', 'ok', 'hck-group-msg');
+    } catch (error) {
+      node.classList.toggle('on', !on);
+      sheetMsg('❌ ' + error.message, 'err', 'hck-group-msg');
+    }
+  }
+
+  async function groupProfileAction(action, button, profile) {
+    if (action === 'invite') {
+      if (profile?.inviteLink) { try { await navigator.clipboard.writeText(profile.inviteLink); sheetMsg('✅ نُسخ رابط الدعوة', 'ok', 'hck-group-msg'); } catch { sheetMsg('🔗 ' + profile.inviteLink, 'ok', 'hck-group-msg'); } return; }
+      try {
+        const out = await api('/api/wa/chat/group/action', { jid: state.jid, action: 'revoke-invite', phoneNumber: state.phoneNumber });
+        sheetMsg(out.inviteLink ? '🔗 ' + out.inviteLink : '✅ تم', 'ok', 'hck-group-msg');
+      } catch (error) { sheetMsg('❌ ' + error.message, 'err', 'hck-group-msg'); }
+      return;
+    }
+    if (action === 'refresh') { closeGroupSheet(); openGroupProfile(); return; }
+    if (action === 'guard-open') {
+      closeGroupSheet();
+      if (window.GroupGuardUI && window.GroupGuardUI.openFor) window.GroupGuardUI.openFor(state.jid);
+      else toast('إعدادات الحماية الكاملة في تبويب المجموعات');
+      return;
+    }
+    if (action === 'leave') {
+      if (!window.confirm('مغادرة المجموعة نهائياً؟')) return;
+      try {
+        await api('/api/wa/chat/group/action', { jid: state.jid, action: 'leave', phoneNumber: state.phoneNumber });
+        sheetMsg('✅ خرجت من المجموعة', 'ok', 'hck-group-msg');
+        setTimeout(close, 900);
+      } catch (error) { sheetMsg('❌ ' + error.message, 'err', 'hck-group-msg'); }
+      return;
+    }
+    if (action === 'rename' || action === 'desc') {
+      const isName = action === 'rename';
+      const current = isName ? (profile?.name || state.name || '') : (profile?.description || '');
+      const value = window.prompt(isName ? 'اسم المجموعة الجديد:' : 'وصف المجموعة الجديد:', current);
+      if (value == null || !String(value).trim()) return;
+      button.disabled = true;
+      try {
+        const out = await api('/api/wa/chat/group/action', { jid: state.jid, action: isName ? 'subject' : 'description', phoneNumber: state.phoneNumber, subject: String(value), description: String(value) });
+        sheetMsg(out.message || '✅ تم', 'ok', 'hck-group-msg');
+        if (isName) { state.name = String(value).trim(); const title = q('#hck-title b'); if (title) title.textContent = state.name; }
+      } catch (error) { sheetMsg('❌ ' + error.message, 'err', 'hck-group-msg'); }
+      finally { button.disabled = false; }
+    }
+  }
+
   async function openMemberSheet(message) {
     // [CHATS v8.58.0] في المحادثة الفردية تُفتح بطاقة الشخص (اسم/بروفايل/تنزيل/إخفاء)
     if (state.kind === 'direct') {
@@ -522,10 +853,26 @@
     if (!map || typeof map !== 'object') return;
     Object.assign(state.receipts, map);
   }
+  // [FAST v8.59.0] أي رسالة تصل تُحدّث قائمة قسم الشات فوراً بدل انتظار
+  // المؤقّت الدوري (30 ثانية) — وهو السبب الأكبر في إحساس «الرسائل بطيئة».
+  let _listRefreshTimer = null;
+  function pokeChatsList() {
+    try {
+      if (!window.ChatsUI || typeof window.ChatsUI.refresh !== 'function') return;
+      if (_listRefreshTimer) return;
+      _listRefreshTimer = setTimeout(() => {
+        _listRefreshTimer = null;
+        try { window.ChatsUI.refresh(true); } catch { }
+      }, 400);
+    } catch { }
+  }
+
   function onIncoming(message) {
     if (!message || !message.id) return;
     if (message.jid && String(message.jid) !== state.jid) return;
     markLive();
+    pokeChatsList();
+    noteNewMessages([message]);
     const pending = state.messages.find((m) => m.pending && m.fromMe && m.text === message.text);
     if (pending) {
       state.pending.delete(pending.id);
@@ -537,9 +884,17 @@
     const index = state.messages.findIndex((m) => String(m.id) === String(message.id));
     if (index >= 0) {
       const current = state.messages[index];
-      const better = Number(message.ts || 0) >= Number(current.ts || 0);
-      state.messages.splice(index, 1, { ...current, ...message, ack: Math.max(Number(current.ack || 0), Number(message.ack || 0)) });
-      if (better) render(state.messages, true);
+      // [CHAT-INTERACT v8.59.0] التفاعلات و«حُذفت» لا تُفقد عند تحديث الرسالة،
+      // وإلا اختفى التفاعل بعد أي إيصال أو إعادة تحميل.
+      const reactions = (Array.isArray(message.reactions) && message.reactions.length)
+        ? message.reactions
+        : (current.reactions || []);
+      state.messages.splice(index, 1, {
+        ...current, ...message, reactions,
+        revoked: Boolean(message.revoked ?? current.revoked),
+        ack: Math.max(Number(current.ack || 0), Number(message.ack || 0)),
+      });
+      render(state.messages, true);
       return;
     }
     state.messages.push(message);
@@ -554,12 +909,29 @@
     if (message) { message.receipt = next; message.ack = Math.max(Number(message.ack || 0), Number(next.ack || 0)); render(state.messages, true); }
   }
   function onAck(payload) {
+    pokeChatsList();
     const message = state.messages.find((m) => String(m.id) === String(payload.id));
     if (message && Number(payload.ack) > Number(message.ack || 0)) {
       message.ack = Number(payload.ack);
       state.receipts[String(message.id)] = { ...(state.receipts[String(message.id)] || {}), ack: Number(payload.ack) };
       render(state.messages, true);
     }
+  }
+
+  // [FAST v8.59.0] علامة خفيفة للرسائل الجديدة (بلا صوت مزعج): تُظهر شارة في
+  // العنوان فقط عند وصول رسالة لم تكن ظاهرة، حتى لا يشعر المستخدم بالبطء.
+  function noteNewMessages(list) {
+    try {
+      let fresh = 0;
+      for (const message of list) {
+        if (!message?.id || state.seen.has(String(message.id))) continue;
+        state.seen.add(String(message.id));
+        if (!message.fromMe) fresh += 1;
+      }
+      if (state.seen.size > 1200) state.seen.clear();
+      if (!fresh || typeof document === 'undefined' || document.hidden) return;
+      setNote('🟢 ' + fresh + ' رسالة جديدة وصلت الآن', 'ok');
+    } catch { }
   }
 
   function closeStream(clearTimer) {
@@ -587,7 +959,13 @@
       if (Number(out.cursor || 0) > state.cursor) state.cursor = Number(out.cursor);
       mergeReceipts(out.receipts);
       const incoming = out.messages || [];
-      if (incoming.length) { render(mergeLists(state.messages.filter((m) => !m.pending), incoming), true); markLive(); }
+      if (incoming.length) {
+        render(mergeLists(state.messages.filter((m) => !m.pending), incoming), true);
+        markLive();
+        pokeChatsList();
+        // [FAST v8.59.0] الرسائل التي ظهرت توّاً فقط (لا وميض للقائمة)
+        noteNewMessages(incoming);
+      }
     } catch { setState('سجل فقط', 'bad'); }
   }
 
@@ -607,6 +985,7 @@
         for (const item of events) {
           if (item.seq) state.cursor = Math.max(state.cursor, Number(item.seq));
           if (item.type === 'message') onIncoming(item.message);
+          else if (item.type === 'update') onIncoming(item.message);
           else if (item.type === 'ack') onAck(item);
           else if (item.type === 'receipt') onReceipt(item);
         }
@@ -627,13 +1006,15 @@
       if (!state.jid || document.hidden) return;
       const idle = Date.now() - (state.lastEventAt || 0);
       const open = Boolean(state.es && state.es.readyState === 1);
-      if (open && idle < 12000) return;
-      if (!open && idle > 4500) startLongPoll();
-      if (open && idle > 16000) startLongPoll();
-      if (Date.now() - (state.lastCatch || 0) < 4000) return;
+      // [FAST v8.59.0] الشبكة صارت أسرع: نعتبر البث ميتاً بعد 7 ثوانٍ صمت
+      // بدل 12، ونسأل عن الفارق كل 2.5 ثانية بدل 4.
+      if (open && idle < 7000) return;
+      if (!open && idle > 2500) startLongPoll();
+      if (open && idle > 9000) startLongPoll();
+      if (Date.now() - (state.lastCatch || 0) < 2500) return;
       state.lastCatch = Date.now();
       catchUp();
-    }, 2200);
+    }, 1500);
     try { state.watchdog.unref?.(); } catch { }
   }
 
@@ -641,7 +1022,7 @@
     if (!state.jid) return;
     closeStream(false);
     const generation = state.streamGeneration;
-    const query = new URLSearchParams({ jid: state.jid, retry: '1200' });
+    const query = new URLSearchParams({ jid: state.jid, retry: '600' });
     if (state.cursor) query.set('since', String(state.cursor));
     if (state.phoneNumber) query.set('phoneNumber', state.phoneNumber);
     if (tokenOf()) query.set('token', tokenOf());
@@ -662,6 +1043,7 @@
       markLive();
       if (data.seq) state.cursor = Math.max(state.cursor, Number(data.seq));
       if (data.type === 'message') onIncoming(data.message);
+      else if (data.type === 'update') onIncoming(data.message);
       else if (data.type === 'ack') onAck(data);
       else if (data.type === 'receipt') onReceipt(data);
       else if (data.type === 'hello' && !state.cursor && data.cursor) state.cursor = Number(data.cursor) || 0;
@@ -683,7 +1065,13 @@
       const key = String(item.id);
       const old = map.get(key);
       if (!old) { map.set(key, item); return; }
-      map.set(key, { ...old, ...item, ack: Math.max(Number(old.ack || 0), Number(item.ack || 0)) });
+      map.set(key, {
+        ...old, ...item,
+        // التفاعلات و«حُذفت» تبقى حتى لو جاء السجل بلا هذه الحقول
+        reactions: (Array.isArray(item.reactions) && item.reactions.length) ? item.reactions : (old.reactions || []),
+        revoked: Boolean(item.revoked ?? old.revoked),
+        ack: Math.max(Number(old.ack || 0), Number(item.ack || 0)),
+      });
     };
     (current || []).forEach(put);
     (incoming || []).forEach(put);
@@ -891,8 +1279,20 @@
     </div>`;
     document.body.appendChild(bg);
     el('hck-close').onclick = close;
-    el('hck-settings').onclick = () => { if (window.ChatsUI && window.ChatsUI.openSettings) window.ChatsUI.openSettings(state.jid); };
-    el('hck-title').onclick = () => { if (state.kind === 'direct' && window.ChatsUI && window.ChatsUI.openSettings) window.ChatsUI.openSettings(state.jid); };
+    el('hck-settings').onclick = () => {
+      if (state.kind === 'direct' && window.ChatsUI && window.ChatsUI.openSettings) window.ChatsUI.openSettings(state.jid);
+      else openGroupProfile();
+    };
+    // [GROUP-PROFILE v8.59.0] الضغط على الاسم أو على الصورة فوق «الهيك» يفتح
+    // بروفايل المجموعة وخياراتها (وفي الفردي يفتح إعدادات الشخص).
+    el('hck-title').onclick = () => {
+      if (state.kind === 'direct') { if (window.ChatsUI && window.ChatsUI.openSettings) window.ChatsUI.openSettings(state.jid); }
+      else openGroupProfile();
+    };
+    el('hck-av').onclick = () => {
+      if (state.kind === 'direct') { if (window.ChatsUI && window.ChatsUI.openSettings) window.ChatsUI.openSettings(state.jid); }
+      else openGroupProfile();
+    };
     el('hck-reload').onclick = () => load(true);
     el('hck-test').onclick = () => selftest(true);
     el('hck-replycancel').onclick = () => setReply(null);
@@ -915,11 +1315,33 @@
     try {
       document.addEventListener('keydown', (event) => {
         if (event.key !== 'Escape') return;
+        const groupSheet = el('hck-group');
+        if (groupSheet?.classList?.contains('open')) { event.preventDefault(); closeGroupSheet(); return; }
         const sheet = el('hck-member');
         if (sheet?.classList?.contains('open')) { event.preventDefault(); closeMemberSheet(); }
         else if (el('hck-bg')) { event.preventDefault(); close(); }
       }, true);
     } catch { }
+  }
+
+  // [GROUP-PROFILE v8.59.0] صورة المجموعة (أو الشخص) في الرأس فوق «الهيك».
+  // الجمجمة تبقى احتياطاً فقط عند غياب الصورة أو فشل تحميلها.
+  function paintAvatar(isDirect) {
+    const avatar = el('hck-av');
+    if (!avatar) return;
+    const jid = state.jid;
+    const key = (isDirect ? 'dm:' : 'group:') + jid;
+    if (state.avatarKey === key) return;
+    state.avatarKey = key;
+    avatar.textContent = '☠';
+    const pic = (isDirect ? '/api/wa/chats/pic?jid=' : '/api/wa/chat/group/pic?jid=') + encodeURIComponent(jid) +
+      '&token=' + encodeURIComponent(tokenOf()) + '&v=' + Date.now() + (state.phoneNumber ? '&phoneNumber=' + encodeURIComponent(state.phoneNumber) : '');
+    if (typeof Image !== 'function') return;
+    const image = new Image();
+    image.alt = 'بروفايل';
+    image.onload = () => { try { if (state.jid === jid) { avatar.textContent = ''; avatar.appendChild(image); } } catch { } };
+    image.onerror = () => { try { if (state.jid === jid) avatar.textContent = '☠'; } catch { } };
+    image.src = pic;
   }
 
   function open(first = {}, nameArg, phoneArg) {
@@ -947,19 +1369,7 @@
     const sub = el('hck-sub');
     const number = String(state.jid).split('@')[0] || '';
     if (sub) sub.textContent = (isDirect ? '// DM · +' + number : '// ' + state.jid) + (state.phoneNumber && !isDirect ? ' · +' + state.phoneNumber : '');
-    const avatar = el('hck-av');
-    if (avatar) {
-      if (isDirect) {
-        const pic = '/api/wa/chats/pic?jid=' + encodeURIComponent(state.jid) + '&token=' + encodeURIComponent(tokenOf()) + '&v=' + Date.now();
-        avatar.textContent = '☠';
-        if (typeof Image === 'function') {
-          const profileImg = new Image();
-          profileImg.alt = 'بروفايل';
-          profileImg.onload = () => { try { avatar.textContent = ''; avatar.appendChild(profileImg); } catch { } };
-          profileImg.src = pic;
-        }
-      } else { avatar.textContent = '☠'; }
-    }
+    paintAvatar(isDirect);
     const settingsBtn = el('hck-settings');
     if (settingsBtn) settingsBtn.style.display = isDirect ? '' : 'none';
     const find = el('hck-find');
@@ -986,7 +1396,15 @@
     state.kind = 'group';
     state.messages = [];
     state.pending.clear();
+    state.avatarKey = '';
+    state.groupProfile = null;
+    state.seen.clear();
+    closeReactionSheet();
   }
 
-  window.ChatUI = { open, close, load, openMemberSheet, setFilter: (value) => { state.filter = String(value || '').toLowerCase(); render(state.messages, true); } };
+  window.ChatUI = {
+    open, close, load, openMemberSheet, openGroupProfile,
+    react: (message, emoji) => (emoji ? sendReaction(message, emoji) : openReactionSheet(message)),
+    setFilter: (value) => { state.filter = String(value || '').toLowerCase(); render(state.messages, true); },
+  };
 })();

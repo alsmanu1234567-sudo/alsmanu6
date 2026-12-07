@@ -6,6 +6,7 @@
 // الرسالة في السجل فوراً كي تظهر في القسم الجديد.
 // ═══════════════════════════════════════════════════════════════════════════════
 import { sockForUid as liveSockForUid } from "./live-socks.mjs";
+import { resolveChatSockSync, socketUsable } from "./chat-sockets.mjs";
 
 const COOLDOWN_MS = 700;
 const lastSend = new Map(); // `${uid}|${jid}` → ts
@@ -24,14 +25,53 @@ export function isDirectJid(jid) {
   return /@s\.whatsapp\.net$/i.test(String(jid || ""));
 }
 
-/** يحلّ سوكت الإرسال لمحادثة فردية: سجل المحادثة أولاً، ثم آخر سوكت حيّ. */
+/** يحلّ سوكت الإرسال لمحادثة فردية.
+ *  [CHATS v8.59.0] صار يجرّب: سجل المحادثة ⇒ السوكت الحيّ ⇒ سجل أرقام forward
+ *  (عبر chat-sockets) لأن الأول وحده يكون فارغاً بعد إعادة التشغيل فيرمي
+ *  «واتساب غير متصل» رغم أن الرقم متصل فعلاً. */
 export function resolveDirectSock(uid, jid) {
   try {
-    const store = chatLog();
-    const fromLog = store?.sockFor?.(uid, jid);
-    if (fromLog) return fromLog;
+    const fromLog = chatLog()?.sockFor?.(uid, jid);
+    if (socketUsable(fromLog)) return fromLog;
   } catch { }
-  return liveSockForUid(uid);
+  const live = liveSockForUid(uid);
+  if (socketUsable(live)) return live;
+  return resolveChatSockSync(uid, jid);
+}
+
+/** نسخة غير متزامنة تبحث أيضاً في سجل أرقام forward.mjs (أبطأ لكنها أوسع). */
+export async function resolveDirectSockAsync(uid, jid, options = {}) {
+  const quick = resolveDirectSock(uid, jid);
+  if (quick) return quick;
+  try {
+    const { resolveChatSock } = await import("./chat-sockets.mjs");
+    return await resolveChatSock(uid, jid, options);
+  } catch { return null; }
+}
+
+/** [CHAT-INTERACT v8.59.0] تفاعل على رسالة موجودة (فردي أو مجموعة). */
+export async function sendReaction({ uid, jid, messageId, emoji, fromMe = false, participant = null, sock = null } = {}) {
+  const chatJid = String(jid || "").trim();
+  const targetId = String(messageId || "").trim();
+  const text = String(emoji || "").trim();
+  if (!chatJid) throw new Error("معرّف المحادثة غير صالح");
+  if (!targetId) throw new Error("لم تُحدَّد الرسالة");
+  if (!text) throw new Error("اختر تفاعلاً أولاً");
+  const socket = sock || resolveDirectSock(uid, chatJid);
+  if (!socket?.sendMessage) throw new Error("واتساب غير متصل — لا يوجد سوكت حيّ لهذا الحساب");
+  const key = {
+    remoteJid: chatJid,
+    id: targetId,
+    fromMe: Boolean(fromMe),
+    ...(participant ? { participant: String(participant) } : {}),
+  };
+  // نفس التفاعل مرتين = إزالة (سلوك واتساب)
+  const sent = await socket.sendMessage(chatJid, { react: { text, key } });
+  try {
+    const store = await chatLogModule();
+    store?.setReaction?.(uid, chatJid, targetId, { emoji: text, sender: "me", fromMe: true });
+  } catch { }
+  return { ok: true, id: targetId, emoji: text, key: sent?.key || null };
 }
 
 function guardCooldown(uid, jid) {

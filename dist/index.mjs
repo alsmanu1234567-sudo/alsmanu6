@@ -62,6 +62,7 @@ import * as _viewOnceMod from './lib/view-once.mjs';      // [VIEW-ONCE v8.37.0]
 import * as _rcStoreMod from './lib/react-copy-store.mjs'; // [VIEW-ONCE v8.37.0] تخزين الوسائط على القرص
 import * as _waMediaMod from './lib/wa-media.mjs';         // [VIEW-ONCE v8.37.0] تنزيل ذاتي بلا مكتبة
 import * as _chatLogMod from './lib/chat-log.mjs';          // [GROUP-CHAT v8.39.0] سجل رسائل للمحادثة في الويب آب
+import * as _chatInteractMod from "./lib/chat-interact.mjs"; // CHAT_INTERACT_V1 تفاعل/حذف-لدي
 import * as _autoJoinRT from "../services/wa-auto-join-runtime.mjs"; // AUTO_JOIN_PATCH_V1 الانضمام التلقائي للمجموعات
 import * as _receiptsMod from "./lib/receipts.mjs"; // RECEIPTS_WIRE_V1 علامات صح حقيقية من واتساب
 import * as _liveSocksMod from "./lib/live-socks.mjs"; // CHATS_WIRE_V1 سوكتات حيّة للمحادثات الفردية
@@ -296350,7 +296351,10 @@ function registerMessageHandler(sock, userId) {
       on("messages.update", (updates = []) => {
         for (const u of updates || []) {
           const id = u?.key?.id, jid = u?.key?.remoteJid, st = u?.update?.status;
-          if (!id || !jid || typeof st !== "number") continue;
+          if (!id || !jid) continue;
+          // [CHAT_INTERACT_V1] تفاعل أو «حذف-لدي» يصل هنا بلا status
+          try { _chatInteractMod.applyIncomingUpdate(String(userId), jid, u); } catch {}
+          if (typeof st !== "number") continue;
           try { _chatLogMod.setAck(String(userId), jid, id, st); } catch {}
         }
       });
@@ -296375,6 +296379,8 @@ function registerMessageHandler(sock, userId) {
         _tapPush({ ts: Date.now(), type, jid, id, keys: Object.keys(m.message || {}).slice(0, 6), hasMessage, vo: scan ? `${scan.kind}${scan.viewOnce ? "/vo" : ""}${scan.hasMediaKey ? "+key" : ""}${scan.hasUrl ? "+url" : ""}` : signal ? "stub" : null });
         // سجل حتى الـstub الذي لا يحمل message؛ هذه أدلة استلام وليست حكماً
         // بأن الوسائط لم تصل، وتمنع تشخيص not-seen قبل أوانه.
+        // [CHAT_INTERACT_V1] التفاعل/الحذف-لدي لا يُسجَّلان كرسائل فارغة
+        try { if (_chatInteractMod.isInteractionOnly(m?.message)) continue; } catch { }
         try { _chatLogMod.recordMessage(uid, jid, m, { sock: tapSock || sock, groupName: _voGroupSubject(uid, jid) }); } catch { }
         if (hasMessage) {
           try { _rcStoreMod.saveMessage(uid, jid, m.key, m.message); } catch { }
@@ -296409,6 +296415,10 @@ function registerMessageHandler(sock, userId) {
           const signal = _isViewOnceIngress(m);
           _tapPush({ ts: Date.now(), type, jid, id, keys, hasMessage, vo: scan ? `${scan.kind}${scan.viewOnce ? "/vo" : ""}${scan.hasMediaKey ? "+key" : ""}${scan.hasUrl ? "+url" : ""}` : signal ? "stub" : null });
           // ① سجل المحادثة: كل رسالة — بما فيها placeholder/stub
+          // [CHAT_INTERACT_V1] التفاعل/الحذف-لدي ليسا رسالة: يُطبَّقان على صاحبها
+          try {
+            if (_chatInteractMod.applyIncomingMessage(String(userId), jid, m)) continue;
+          } catch { }
           try { _chatLogMod.recordMessage(userId, jid, m, { sock, groupName: _voGroupSubject(userId, jid) }); } catch { }
           // ② [AUTO-JOIN v8.56.0] روابط الدعوة: الرسائل الجديدة فقط (notify).
           //    append = مزامنة تاريخ ⇒ لا انضمام لروابط قديمة.

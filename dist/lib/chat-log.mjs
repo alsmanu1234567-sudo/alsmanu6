@@ -236,6 +236,106 @@ function contextInfoOf(message) {
   return visit(message?.message || message);
 }
 
+// ═══════════════════════════════════════════════════════════════════════════
+// [CHAT-INTERACT v8.59.0] لماذا كانت تصل «رسالة فارغة» عند أي تفاعل أو حذف؟
+// لأن reactionMessage وprotocolMessage كانا يُسجَّلان كرسائل مستقلة بلا نص.
+// الآن: التفاعل يُطبَّق على الرسالة الأصلية، و«حذف-لدي» يترك علامة داخل رسالة
+// صاحبها بدل أن يمسحها، وأي مسار آخر يبقى نظامياً صريحاً لا فقاعة فارغة.
+// ═══════════════════════════════════════════════════════════════════════════
+const MAX_REACTIONS = 12;
+
+/** يستخرج عقدة التفاعل من أي غلاف (ephemeral/viewOnce/deviceSent…). */
+export function reactionNodeOf(message, depth = 0) {
+  try {
+    if (!message || typeof message !== "object" || depth > 4) return null;
+    const node = message.reactionMessage;
+    if (node && typeof node === "object" && node.key && node.text !== undefined) return node;
+    for (const w of WRAPPERS) {
+      if (message[w]?.message) {
+        const hit = reactionNodeOf(message[w].message, depth + 1);
+        if (hit) return hit;
+      }
+    }
+  } catch { }
+  return null;
+}
+
+/** يستخرج «حذف-لدي» (REVOKE) من أي غلاف. type=0 في بروتوكول واتساب. */
+export function revocationOf(message, depth = 0) {
+  try {
+    if (!message || typeof message !== "object" || depth > 4) return null;
+    const p = message.protocolMessage;
+    if (p && p.key?.id && (p.type === 0 || p.type === "REVOKE" || p.type === "revoke")) {
+      return { targetId: String(p.key.id), at: Number(p.timestamp) > 0 ? Number(p.timestamp) * 1000 : Date.now() };
+    }
+    for (const w of WRAPPERS) {
+      if (message[w]?.message) {
+        const hit = revocationOf(message[w].message, depth + 1);
+        if (hit) return hit;
+      }
+    }
+  } catch { }
+  return null;
+}
+
+/** يضيف/يحدّث تفاعلاً لصاحب واحد (كل شخص تفاعل واحد لكل رسالة، كواتساب). */
+function applyReaction(chat, targetId, { emoji, sender, name, fromMe, at }) {
+  const entry = (chat.msgs || []).find((x) => x.id === String(targetId));
+  if (!entry) return false;
+  const who = String(sender || (fromMe ? "me" : ""));
+  const list = Array.isArray(entry.reactions) ? entry.reactions.filter((r) => String(r.sender || "") !== who) : [];
+  const text = String(emoji || "").trim();
+  if (text) list.push({ emoji: text.slice(0, 8), sender: who, name: name || null, fromMe: Boolean(fromMe), at: at || Date.now() });
+  entry.reactions = list.slice(-MAX_REACTIONS);
+  entry.reactionsAt = Date.now();
+  return true;
+}
+
+/** حذف-لدي: نُبقي الرسالة في مكانها ونضع علامة «حُذفت» داخل فقاعة صاحبها. */
+function applyRevocation(chat, targetId, at) {
+  const entry = (chat.msgs || []).find((x) => x.id === String(targetId));
+  if (!entry) return false;
+  entry.revoked = true;
+  entry.revokedAt = Number(at) || Date.now();
+  // لا نُبقي النص الأصلي ظاهراً في الويب (نفس سلوك واتساب)
+  entry.text = "";
+  entry.thumb = null;
+  entry.hasMedia = false;
+  return true;
+}
+
+/** يطبّق عقدة بروتوكول (تفاعل/حذف) على سجل محادثة واحد. */
+function applyProtocolNode(chat, node) {
+  if (!chat) return null;
+  try {
+    const reaction = reactionNodeOf(node);
+    if (reaction) {
+      const key = reaction.key || {};
+      const applied = applyReaction(chat, String(key.id || ""), {
+        emoji: typeof reaction.text === "string" ? reaction.text : "",
+        sender: key.participant || key.remoteJid || "",
+        name: null,
+        fromMe: Boolean(key.fromMe),
+        at: Date.now(),
+      });
+      return applied ? { kind: "reaction", id: String(key.id) } : null;
+    }
+    const revoke = revocationOf(node);
+    if (revoke) {
+      const applied = applyRevocation(chat, revoke.targetId, revoke.at);
+      return applied ? { kind: "revoke", id: revoke.targetId } : null;
+    }
+  } catch { }
+  return null;
+}
+
+function emitEntryUpdate(uid, jid, entry) {
+  try {
+    const { raw: _r, ...pub } = entry;
+    chatEvents.emit("entry", { uid: canonUid(uid), jid, entry: { ...pub, time: fmtTime(pub.ts || 0), updated: true } });
+  } catch { }
+}
+
 function entryFor(jid, msg, { sock = null, groupName = null, tsOverride = null } = {}) {
   const id = String(msg?.key?.id || "");
   const chatJid = canonJid(jid || msg?.key?.remoteJid || "");
@@ -250,6 +350,9 @@ function entryFor(jid, msg, { sock = null, groupName = null, tsOverride = null }
   return {
     id,
     jid: chatJid,
+    // [CHAT-INTERACT v8.59.0] مفتاح صاحب الرسالة = ما يُستخدم لدائرة البروفايل
+    // والمحادثة الفردية. كان فارغاً فيعضّ على مفتاح الردّ فيبدو الاسم ميتاً.
+    senderKey: msg?.key?.participant || chatJid,
     rawKeys: Object.keys(rawMessage || {}).slice(0, 6),
     ts,
     fromMe: Boolean(msg?.key?.fromMe),
@@ -270,6 +373,9 @@ function entryFor(jid, msg, { sock = null, groupName = null, tsOverride = null }
       (["image", "video", "audio", "ptt", "sticker", "document"].includes(cls.type) &&
         (node?.mimetype || node?.fileLength || node?.fileName))
     ),
+    reactions: [],
+    revoked: false,
+    revokedAt: null,
     replyTo: ctx?.quotedMessageId || ctx?.stanzaId || null,
     replyPreview: ctx?.quotedMessage ? (textOf(ctx.quotedMessage) || classifyMessage(ctx.quotedMessage).type) : null,
     // 0 لا شيء · 1 أُرسلت · 2 وصلت · 3 قُرئت · 4 شُغّلت
@@ -289,17 +395,35 @@ export function recordMessage(uid, jid, msg, { sock = null, groupName = null } =
     if (!uid || !chatJid || !msg?.key?.id) return false;
     const map = bucket(uid);
     let chat = map.get(chatJid);
+    // [CHAT-INTERACT v8.59.0] التفاعل والحذف-لدي ليسا رسائل جديدة: يُطبَّقان على
+    // رسالة صاحبها داخل المحادثة نفسها. قبل هذا كان كل تفاعل/حذف يُنشئ فقاعة
+    // فارغة («رسالة بلا نص») لأن السجل يسجّل كل ما يصل من واتساب.
+    const rawMessage = msg?.message || {};
+    const protocol = applyProtocolNode(chat, rawMessage);
+    if (protocol) {
+      const target = (chat.msgs || []).find((x) => x.id === protocol.id);
+      if (target) emitEntryUpdate(uid, chatJid, target);
+      return true;
+    }
+    if (!chat && (reactionNodeOf(rawMessage) || revocationOf(rawMessage))) return false;
     if (!chat) {
-      chat = { name: groupName || null, number: null, sock, msgs: [] };
+      chat = { name: groupName || null, number: null, sock, socks: new Map(), msgs: [] };
       map.set(chatJid, chat);
     }
     if (groupName) chat.name = groupName;
     if (sock) {
       chat.sock = sock;
+      // [CHATS v8.59.0] تعدد الأرقام: كل رقم يبقى محفوظاً بسوكته الخاص حتى
+      // يردّ على المجموعة/الشخص من نفس الرقم الذي وصلت منه الرسالة.
       try {
         const sid = sock?.user?.id || "";
         const num = String(sid).split(":")[0].split("@")[0];
-        if (num) chat.number = num;
+        if (num) {
+          chat.number = num;
+          if (!(chat.socks instanceof Map)) chat.socks = new Map();
+          chat.socks.set(num, sock);
+          if (chat.socks.size > 5) chat.socks.delete(chat.socks.keys().next().value);
+        }
       } catch { }
     }
     const id = String(msg.key.id);
@@ -362,6 +486,37 @@ export function setAck(uid, jid, id, ack) {
   } catch { return false; }
 }
 
+/** [CHAT-INTERACT v8.59.0] تفاعل مباشر على رسالة (يُطبَّق فوراً على السجل). */
+export function setReaction(uid, jid, targetId, { emoji = "", sender = "", name = null, fromMe = false } = {}) {
+  try {
+    const chatJid = canonJid(jid);
+    const chat = bucket(uid).get(chatJid);
+    if (!chat || !targetId) return false;
+    if (!applyReaction(chat, String(targetId), { emoji, sender, name, fromMe, at: Date.now() })) return false;
+    const entry = chat.msgs.find((x) => x.id === String(targetId));
+    if (entry) emitEntryUpdate(uid, chatJid, entry);
+    return true;
+  } catch { return false; }
+}
+
+/** [CHAT-INTERACT v8.59.0] «حُذفت» تبقى مكان الرسالة عند صاحبها بدل مسحها. */
+export function noteRevoked(uid, jid, targetId, at = Date.now()) {
+  try {
+    const chatJid = canonJid(jid);
+    const chat = bucket(uid).get(chatJid);
+    if (!chat || !targetId) return false;
+    if (!applyRevocation(chat, String(targetId), at)) return false;
+    const entry = chat.msgs.find((x) => x.id === String(targetId));
+    if (entry) emitEntryUpdate(uid, chatJid, entry);
+    return true;
+  } catch { return false; }
+}
+
+/** آخر تفاعل لكل شخص على رسالة (للاختبار والعرض المختصر). */
+export function reactionsOf(entry) {
+  return Array.isArray(entry?.reactions) ? entry.reactions : [];
+}
+
 /** كل محادثات مستخدم (للبثّ الاختياري). */
 export function chatsOf(uid) {
   try { return [...bucket(uid).keys()]; } catch { return []; }
@@ -386,9 +541,22 @@ export function groupInfo(uid, jid) {
   } catch { return { jid: canonJid(jid), name: null, phoneNumber: null, count: 0, sock: null }; }
 }
 
-/** السوكت الذي استقبل رسائل هذه المجموعة (لتنزيل الوسائط). */
-export function sockFor(uid, jid) {
-  try { return bucket(uid).get(canonJid(jid))?.sock || null; } catch { return null; }
+/** السوكت الذي استقبل رسائل هذه المجموعة (لتنزيل الوسائط).
+ *  [CHATS v8.59.0] يقبل رقم واتساب اختيارياً: عند تعدد الأرقام نُرجع سوكت
+ *  الرقم المطلوب بدل «آخر سوكت» (وإلا وصل الردّ من رقم آخر). */
+export function sockFor(uid, jid, phoneNumber = null) {
+  try {
+    const chat = bucket(uid).get(canonJid(jid));
+    if (!chat) return null;
+    const wanted = String(phoneNumber || "").replace(/[^0-9]/g, "");
+    if (wanted && chat.socks instanceof Map) {
+      for (const [num, sock] of chat.socks.entries()) {
+        if (String(num).replace(/[^0-9]/g, "") === wanted) return sock;
+      }
+      return null;
+    }
+    return chat.sock || null;
+  } catch { return null; }
 }
 
 /** كل المحادثات المسجّلة (للاختيار السريع). */
