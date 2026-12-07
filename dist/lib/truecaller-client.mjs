@@ -49,6 +49,74 @@ const TIMEOUT_MS = Number(process.env.TRUECALLER_TIMEOUT_MS) || 15000;
 function fileFor(uid) {
   return path.join(DIR, `${String(uid).replace(/[^\w.-]/g, "")}.json`);
 }
+/**
+ * [TRUECALLER v8.75.0] 🎯 السبب الجذري لفشل «لا يوجد اسم»:
+ * الويب آب يحفظ الجلسة بمعرّف داخلي (owner / web user)، والبوت يسأل بمعرّف آخر
+ * (رقم واتساب أو userId) ⇒ readState يُرجع جلسة فارغة ⇒ تروكولر «غير مربوط»
+ * ⇒ البوت يقول «لا يوجد اسم في أي مصدر» رغم أن الربط سليم تماماً.
+ * الحل: نبحث عن أي جلسة صالحة إذا لم تُوجد جلسة بهذا المعرّف بالذات،
+ * ونُرجع مصدر الاختيار للمستخدم حتى يعرف أي حساب استُعمل.
+ */
+function listSessionFiles() {
+  try {
+    if (!fs.existsSync(DIR)) return [];
+    return fs.readdirSync(DIR)
+      .filter((f) => f.endsWith(".json"))
+      .map((f) => {
+        const full = path.join(DIR, f);
+        try {
+          const raw = JSON.parse(fs.readFileSync(full, "utf8"));
+          if (!raw || typeof raw !== "object" || !raw.token) return null;
+          // [v8.75.0] تروكولر يُصدر JWT دائماً. أي توكن ليس JWT ثلاثي = توكن وهمي
+          // من اختبارات قديمة، ولا يجب أن يُختار كجلسة (كان يسبب «لا يوجد اسم»).
+          const parts = String(raw.token).split(".");
+          let exp = 0, isJwt = parts.length === 3;
+          if (isJwt) {
+            try { exp = Number(JSON.parse(Buffer.from(parts[1] || "", "base64url").toString("utf8")).exp || 0); } catch { isJwt = false; }
+          }
+          const expMs = exp < 1e12 ? exp * 1000 : exp;
+          // التوقيع الحقيقي لتروكولر HMAC-SHA256 ⇒ ≈43 محرفاً base64url.
+          // أي توقيع قصير (مثل ".test") هو توكن اختباري ولا يجوز استخدامه.
+          const sig = String(parts[2] || "");
+          const sigOk = /^[A-Za-z0-9_-]{20,}$/.test(sig);
+          const id = f.replace(/\.json$/, "");
+          // ملفات الاختبار تُستبعد تماماً حتى لا تُختار أبداً
+          const testish = /^(ws|r[1-9]|ni-|tc-test|test|chk|probe|code-|fb-|x1|verify|searchtest|hon|hon2|live-sd)/i.test(id);
+          const valid = isJwt && sigOk && !testish && (!expMs || expMs > Date.now());
+          return { id, phone: String(raw.phone || ""), linkedAt: Number(raw.linkedAt) || 0, expMs, valid, isJwt, sigOk, testish, source: full };
+        } catch { return null; }
+      })
+      .filter(Boolean)
+      .sort((a, b) => Number(b.valid) - Number(a.valid) || b.linkedAt - a.linkedAt);
+  } catch { return []; }
+}
+
+/** الجلسة الفعّالة: بالمعرّف نفسه، وإلا أحدث جلسة صالحة (مع بيان المصدر). */
+export function resolveTruecallerSession(uid) {
+  const direct = readState(uid);
+  if (direct.token) return { state: direct, resolvedFrom: String(uid), fallback: false };
+  // [v8.75.0] المؤشّر أولاً: آخر جلسة ربطها المستخدم فعلياً (يُكتب عند كل ربط/استعادة)
+  try {
+    const pointer = JSON.parse(fs.readFileSync(path.join(DIR, "current.json"), "utf8"));
+    if (pointer?.uid) {
+      const st = readState(pointer.uid);
+      if (st.token) return { state: st, resolvedFrom: pointer.uid, fallback: true, pointed: true };
+    }
+  } catch { }
+  const sessions = listSessionFiles().filter((x) => x.valid);
+  if (!sessions.length) return { state: direct, resolvedFrom: "", fallback: false };
+  const best = sessions[0];
+  return { state: readState(best.id), resolvedFrom: best.id, fallback: true, candidates: sessions.length };
+}
+
+/** [v8.75.0] يسجّل الجلسة الحالية — يُستدعى بعد كل ربط/استعادة ناجحة. */
+export function markCurrentSession(uid) {
+  try {
+    fs.mkdirSync(DIR, { recursive: true });
+    fs.writeFileSync(path.join(DIR, "current.json"), JSON.stringify({ uid: String(uid), at: Date.now() }));
+  } catch { }
+}
+
 function readState(uid) {
   try {
     const parsed = JSON.parse(fs.readFileSync(fileFor(uid), "utf8"));
@@ -291,6 +359,7 @@ export async function verifyTruecallerCode(uid, rawCode, { fetchImpl = null } = 
     const accessToken = String(wj.accessToken || wj.token || wj.installationId || "");
     if (accessToken) {
       st.token = accessToken;
+  markCurrentSession(uid);
       st.phone = st.pending.phone;
       st.linkedAt = Date.now();
       st.pending = null;
@@ -327,6 +396,7 @@ export async function verifyTruecallerCode(uid, rawCode, { fetchImpl = null } = 
     return { ok: false, status: res.status, reason: "rejected", message: `${arabic}${provider && !/[\u0600-\u06FF]/.test(provider) ? ` — ${provider}` : ""}`, raw: json };
   }
   st.token = installationId;
+  markCurrentSession(uid);
   st.phone = st.pending.phone;
   st.linkedAt = Date.now();
   st.pending = null;
@@ -341,6 +411,8 @@ export function setTruecallerToken(uid, rawToken, { phone = "" } = {}) {
   if (!/^[A-Za-z0-9._~+/=-]+$/.test(token)) return { ok: false, message: "التوكن يحتوي محارف غير مسموحة" };
   const st = readState(uid);
   st.token = token;
+  markCurrentSession(uid);
+  markCurrentSession(uid);
   st.phone = String(phone || st.phone || "").slice(0, 20);
   st.linkedAt = Date.now();
   st.pending = null;
@@ -357,7 +429,9 @@ export function logoutTruecaller(uid) {
 
 // ── ③ البحث عن اسم ───────────────────────────────────────────────────────────
 export async function truecallerSearch(uid, rawDigits, { fetchImpl = null, iso = "" } = {}) {
-  const st = readState(uid);
+  // [v8.75.0] نستخدم الجلسة الفعّالة: بالمعرّف، أو أحدث جلسة صالحة إن اختلف المعرّف
+  const _resolved = resolveTruecallerSession(uid);
+  const st = _resolved.state;
   if (!st.token) return { ok: false, linked: false, reason: "not-linked", message: "حساب تروكولر غير مربوط" };
   const digits = normalizeDigits(rawDigits).replace(/\D/g, "");
   if (digits.length < 7) return { ok: false, linked: true, reason: "bad-number", message: "رقم غير صالح للبحث" };
@@ -374,6 +448,7 @@ export async function truecallerSearch(uid, rawDigits, { fetchImpl = null, iso =
   });
   const webJson = webRes.json || {};
   if (webJson && (webJson.name || webJson.id)) {
+    // (المصدر يُسجّل أدناه مع sessionFrom)
     const entry = {
       name: String(webJson.name || "").trim(),
       altName: webJson.altName ? String(webJson.altName).trim() : null,
@@ -386,7 +461,9 @@ export async function truecallerSearch(uid, rawDigits, { fetchImpl = null, iso =
       company: webJson.companyName || null,
       numberType: webJson.phones?.[0]?.numberType || null,
     };
-    const cacheKey = `${uid}|${digits}`;
+    // [v8.75.0] الكاش يُبنى على الرقم فقط (لا على المعرّف) حتى ينتفع كل المستخدمين،
+    // ولا يخزّن أبداً نتيجة «لا اسم» — فقط الأسماء الحقيقية.
+    const cacheKey = `name|${digits}`;
     try {
       cache.set(cacheKey, { at: Date.now(), entry });
       st.searches = (st.searches || 0) + 1;
@@ -401,6 +478,8 @@ export async function truecallerSearch(uid, rawDigits, { fetchImpl = null, iso =
       altName: entry.altName,
       source: "truecaller-web",
       via: "webapi-search-v2",
+      sessionFrom: _resolved.resolvedFrom || String(uid),
+      sessionFallback: Boolean(_resolved.fallback),
       score: entry.score,
       details: entry,
       cached: false,
@@ -414,6 +493,8 @@ export async function truecallerSearch(uid, rawDigits, { fetchImpl = null, iso =
     return {
       ok: true, linked: true, found: false, name: null, source: "truecaller-web",
       via: "webapi-search-v2", phone: `+${digits}`,
+      sessionFrom: _resolved.resolvedFrom || String(uid),
+      sessionFallback: Boolean(_resolved.fallback),
       message: "تروكولر لا يعرف اسماً لهذا الرقم",
       raw: webJson,
     };

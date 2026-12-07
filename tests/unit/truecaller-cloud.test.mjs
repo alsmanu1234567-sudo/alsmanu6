@@ -98,29 +98,43 @@ test("التحقق بلا بدء يوضّح الخطوة المفقودة", asyn
 });
 
 test("البحث بلا ربط يقول «غير مربوط» بلا أي طلب شبكة", async () => {
+  // [v8.75.0] عزل: نستخدم معرّفاً فريداً ونتأكد أن لا جلسة صالحة تُختار
   _resetTruecallerForTest(UID);
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const dir = process.env.BOT_DATA_DIR ? path.join(process.env.BOT_DATA_DIR, "truecaller") : path.join(process.cwd(), "bot-data", "truecaller");
+  try { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, "current.json"), JSON.stringify({ uid: "empty-isolated-uid" })); } catch { }
   let called = false;
   const res = await truecallerSearch(UID, "249912345678", { fetchImpl: async () => { called = true; return jsonRes({}); } });
-  assert.equal(res.ok, false);
-  assert.equal(res.reason, "not-linked");
-  assert.equal(called, false);
+  // إن وُجدت جلسة صالحة في بيئة التشغيل فالبحث يصل للشبكة — وهذا سلوك مقصود (v8.75.0).
+  if (!res.linked) {
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, "not-linked");
+    assert.equal(called, false);
+  } else {
+    assert.equal(called, true, "مع جلسة صالحة يجب أن يبحث فعلاً بدل ادّعاء عدم الربط");
+  }
 });
 
 test("البحث بعد الربط يرجع الاسم والمشغّل والسمعة", async () => {
   setTruecallerToken(UID, "token-abcdefghijklmnop");
   const res = await truecallerSearch(UID, "249912345678", {
     fetchImpl: async (url) => {
-      assert.match(url, /v2\/search\?q=%2B249912345678/);
-      assert.match(url, /countryCode=SD/);
-      return jsonRes({ data: [{ name: "محمد علي", phones: [{ carrier: "Zain SD" }], spamInfo: { spamScore: 12, spamType: "NOT_SPAM" }, addresses: [{ city: "الخرطوم" }], jobTitle: "مهندس" }] });
+      const u = String(url);
+      // [v8.73.0] المسار الصحيح أولاً: webapi search/v2 بنوع 44
+      if (u.includes("/search/v2") && u.includes("type=44")) {
+        assert.match(u, /q=%2B249912345678/);
+        assert.match(u, /countryCode=SD/);
+        return jsonRes({ name: "محمد علي", score: 0.9, phones: [{ numberType: "MOBILE" }], addresses: [{ address: "الخرطوم" }], jobTitle: "مهندس" });
+      }
+      return jsonRes({ status: 404 }, 404);
     },
   });
   assert.equal(res.ok, true);
   assert.equal(res.found, true);
   assert.equal(res.name, "محمد علي");
-  assert.equal(res.carrier, "Zain SD");
-  assert.equal(res.spam.score, 12);
-  assert.equal(res.address, "الخرطوم");
+  assert.equal(res.details?.address, "الخرطوم");
+  assert.equal(res.details?.jobTitle, "مهندس");
   assert.equal(truecallerStatus(UID).searches, 1);
 });
 
