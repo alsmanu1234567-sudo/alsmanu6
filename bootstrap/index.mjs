@@ -15,6 +15,7 @@ import { ensureYtDlp, ensureFfmpegStatic } from "../infrastructure/binary-manage
 import { spawnBot } from "../infrastructure/process-manager.mjs";
 import { ensureNodeCompatibility } from "./compat.mjs";
 import { applyPairingLifecyclePatch } from "./pairing-lifecycle.mjs";
+import { applyAutoJoinPatch } from "./auto-join.mjs";   // [AUTO-JOIN v8.56.0] توصيل محرّك الانضمام بالباندل
 import { startMemoryGuard, readMemoryLimitMb, heapFlagsForLimit } from "./memory-guard.mjs";
 import {
   getExternalDepsDir,
@@ -270,6 +271,15 @@ async function main() {
     else ok("دورة حياة pairing الرسمية مطبّقة مسبقاً");
   } catch (error) {
     throw new Error(`تعذر تطبيق إصلاح دورة حياة pairing: ${error.message}`);
+  }
+  // [AUTO-JOIN] محرّك الانضمام التلقائي كان مكتوباً ولا يستورده أحد ⇒ لا يعمل.
+  // نوصله بالباندل هنا (idempotent) قبل التشغيل بنفس نمط pairing.
+  try {
+    const autoJoinPatch = applyAutoJoinPatch(BASE_DIR);
+    if (autoJoinPatch.changed) ok("تم توصيل الانضمام التلقائي بمستمع الرسائل");
+    else ok("الانضمام التلقائي موصول مسبقاً");
+  } catch (error) {
+    wrn(`تعذّر توصيل الانضمام التلقائي: ${error.message}`);
   }
   // [NODE19-COMPAT] ترقيع توافق الباندل مع Node 18/19 تلقائياً قبل التشغيل
   try {

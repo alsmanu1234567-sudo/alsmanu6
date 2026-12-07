@@ -11,6 +11,7 @@ import { createZip, readZip } from "../services/zip-lite.mjs";
 // ═══════════════════════════════════════════════════════════════════
 import { userForToken, resolveUid, webappOpenWithoutToken, ownerUid, webappBaseUrl } from "./webapp-auth.mjs";
 import * as MemberCard from "./lib/member-card.mjs";
+import * as AutoJoinRT from "../services/wa-auto-join-runtime.mjs";   // [AUTO-JOIN v8.56.0] محرّك الانضمام + سوكت حيّ
 import { createLiveHub, makeSameBucket } from "./lib/chat-live.mjs";   // [LIVE-HUB v8.55.0] بثّ لا يضيع رسالة
 import * as TgSend from "./lib/tg-send.mjs";
 import {
@@ -789,6 +790,12 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   }));
 
   // ── [GROUP-CHAT v8.39.0] «فتح المحادثة»: عرض رسائل المجموعة بكل أنواعها + الردّ على أي رسالة ──
+  // [AUTO-JOIN v8.56.0] واجهة قسم الانضمام التلقائي (ملف عام يُقرأ وقت الطلب)
+  app.get("/auto-join-web.js", (_req, res) => {
+    res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+    res.setHeader("Cache-Control", "no-store");
+    res.end(readFileSync(fileURLToPath(new URL("../public/auto-join-web.js", import.meta.url))));
+  });
   app.get("/group-chat-web.js", (_req, res) => {
     res.setHeader("Content-Type", "application/javascript; charset=utf-8");
     res.setHeader("Cache-Control", "no-store");
@@ -1226,6 +1233,58 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     };
   }));
 
+  // ══════════ [AUTO-JOIN v8.56.0] قسم الانضمام التلقائي: إعدادات + معالجة + سجل ══════════
+  // المحرّك يعيش في services/wa-auto-join.mjs (سياسة + قرار + سجل)، وهذا القسم
+  // يعرضه ويمرّر إليه السوكت الحيّ الذي التقطه البوت من رسالة واردة.
+  app.get("/api/wa/auto-join/settings", guard(async (uid) => {
+    return AutoJoinRT.snapshot(uid);
+  }));
+
+  app.post("/api/wa/auto-join/settings", parseJson, guard(async (uid, req) => {
+    const body = req.body || {};
+    const patch = {};
+    if (body.enabled !== undefined) patch.enabled = body.enabled === true || body.enabled === "true";
+    if (body.dailyLimit !== undefined) patch.dailyLimit = Number(body.dailyLimit) || 0;
+    if (body.memberThreshold !== undefined) patch.memberThreshold = Number(body.memberThreshold) || 0;
+    if (body.requireJoinRequest !== undefined) patch.requireJoinRequest = body.requireJoinRequest === true || body.requireJoinRequest === "true";
+    if (body.notifyTelegram !== undefined) patch.notifyTelegram = body.notifyTelegram === true || body.notifyTelegram === "true";
+    AutoJoinRT.engine.saveAutoJoinSettings(uid, patch);
+    return { ok: true, ...AutoJoinRT.snapshot(uid) };
+  }));
+
+  // «انضم الآن»: نص يحتوي رابط دعوة أو رمزاً مباشراً
+  app.post("/api/wa/auto-join/process", parseJson, guard(async (uid, req) => {
+    const raw = String(req.body?.text || req.body?.code || "").trim();
+    if (!raw) throw new Error("ألصق رابط الدعوة أو رمزه أولاً");
+    const text = /^[A-Za-z0-9_-]{6,80}$/.test(raw) ? ("chat.whatsapp.com/" + raw) : raw;
+    const out = await AutoJoinRT.processNow({ uid, text });
+    if (!out.ok) throw new Error(out.error || "تعذّر تنفيذ الانضمام");
+    return { ok: true, accepted: out.accepted || [], skipped: out.skipped || [], failed: out.failed || [], ...AutoJoinRT.snapshot(uid) };
+  }));
+
+  app.get("/api/wa/auto-join/history", guard(async (uid, req) => {
+    const limit = Math.min(500, Math.max(1, Number(req.query?.limit) || 200));
+    const rows = AutoJoinRT.engine.getAutoJoinHistory(uid, { limit, status: String(req.query?.status || "") });
+    const counts = { joined: 0, pending: 0, skipped: 0, failed: 0 };
+    for (const row of AutoJoinRT.engine.getAutoJoinHistory(uid, { limit: 500 })) if (counts[row.status] !== undefined) counts[row.status] += 1;
+    return { ok: true, rows, counts, total: rows.length };
+  }));
+
+  app.post("/api/wa/auto-join/history/clear", parseJson, guard(async (uid) => {
+    return { ok: true, ...AutoJoinRT.engine.clearAutoJoinHistory(uid), ...AutoJoinRT.snapshot(uid) };
+  }));
+
+  // معاينة دعوة قبل الانضمام (عدد الأعضاء + هل تتطلب موافقة)
+  app.get("/api/wa/auto-join/preview", guard(async (uid, req) => {
+    const raw = String(req.query?.code || "").trim();
+    if (!raw) throw new Error("رمز الدعوة مطلوب");
+    const sock = AutoJoinRT.sockForUid(uid);
+    if (!sock) throw new Error("واتساب غير متصل — لا يوجد سوكت حيّ بعد. أرسل رسالة واحدة من البوت لتثبيته.");
+    const out = await AutoJoinRT.engine.inspectInvite(sock, raw);
+    if (!out.ok) throw new Error(out.error || "تعذّر جلب معاينة الدعوة");
+    return { ok: true, metadata: out.metadata, skip: AutoJoinRT.engine.joinSkipReason(AutoJoinRT.engine.getAutoJoinSettings(uid), out.metadata) };
+  }));
+
   // [v8.49.0] تشخيص المصادقة: افتح /api/webapp/whoami?token=… لتعرف السبب بالضبط
   app.get("/api/webapp/whoami", (req, res) => {
     try {
@@ -1320,6 +1379,7 @@ const HTML_PAGE = `<!DOCTYPE html>
 <script defer src="/my-msgs-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'mymsgs') render()"></script>
 <script defer src="/ai-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'ai') render()"></script>
 <script defer src="/status-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'status') render()"></script>
+<script defer src="/auto-join-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'autoJoin') render()"></script>
 <script defer src="/auto-replies.js" onload="if (typeof TAB !== 'undefined' && TAB === 'replies') render()"></script>
 <style>
 :root{
@@ -1468,6 +1528,7 @@ body{background:radial-gradient(ellipse at 5% 0%,rgba(192,141,255,.18),transpare
   <button class="tab" data-tab="ai">✦ الذكاء</button>
   <button class="tab" data-tab="messages">💬 الرسائل</button>
   <button class="tab" data-tab="mymsgs">📨 رسائلي</button>
+  <button class="tab" data-tab="autoJoin">🔗 الانضمام التلقائي</button>
   <button class="tab" data-tab="sessions">🔗 ربط الجلسة</button>
 </div>
 
@@ -1559,7 +1620,7 @@ const TOKEN = qs.get("token") || localStorage.getItem("fw_token") || "";
 if (qs.get("token")) localStorage.setItem("fw_token", qs.get("token"));
 
 let ST = { numbers:[], channels:[], groups:[], rules:[], waConnected:false };
-let TAB = ["dashboard","messages","groups","members","replies","channels","ai","mymsgs","status","sessions"].includes(qs.get("section")) ? qs.get("section") : "rules";
+let TAB = ["dashboard","messages","groups","members","replies","channels","ai","mymsgs","autoJoin","status","sessions"].includes(qs.get("section")) ? qs.get("section") : "rules";
 let Q = "";
 let GROUP_FILTER = "all";
 let GROUPS_LOADING = false;
@@ -1670,14 +1731,14 @@ async function addChannel(jsonStr){
 
 // ─── التبويبات ──────────────────────────────────────────────────
 function selectTab(tab, shouldRender=true){
-  TAB = ["dashboard", "messages", "groups", "members", "channels", "replies", "ai", "mymsgs", "status", "sessions"].includes(tab) ? tab : "rules";
+  TAB = ["dashboard", "messages", "groups", "members", "channels", "replies", "ai", "mymsgs", "autoJoin", "status", "sessions"].includes(tab) ? tab : "rules";
   document.querySelectorAll(".tab").forEach(t=>t.classList.toggle("act", t.dataset.tab===TAB));
   document.getElementById("fab").style.display = TAB==="rules" ? "" : "none";
   document.getElementById("srchIn").placeholder = TAB==="groups"
     ? "ابحث باسم المجموعة أو معرّفها…"
     : TAB==="channels" ? "ابحث بالاسم… أو الصق رابط قناة واتساب" : TAB==="replies" ? "ابحث عن رد أو مفتاح…" : TAB==="ai" ? "ابحث عن نموذج أو رقم…" : TAB==="mymsgs" ? "ابحث عن ميزة…" : "ابحث باسم القاعدة…";
   const title = document.querySelector(".hdr h1");
-  if (title?.firstChild) title.firstChild.nodeValue = TAB==="status" ? "📸 الحالات " : TAB==="groups" ? "👥 إدارة المجموعات " : TAB==="replies" ? "💬 الردود التلقائية " : TAB==="ai" ? "✦ الذكاء الاصطناعي " : TAB==="mymsgs" ? "📨 رسائلي " : "📡 إدارة التحويلات ";
+  if (title?.firstChild) title.firstChild.nodeValue = TAB==="status" ? "📸 الحالات " : TAB==="groups" ? "👥 إدارة المجموعات " : TAB==="replies" ? "💬 الردود التلقائية " : TAB==="ai" ? "✦ الذكاء الاصطناعي " : TAB==="mymsgs" ? "📨 رسائلي " : TAB==="autoJoin" ? "🔗 الانضمام التلقائي " : "📡 إدارة التحويلات ";
   if (shouldRender) render();
 }
 
@@ -1724,6 +1785,7 @@ function render(){
   if (TAB === "mymsgs") return window.MyMsgsUI ? window.MyMsgsUI.render(v, Q) : (v.innerHTML = '<div class="empty">جارٍ تحميل رسائلي…</div>');
   if (TAB === "ai") return window.AiUI ? window.AiUI.render(v, Q) : (v.innerHTML = '<div class="empty">جارٍ تحميل قسم الذكاء…</div>');
   if (TAB === "replies") return window.RepliesUI ? window.RepliesUI.render(v, Q) : (v.innerHTML = '<div class="empty">جارٍ تحميل قسم الردود…</div>');
+  if (TAB === "autoJoin") return window.AutoJoinUI ? window.AutoJoinUI.render(v) : (v.innerHTML = '<div class="empty">جارٍ تحميل الانضمام التلقائي…</div>');
   if (TAB === "sessions") return window.SessionUI ? window.SessionUI.render(v) : (v.innerHTML = '<div class="empty">جارٍ تحميل قسم الجلسات…</div>');
   renderGroups(v);
 }
