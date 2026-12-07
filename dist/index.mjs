@@ -295058,12 +295058,31 @@ async function _handleImgButton(sock, msg, jid, buttonId, userId) {
     try {
       await reply("🔍 أجلب " + plan.count + " صور أخرى من «" + session.query + "»…");
       const tools = await import("../services/image-tools.mjs");
-      const found = await tools.searchImageCandidates(session.query, { target: 120 });
-      const fresh = found.filter((u) => !session.seen.has(u));
+      // [v8.92.0] نجلب مجموعة كبيرة ونتخطى كل ما رُئي. البحث الثابت يعيد نفس
+      // النتائج، لذلك الاعتماد على الترتيب وحده كان يُكرّر الصور الثلاث.
+      // أولاً: من بركة الجلسة (نتائج البحث الأول التي لم تُرسل بعد)
+      let fresh = Array.isArray(session.pool) ? session.pool.filter((u) => !session.seen.has(u)) : [];
+      let found = [];
+      // ثانياً: بحث جديد إن نفدت البركة
+      if (fresh.length < plan.count) {
+        found = await tools.searchImageCandidates(session.query, { target: 180 });
+        const extra = found.filter((u) => !session.seen.has(u) && !fresh.includes(u));
+        fresh = [...fresh, ...extra];
+        session.pool = [...(session.pool || []), ...found];
+      }
+      if (!fresh.length) {
+        // احتياط: نجرّب عبارة أوسع (كلمة أقل) عن نفس الموضوع
+        const broader = String(session.query || "").trim().split(/\s+/).filter(Boolean).slice(0, -1).join(" ");
+        if (broader) {
+          found = await tools.searchImageCandidates(broader, { target: 180 });
+          fresh = found.filter((u) => !session.seen.has(u));
+        }
+      }
       if (!fresh.length) { await reply("⚠️ لم أجد صوراً جديدة لهذا النوع — جرّب كلمة أخرى."); return true; }
       const sent = await _sendImageCards(sock, jid, {
         session, urls: fresh, query: session.query, limit: plan.count,
       });
+      // نُعلّم ما أُرسل فقط (لا كل النتائج) كي تبقى البركة للضغطات القادمة
       IB.registerMorePress(session);
       if (!sent) await reply("⚠️ تعذّر تنزيل صور جديدة الآن — حاول بعد قليل.");
     } catch (e) {
@@ -298411,11 +298430,17 @@ ${fullText}${warnSuffix}` }, { quoted: msg });
             }else if(query){
               await activeSock.sendMessage(jid,{text:`🔍 أبحث عن "${query}" (${count} صورة)...`});
               // [v8.90.0] كل صورة تُرسل بأزرارها داخلها (المزيد · صورة شبيهة · إيقاف)
-              const found = await tools.searchImageCandidates(query, { target: Math.min(120, Math.max(40, count * 8)) });
+              // [v8.92.0] نطلب مجموعة كبيرة ونحفظ **كل** ما رُئي في الجلسة،
+              // فـ«المزيد» يأخذ من الباقي بدل إعادة نفس الأولى (كان 83% تكراراً).
+              const found = await tools.searchImageCandidates(query, { target: 150 });
               if (!found.length) { await activeSock.sendMessage(jid, { text: `⚠️ لم أجد صوراً لـ«${query}».` }); return; }
               const IBm = await import("../services/img-buttons.mjs");
               const _sess = IBm.openSession({ jid, senderJid: _sender, phone: _phone, query, label: query });
               _sentCount = await _sendImageCards(activeSock, jid, { session: _sess, urls: found, query, limit: count });
+              // [v8.92.0] نُعلّم **ما أُرسل فقط** كمرئي — لا كل نتائج البحث.
+              // تعليم الـ150 كلها كان يستهلك البركة فيضغط «المزيد» فلا يجد جديداً.
+              // نُبقي الباقي في بركة الجلسة ليأخذ منه «المزيد» بالترتيب.
+              _sess.pool = found.filter((u) => !_sess.seen.has(u));
               if (_sentCount < count) await activeSock.sendMessage(jid, { text: `⚠️ أرسلت ${_sentCount} من ${count} — لم أجد صوراً صالحة أكثر.` });
               return;
             }else{await activeSock.sendMessage(jid,{text:`⚠️ مثال: ${myS.imgCmd} قطة 5، أو رد على صورة بـ ${myS.imgCmd} 5 للبحث عن صور مشابهة.`});return;}
