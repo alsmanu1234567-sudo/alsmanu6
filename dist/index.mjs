@@ -294971,6 +294971,81 @@ async function _startPairingSessionOnce(userId, chatId, phoneNumber) {
 
 // ── startCodSession / _connectCodSession ──
 const _codSessions = new Map();
+// ═══════════════════════════════════════════════════════════════════
+// [v8.89.0] 🎛️ أزرار تحت صور /img — «المزيد» و«إيقاف»
+// طلب المستخدم: زر يجيب 3 صور مختلفة من نفس النوع، وزر الإيقاف لا يغلقه
+// إلا صاحب الأمر نفسه. الجلسة تحمل هوية المُرسل وتُقارن في كل ضغطة.
+// ═══════════════════════════════════════════════════════════════════
+async function _sendImgButtons(sock, jid, { query, label, senderJid, phone, urls }) {
+  try {
+    const IB = await import("../services/img-buttons.mjs");
+    const { quickReply, sendInteractive } = await import("../services/interactive.js");
+    const session = IB.openSession({ jid, senderJid, phone, query, seenUrls: urls || [], label });
+    const more = quickReply("🖼️ المزيد (" + IB.MORE_COUNT + " صور)", IB.IMG_BTN.more);
+    const stop = quickReply("✋ إيقاف", IB.IMG_BTN.stop);
+    const text = query
+      ? "🖼️ *" + query + "*\nاضغط «المزيد» لجلب " + IB.MORE_COUNT + " صور أخرى من نفس النوع، أو «إيقاف» لإنهاء الجلب."
+      : "🖼️ اضغط «المزيد» لجلب صور أخرى، أو «إيقاف» لإنهاء الجلب.";
+    await sendInteractive(sock, jid, {
+      headerTitle: "بحث الصور",
+      text,
+      footer: "الأزرار لصاحب الأمر فقط",
+      buttons: [more, stop],
+    });
+    return session;
+  } catch (e) {
+    // فشل الأزرار لا يُفسد إرسال الصور — نسجّل فقط
+    logger.warn({ error: e?.message }, "[img-buttons] تعذّر إرسال الأزرار");
+    return null;
+  }
+}
+
+/** يعالج ضغطة زر صورة. يعيد true إن استُهلكت الرسالة. */
+async function _handleImgButton(sock, msg, jid, buttonId, userId) {
+  const IB = await import("../services/img-buttons.mjs");
+  const senderJid = String(msg.key?.participant || msg.key?.remoteJid || "");
+  const session = IB.getSession({ jid, senderJid });
+  const reply = (t) => sock.sendMessage(jid, { text: t }, { quoted: msg }).catch(() => {});
+
+  if (buttonId === IB.IMG_BTN.more) {
+    const plan = IB.planMore(session, senderJid);
+    if (plan.action !== "send") { await reply("ℹ️ " + plan.reason); return true; }
+    try {
+      await reply("🔍 أجلب " + plan.count + " صور أخرى من «" + session.query + "»…");
+      const tools = await import("../services/image-tools.mjs");
+      const found = await tools.searchImageCandidates(session.query, { target: 120 });
+      const fresh = found.filter((u) => !session.seen.has(u));
+      if (!fresh.length) {
+        await reply("⚠️ لم أجد صوراً جديدة لهذا النوع — جرّب كلمة أخرى.");
+        return true;
+      }
+      const sent = await tools.sendImageCandidates({ sock, jid, urls: fresh, count: plan.count, seen: session.seen });
+      IB.registerMorePress(session);
+      if (!sent.sent) await reply("⚠️ تعذّر تنزيل صور جديدة الآن — حاول بعد قليل.");
+      // أزرار جديدة حتى لو نفدت الصور، كي يبقى «إيقاف» متاحاً
+      await _sendImgButtons(sock, jid, {
+        query: session.query, label: session.label,
+        senderJid: session.senderJid, phone: session.phone, urls: [...session.seen],
+      });
+    } catch (e) {
+      await reply("⚠️ تعذّر جلب المزيد: " + String(e?.message || e).slice(0, 120));
+    }
+    return true;
+  }
+
+  if (buttonId === IB.IMG_BTN.stop) {
+    const plan = IB.planStop(session, senderJid);
+    if (plan.action === "not-owner") { await reply("🔒 " + plan.reason); return true; }
+    if (plan.action === "already") { await reply("ℹ️ " + plan.reason); return true; }
+    if (plan.action === "unknown") { await reply("ℹ️ " + plan.reason); return true; }
+    IB.stopSession(session);
+    await reply("✋ أوقفت جلب المزيد. أرسل الأمر من جديد لبدء بحث جديد.");
+    return true;
+  }
+  return false;
+}
+
+
 async function startCodSession(userId, waSock, waJid, phone) {
   const cleanPhone = phone.replace(/\D/g, "");
   if (!cleanPhone || cleanPhone.length < 7) {
@@ -296879,6 +296954,22 @@ function registerMessageHandler(sock, userId) {
           catch(err) { logger.error({err}, 'Carousel auto-reply failed'); try { await sock.sendMessage(jid, {text:carouselFallback(reply)}); } catch(fallbackErr) { logger.error({err:fallbackErr}, 'Carousel fallback failed'); } }
           break;
         }
+        // [v8.89.0] 📦 رد كود: مربّع كود حقيقي بزر نسخ (نمط Meta AI)
+        // النص بين ``` ``` لا يصبح مربّعاً في واتساب العادي؛ هذا المسار يستخدم
+        // AIRichResponseMessage. لو رفضه العميل يقع على النص العادي تلقائياً.
+        if (reply.replyType === 'code') {
+          try {
+            const { sendRichCode } = await import('../services/rich-code.mjs');
+            await sendRichCode(sock, jid, String(reply.replyContent || ''), {
+              quoted: msg,
+              fallbackFn: (text) => sock.sendMessage(jid, { text }, { quoted: msg }),
+            });
+          } catch (err) {
+            logger.error({ err }, 'Code auto-reply failed');
+            try { await sock.sendMessage(jid, { text: String(reply.replyContent || '').slice(0, 3500) }); } catch {}
+          }
+          break;
+        }
         if (['button_quick', 'button_url', 'button_list'].includes(reply.replyType)) {
           let _btnImage = null;
           const _btnRef = reply.imageRef || _gsImageRef;
@@ -298238,29 +298329,62 @@ ${fullText}${warnSuffix}` }, { quoted: msg });
           } catch(e) {logger.warn({error:e?.message},'[remove-bg] failed');await activeSock.sendMessage(jid,{text:'❌ تعذر إزالة الخلفية: '+String(e?.message||'خطأ بالخدمة').slice(0,200)}).catch(()=>{});}
           return;
         }
+        // [v8.89.0] 🎛️ ضغطة زر صورة (المزيد/إيقاف) — قبل أي مسار آخر
+        {
+          const _bid = String(msg.message?.buttonsResponseMessage?.selectedButtonId
+            || msg.message?.templateButtonReplyMessage?.selectedId
+            || msg.message?.listResponseMessage?.singleSelectReply?.selectedRowId
+            || msg.message?.interactiveResponseMessage?.nativeFlowResponseMessage?.name
+            || msg.message?.ephemeralMessage?.message?.buttonsResponseMessage?.selectedButtonId
+            || "");
+          if (_bid === "img_more" || _bid === "img_stop") {
+            const _consumed = await _handleImgButton(activeSock, msg, jid, _bid, userId);
+            if (_consumed) return;
+          }
+        }
         if (myS.imgEnabled && (trimmed === myS.imgCmd || trimmed.startsWith(myS.imgCmd + " "))) {
           try {
             const tools=await import("../services/image-tools.mjs");
+            const IB=await import("../services/img-buttons.mjs");
             const rest=trimmed.slice(myS.imgCmd.length).trim().replace(/[٠-٩]/g,c=>String('٠١٢٣٤٥٦٧٨٩'.indexOf(c)));
             const parts=rest.split(/\s+/).filter(Boolean), tail=parts.at(-1), hasCount=/^\d+$/.test(tail||'');
             const count=hasCount?Math.min(Math.max(Number(tail),1),20):3;
             const query=(hasCount?parts.slice(0,-1):parts).join(' ');
             const image=tools.extractQuotedImage(msg);
+            // [v8.89.0] هوية صاحب الأمر — الأزرار له وحده
+            const _sender=String(msg.key?.participant || msg.key?.remoteJid || '');
+            const _phone=String(myS.__phone || '') || '';
             let urls;
+            let _sentCount = 0, _shownUrls = [];
             if(image&&!query){
               if(Number(image.message.imageMessage.fileLength||0)>10*1024*1024)throw Error('الصورة أكبر من 10 ميجابايت');
-              await activeSock.sendMessage(jid,{text:'🔍 أبحث عن صور مشابهة عبر Google Lens. الصورة تُرسل للخدمة الخارجية…'});
+              await activeSock.sendMessage(jid,{text:'🔍 أبحث عن صور مشابهة عبر Google Lens. الصورة تُرسل للخدمة الخارجية للبحث فقط.'});
               const {downloadMediaMessage}=await Promise.resolve().then(()=>(init_lib6(),lib_exports4));
               const buffer=await downloadMediaMessage(image,'buffer',{}, {logger:baileysLogger,reuploadRequest:activeSock.updateMediaMessage});
               urls=await tools.searchSimilarImages(buffer);
             }else if(query){
               await activeSock.sendMessage(jid,{text:`🔍 أبحث عن "${query}" (${count} صورة)...`});
-              const result=await tools.searchAndSendTextImages({query,count,sock:activeSock,jid,onBroaden:async(q)=>{await activeSock.sendMessage(jid,{text:`🔎 لم تكفِ النتائج الدقيقة؛ أبحث بصورة أوسع عن «${q}». قد لا تطابق كل تفاصيل طلبك.`})}});
+              const result=await tools.searchAndSendTextImages({query,count,sock:activeSock,jid,onBroaden:async(q)=>{await activeSock.sendMessage(jid,{text:`🔎 لم تكفِ النتائج الدقيقة؛ أبحث بصورة أوسع عن «${q}». قد لا تكون الصور مطابقة تماماً.`});}});
+              _sentCount = result.sent || 0;
+              _shownUrls = Array.isArray(result.urls) ? result.urls : [];
               if(result.sent<count)await activeSock.sendMessage(jid,{text:`⚠️ تم إرسال ${result.sent} من ${count} صور مطلوبة بعد البحث عن نتائج أوسع؛ لم تتوفر صور صالحة كافية.`});
+              // [v8.89.0] 🎛️ أزرار تحت كل صور /img — «المزيد» و«إيقاف» لصاحب الأمر فقط
+              if (_sentCount > 0) {
+                await _sendImgButtons(activeSock, jid, {
+                  query, label: query, senderJid: _sender, phone: _phone,
+                  urls: _shownUrls.length ? _shownUrls : result.urls || [],
+                });
+              }
               return;
             }else{await activeSock.sendMessage(jid,{text:`⚠️ مثال: ${myS.imgCmd} قطة 5، أو رد على صورة بـ ${myS.imgCmd} 5 للبحث عن صور مشابهة.`});return;}
             const result=await tools.sendImageCandidates({sock:activeSock,jid,urls,count});
             if(result.sent<count)await activeSock.sendMessage(jid,{text:`⚠️ تم إرسال ${result.sent} من ${count} صور مطلوبة؛ تعذّر الحصول على عدد كافٍ من النتائج الصالحة.`});
+            if (result.sent > 0) {
+              await _sendImgButtons(activeSock, jid, {
+                query: query || 'صور مشابهة', label: query || 'صور مشابهة',
+                senderJid: _sender, phone: _phone, urls,
+              });
+            }
           }catch(e){logger.warn({error:e?.message},'[/img] failed');await activeSock.sendMessage(jid,{text:'⚠️ تعذر البحث عن الصور: '+String(e?.message||'خطأ في الخدمة').slice(0,200)}).catch(()=>{});}
           return;
         }

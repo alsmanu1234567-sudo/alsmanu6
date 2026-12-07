@@ -9,6 +9,7 @@
 import { sendCarouselAutoReply, carouselFallback, describeCarousel } from '../services/auto-reply-carousel.mjs';
 import { sendInteractiveAutoReply, formatInteractiveFallback } from '../services/auto-reply-interactive.mjs';
 import { readImageRef } from '../services/reply-media.mjs';
+import { sendRichCode, hasCodeBlock } from '../services/rich-code.mjs';
 import { webResolveActiveSocket } from './handlers/groups-handler.mjs';
 
 const INTERACTIVE_TYPES = new Set(['button_quick', 'button_url', 'button_list']);
@@ -41,6 +42,13 @@ export async function webReplyTest(userId, rule, { groupId = null, phoneNumber =
         plan: describeCarousel(rule.replyContent),
         ms: Date.now() - started,
       };
+    }
+    // [v8.89.0] 📦 رد كود: مربّع كود حقيقي + زر نسخ (نمط Meta AI)
+    if (rule.replyType === 'code') {
+      const r = await sendRichCode(sock, target, String(rule.replyContent || ''), {
+        fallbackFn: (text) => sock.sendMessage(target, { text }),
+      });
+      return { ok: r.sent, ...base, strategy: r.strategy, rich: r.rich, blocks: r.blocks, error: r.error || null, ms: Date.now() - started };
     }
     if (INTERACTIVE_TYPES.has(rule.replyType)) {
       let image = null;
