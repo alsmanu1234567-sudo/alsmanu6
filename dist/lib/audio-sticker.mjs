@@ -29,14 +29,26 @@ const execFileAsync = promisify(execFile);
 const _here = dirname(fileURLToPath(import.meta.url));
 
 export const AUDIO_STICKER_LIMITS = {
-  maxAudioSeconds: 5,
+  maxAudioSeconds: 5,        // ملف الصوت المرفق (Opus) — حدّ واتساب الصارم
   audioBitrate: "64k",
   audioRate: 48000,
   stickerSize: 512,
-  maxVideoSeconds: 5,
+  // [STICKER v8.61.0] مدة الملصق المتحرك: كانت 5 ثوانٍ وكانت تقصّ الفيديو دائماً.
+  // الافتراضي الآن 10 ثوانٍ (واتساب يقبل حتى ~10)، ويمكن للمستخدم اختيار 3–15.
+  maxVideoSeconds: 10,
+  minVideoSeconds: 3,
+  hardMaxVideoSeconds: 15,
   videoFps: 15,
+  videoSizeKB: 500,          // حدّ واتساب الرسمي للملصق المتحرك
   maxStickerItem: 900 * 1024,
 };
+
+/** مدة الملصق المطلوبة (تُقصّ على حدود واتساب). */
+export function clampStickerSeconds(value, fallback = AUDIO_STICKER_LIMITS.maxVideoSeconds) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.max(AUDIO_STICKER_LIMITS.minVideoSeconds, Math.min(AUDIO_STICKER_LIMITS.hardMaxVideoSeconds, Math.round(n)));
+}
 
 // ───────────────────────── Protobuf wire (بلا أي مكتبة) ─────────────────────────
 
@@ -268,8 +280,76 @@ export async function convertAudioToOpus(input, { seconds = AUDIO_STICKER_LIMITS
   });
 }
 
+/**
+ * [STICKER v8.61.0] فيديو → WebP متحرك مع **صوته**.
+ * سبب وجودها: الطريقة القديمة (`convertImageToWebp` مع `-an`) كانت تحذف الصوت
+ * وترفض الفيديو الأطول من المدة القصوى. الآن:
+ *   • نقرأ مدة الفيديو الحقيقية ونقصّها على المدة المختارة (افتراضي 10ث، حتى 15).
+ *   • نُخرج مسارين: webp متحرك (فيديو) + ogg/Opus (نفس صوت الفيديو) في نفس
+ *     الأمر ffmpeg، ونُعيدهما معاً ليُبنى «الملصق بصوت» من الفيديو مباشرة.
+ *   • نضبط الجودة تلقائياً حتى يبقى حجم الملصق تحت حدّ واتساب.
+ */
+export async function convertVideoToStickerWithAudio(input, {
+  seconds = AUDIO_STICKER_LIMITS.maxVideoSeconds,
+  fps = AUDIO_STICKER_LIMITS.videoFps,
+  size = AUDIO_STICKER_LIMITS.stickerSize,
+  runner = execFileAsync,
+} = {}) {
+  const buf = Buffer.isBuffer(input) ? input : Buffer.from(input || []);
+  if (!buf.length) throw new Error("ملف فيديو فارغ");
+  const clip = clampStickerSeconds(seconds);
+  return withTempDir(async (dir) => {
+    const inPath = join(dir, "in.bin");
+    const outPath = join(dir, "out.webp");
+    const audioPath = join(dir, "out.ogg");
+    await writeFile(inPath, buf);
+    const duration = (await durationFromFfmpeg(inPath, runner)) ?? clip;
+    const useSeconds = Math.max(0.6, Math.min(clip, duration));
+    const vf = (quality) =>
+      `scale=${size}:${size}:force_original_aspect_ratio=decrease,` +
+      `pad=${size}:${size}:(ow-iw)/2:(oh-ih)/2:color=0x00000000,` +
+      `fps=${fps},format=rgba`;
+    // نحاول جودات متنازلة حتى ينزل الحجم تحت حدّ الملصق
+    const attempts = [
+      { q: 75, vf: vf(75), extra: ["-b:v", "0"] },
+      { q: 55, vf: vf(55), extra: ["-b:v", "0"] },
+      { q: 35, vf: vf(35), extra: ["-b:v", "0"] },
+    ];
+    let out = null;
+    let used = attempts[0];
+    for (const attempt of attempts) {
+      used = attempt;
+      await runner(ffmpegPath(), [
+        "-y", "-i", inPath,
+        "-t", String(useSeconds),
+        "-vf", attempt.vf,
+        "-c:v", "libwebp", "-lossless", "0", "-q:v", String(attempt.q),
+        "-compression_level", "6", "-loop", "0", "-an", outPath,
+        "-t", String(Math.min(useSeconds, AUDIO_STICKER_LIMITS.maxAudioSeconds)),
+        "-vn", "-ac", "1", "-ar", String(AUDIO_STICKER_LIMITS.audioRate),
+        "-c:a", "libopus", "-b:a", AUDIO_STICKER_LIMITS.audioBitrate, "-f", "ogg", audioPath,
+      ], { timeout: 90000 });
+      out = await readFile(outPath).catch(() => null);
+      if (out?.length && out.length <= AUDIO_STICKER_LIMITS.videoSizeKB * 1024) break;
+    }
+    if (!out?.length) throw new Error("فشل تحويل الفيديو إلى WebP");
+    const audio = await readFile(audioPath).catch(() => null);
+    const audioSeconds = audio?.length ? Math.min(AUDIO_STICKER_LIMITS.maxAudioSeconds, useSeconds) : 0;
+    return {
+      buffer: out,
+      animated: true,
+      audioBuffer: audio?.length ? audio : null,
+      audioSeconds,
+      seconds: useSeconds,
+      sourceSeconds: duration,
+      hasAudio: Boolean(audio?.length),
+      quality: used.q,
+    };
+  });
+}
+
 /** صورة/ملصق → WebP 512×512. */
-export async function convertImageToWebp(input, { animated = false, fps = AUDIO_STICKER_LIMITS.videoFps, runner = execFileAsync } = {}) {
+export async function convertImageToWebp(input, { animated = false, fps = AUDIO_STICKER_LIMITS.videoFps, seconds = AUDIO_STICKER_LIMITS.maxVideoSeconds, runner = execFileAsync } = {}) {
   const buf = Buffer.isBuffer(input) ? input : Buffer.from(input || []);
   if (!buf.length) throw new Error("ملف فارغ");
   return withTempDir(async (dir) => {
@@ -278,7 +358,7 @@ export async function convertImageToWebp(input, { animated = false, fps = AUDIO_
     await writeFile(inPath, buf);
     const size = AUDIO_STICKER_LIMITS.stickerSize;
     const args = animated
-      ? ["-y", "-i", inPath, "-t", String(AUDIO_STICKER_LIMITS.maxVideoSeconds),
+      ? ["-y", "-i", inPath, "-t", String(clampStickerSeconds(seconds)),
         "-vf", `scale=${size}:${size}:force_original_aspect_ratio=decrease,pad=${size}:${size}:(ow-iw)/2:(oh-ih)/2:color=0x00000000,fps=${fps}`,
         "-c:v", "libwebp", "-lossless", "0", "-q:v", "70", "-loop", "0", "-an", outPath]
       : ["-y", "-i", inPath,
@@ -323,7 +403,13 @@ export async function sendAudioSticker({ sock, jid, stickerBuffer, audioBuffer, 
   if (!prepareWAMessageMedia) throw new Error("prepareWAMessageMedia غير متاح");
   if (!proto?.Message?.StickerMessage?.encode) throw new Error("WAProto غير متاح");
 
-  const audio = audioBuffer?.length ? { buffer: audioBuffer, seconds: AUDIO_STICKER_LIMITS.maxAudioSeconds } : await (converter.makeDefaultChime || makeDefaultChime)();
+  // [STICKER v8.61.0] المدة الحقيقية للصوت (كانت 5 ثوانٍ ثابتة ⇒ شريط الصوت خطأ)
+  const audioSeconds = Number(converter.audioSeconds) > 0
+    ? Math.min(AUDIO_STICKER_LIMITS.maxAudioSeconds, Number(converter.audioSeconds))
+    : AUDIO_STICKER_LIMITS.maxAudioSeconds;
+  const audio = audioBuffer?.length
+    ? { buffer: audioBuffer, seconds: audioSeconds }
+    : await (converter.makeDefaultChime || makeDefaultChime)();
   const webp = converter.toWebp ? await converter.toWebp(stickerBuffer) : { buffer: stickerBuffer };
 
   installEncodeHook(proto);
@@ -355,7 +441,9 @@ export async function sendAudioSticker({ sock, jid, stickerBuffer, audioBuffer, 
   stickerMessage.isAvatar = false;
   stickerMessage.isAiSticker = false;
   stickerMessage.isLottie = false;
-  if (!audioMedia.audioMessage.seconds) audioMedia.audioMessage.seconds = Math.round(audio.seconds || 1);
+  // دائماً اضبط المدة الفعلية (واتساب يعتمد عليها في تشغيل الصوت كاملاً)
+  audioMedia.audioMessage.seconds = Math.max(1, Math.round(Number(audio.seconds) || 1));
+  audioMedia.audioMessage.ptt = false;
   if (replyToKey) stickerMessage.contextInfo = { stanzaId: replyToKey.id, participant: replyToKey.participant || undefined, remoteJid: replyToKey.remoteJid };
 
   const key = registerPendingAudio(stickerMessage, audioMedia.audioMessage);

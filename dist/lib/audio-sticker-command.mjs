@@ -13,6 +13,8 @@ import {
   sendAudioSticker,
   convertAudioToOpus,
   convertImageToWebp,
+  convertVideoToStickerWithAudio,
+  clampStickerSeconds,
   makeDefaultChime,
   AUDIO_STICKER_LIMITS,
 } from "./audio-sticker.mjs";
@@ -92,11 +94,15 @@ export function audioStorePath(dataDir, jid) {
 export async function handleAudioStickerCommand({
   sock, msg, jid, baileys, logger, dataDir,
   mediaLimit = AUDIO_STICKER_LIMITS.maxStickerItem,
+  // [STICKER v8.61.0] مدة الفيديو المختارة من المستخدم (3–15 ثانية)
+  stickerSeconds = AUDIO_STICKER_LIMITS.maxVideoSeconds,
   converters = {},   // للحقن في الاختبارات (ffmpeg غير متاح دائماً)
 }) {
   const toOpus = converters.toOpus || convertAudioToOpus;
   const toWebp = converters.toWebp || convertImageToWebp;
+  const toVideo = converters.toVideo || convertVideoToStickerWithAudio;
   const chime = converters.chime || makeDefaultChime;
+  const wantedSeconds = clampStickerSeconds(stickerSeconds);
   const api = resolveBaileysApi(baileys);
   if (!api.proto) return { ok: false, reason: "no-proto" };
   if (!api.prepare) return { ok: false, reason: "no-prepare" };
@@ -131,26 +137,39 @@ export async function handleAudioStickerCommand({
   if (rawMedia.length > mediaLimit * 4) return { ok: false, reason: "too-large" };
 
   let webp;
+  let videoAudio = null;   // صوت مأخوذ من الفيديو نفسه
   if (mediaSrc.key === "stickerMessage") {
     webp = { buffer: rawMedia, animated: Boolean(mediaSrc.media?.isAnimated) };
+  } else if (mediaSrc.key === "videoMessage") {
+    // [STICKER v8.61.0] الفيديو: ملصق متحرك بالمدة المختارة + صوت الفيديو نفسه
+    webp = await toVideo(rawMedia, { seconds: wantedSeconds });
+    if (webp?.audioBuffer?.length) videoAudio = { buffer: webp.audioBuffer, seconds: webp.audioSeconds };
   } else {
-    webp = await toWebp(rawMedia, { animated: mediaSrc.key === "videoMessage" });
+    webp = await toWebp(rawMedia, { animated: false });
   }
 
   let audioBuffer = null;
   let audioSeconds = 1;
-  const stored = audioStorePath(dataDir, jid);
-  if (existsSync(stored)) {
-    try {
-      audioBuffer = await readFile(stored);
-      audioSeconds = Math.min(AUDIO_STICKER_LIMITS.maxAudioSeconds, 5);
-    } catch { audioBuffer = null; }
+  // الأصوات المحفوظة (!as على رسالة صوتية) لا تُستخدم إلا لصورة/ملصق،
+  // أما الفيديو فصوته هو الأصل ولا نستبدله.
+  if (!videoAudio) {
+    const stored = audioStorePath(dataDir, jid);
+    if (existsSync(stored)) {
+      try {
+        audioBuffer = await readFile(stored);
+        audioSeconds = AUDIO_STICKER_LIMITS.maxAudioSeconds;
+      } catch { audioBuffer = null; }
+    }
+    if (!audioBuffer && audioSrc) {
+      const raw = await downloadAs(audioSrc);
+      const conv = await toOpus(raw);
+      audioBuffer = conv.buffer;
+      audioSeconds = conv.seconds;
+    }
   }
-  if (!audioBuffer && audioSrc) {
-    const raw = await downloadAs(audioSrc);
-    const conv = await toOpus(raw);
-    audioBuffer = conv.buffer;
-    audioSeconds = conv.seconds;
+  if (videoAudio) {
+    audioBuffer = videoAudio.buffer;
+    audioSeconds = videoAudio.seconds;
   }
   if (!audioBuffer) {
     const dflt = await chime();
@@ -162,7 +181,17 @@ export async function handleAudioStickerCommand({
     sock, jid, stickerBuffer: webp.buffer, audioBuffer,
     prepareWAMessageMedia: api.prepare, proto: api.proto, logger,
     replyToKey: null,
-    converter: { toWebp: async (b) => ({ buffer: b, animated: webp.animated }) },
+    converter: {
+      toWebp: async (b) => ({ buffer: b, animated: webp.animated }),
+      audioSeconds,
+    },
   });
-  return { ok: true, action: "sent", ...res, bytes: webp.buffer.length };
+  return {
+    ok: true, action: "sent", ...res,
+    bytes: webp.buffer.length,
+    seconds: webp.seconds || null,
+    sourceSeconds: webp.sourceSeconds || null,
+    hasAudio: Boolean(audioBuffer?.length) && audioSeconds > 0.2,
+    fromVideoAudio: Boolean(videoAudio),
+  };
 }

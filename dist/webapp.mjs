@@ -1899,7 +1899,7 @@ const HTML_PAGE = `<!DOCTYPE html>
 <script defer src="/my-msgs-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'mymsgs') render()"></script>
 <script defer src="/ai-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'ai') render()"></script>
 <script defer src="/status-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'status') render()"></script>
-<script defer src="/auto-join-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'autoJoin') render()"></script>
+<script defer src="/auto-join-web.js?v=8.61.0" onload="if (typeof TAB !== 'undefined' && TAB === 'autoJoin') render()"></script>
 <script defer src="/auto-replies.js" onload="if (typeof TAB !== 'undefined' && TAB === 'replies') render()"></script>
 <style>
 :root{
@@ -1922,6 +1922,12 @@ body{padding-bottom:88px;font-size:15px;line-height:1.5}
 .srch input:focus{border-color:var(--acc)}
 .srch .ic{position:absolute;right:15px;top:50%;transform:translateY(-50%);color:var(--mut);font-size:15px;pointer-events:none}
 .container{padding:0 18px}
+/* [AJ-OVERFLOW v8.61.0] أي قسم يعرض بيانات طويلة (روابط/أسماء) يجب ألا يوسّع الصفحة */
+#view,#view>*{min-width:0;max-width:100%}
+#view{overflow-x:clip}
+#view table{max-width:100%}
+#view td,#view th{overflow-wrap:anywhere}
+#view pre,#view code{overflow-x:auto;max-width:100%}
 .tabs{display:flex;gap:4px;margin:12px 18px 14px;background:var(--card);border-radius:var(--r);padding:4px;border:1px solid var(--line)}
 .tab{flex:1;text-align:center;padding:10px 4px;border-radius:12px;color:var(--mut);font-size:13.5px;font-weight:700;cursor:pointer;transition:background .15s,color .15s;border:none;background:none}
 .tab.act{background:var(--acc);color:var(--accD)}
@@ -3280,7 +3286,7 @@ async function delRule(){
 load();
 setInterval(()=>{if(!document.hidden)load()}, 30000);
 </script>
-<script defer src="/chats-web.js?v=8.60.0" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=8.60.0"></script>
+<script defer src="/chats-web.js?v=8.61.0" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
+<script defer src="/group-chat-web.js?v=8.61.0"></script>
 </body>
 </html>`;

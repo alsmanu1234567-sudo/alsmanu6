@@ -107,14 +107,17 @@
   }
 
   const CSS = `
-  .aj-wrap{display:grid;gap:14px;padding-bottom:26px}
+  /* [AJ-OVERFLOW v8.61.0] كانت بيانات السجل تمدّ الصفحة أفقياً فتظهر أكبر من
+     حجمها. الحل: تقييد عرض كل عناصر الشبكة + تمرير الجدول داخل صندوقه. */
+  .aj-wrap{display:grid;gap:14px;padding-bottom:26px;min-width:0;max-width:100%;overflow-x:clip}
+  .aj-wrap>*{min-width:0;max-width:100%}
   .aj-head{display:flex;align-items:center;gap:10px;padding:16px 18px;border:1px solid #ffffff18;border-radius:20px;background:linear-gradient(135deg,#12243c,#0d1728)}
   .aj-head b{display:block;font-size:16px}.aj-head small{display:block;margin-top:3px;color:#93a7c0;font-size:11.5px}
-  .aj-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(88px,1fr));gap:8px}
+  .aj-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(88px,1fr));gap:8px;min-width:0}
   .aj-chip{padding:10px;border:1px solid #ffffff16;border-radius:14px;background:#ffffff08;text-align:center}
   .aj-chip b{display:block;font-size:15px}.aj-chip span{display:block;margin-top:2px;color:#93a7c0;font-size:10.5px}
   .aj-chip.on b{color:#86efac}.aj-chip.off b{color:#fca5a5}.aj-chip.bad b{color:#fca5a5}.aj-chip.ok b{color:#86efac}
-  .aj-card{border:1px solid #ffffff16;border-radius:18px;background:#0e1a2b;padding:15px}
+  .aj-card{border:1px solid #ffffff16;border-radius:18px;background:#0e1a2b;padding:15px;min-width:0;max-width:100%;overflow:hidden}
   .aj-card h3{margin:0 0 12px;font-size:13.5px;color:#dbeafe}
   .aj-row{display:flex;align-items:center;gap:9px;margin:9px 0;font-size:12.5px;color:#dbeafe}
   .aj-row input{width:18px;height:18px;accent-color:#22c55e}
@@ -134,12 +137,30 @@
   .aj-tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
   .aj-tab{border:1px solid #ffffff18;border-radius:999px;background:#ffffff08;color:#c7d7ea;padding:6px 12px;font:inherit;font-size:11.5px;cursor:pointer}
   .aj-tab.on{background:#1d4ed833;border-color:#3b82f6aa;color:#dbeafe}
-  .aj-table-wrap{overflow:auto;border:1px solid #ffffff12;border-radius:13px}
-  .aj-table{width:100%;border-collapse:collapse;font-size:11.5px}
-  .aj-table th,.aj-table td{padding:9px 10px;text-align:right;border-bottom:1px solid #ffffff0e;vertical-align:top}
+  .aj-table-wrap{overflow:auto;-webkit-overflow-scrolling:touch;max-width:100%;border:1px solid #ffffff12;border-radius:13px}
+  .aj-table{width:100%;min-width:520px;border-collapse:collapse;font-size:11.5px;table-layout:fixed}
+  .aj-table th,.aj-table td{padding:9px 10px;text-align:right;border-bottom:1px solid #ffffff0e;vertical-align:top;
+    overflow-wrap:anywhere;word-break:break-word;white-space:normal}
+  .aj-table th:nth-child(1),.aj-table td:nth-child(1){width:74px}
+  .aj-table th:nth-child(3),.aj-table td:nth-child(3){width:62px}
+  .aj-table th:nth-child(5),.aj-table td:nth-child(5){width:92px}
+  .aj-name{overflow-wrap:anywhere}
+  .aj-table td small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:ltr;text-align:right;opacity:.75}
   .aj-table th{background:#0a1424;color:#9fb2cb;font-weight:800;font-size:11px}
   .aj-name{font-weight:800;color:#e7f0fd}.aj-empty{text-align:center;color:#8fa5c1;padding:22px}
-  @media(max-width:560px){.aj-grid{grid-template-columns:1fr}}
+  @media(max-width:560px){
+    .aj-grid{grid-template-columns:1fr}
+    .aj-head{padding:13px 14px}
+    .aj-card{padding:12px}
+    /* الجدول يتحول لبطاقات عمودية: لا شيء يخرج عن الشاشة */
+    .aj-table-wrap{border:0;border-radius:0;overflow:visible}
+    .aj-table{min-width:0;display:block}
+    .aj-table thead{display:none}
+    .aj-table tbody,.aj-table tr,.aj-table td{display:block;width:auto !important}
+    .aj-table tr{border:1px solid #ffffff14;border-radius:12px;background:#0a1424;margin-bottom:8px;padding:8px 10px}
+    .aj-table td{border:0;padding:3px 0;text-align:right;font-size:11.5px}
+    .aj-table td:first-child{font-weight:800;color:#9fb2cb}
+  }
   `;
 
   async function load() {

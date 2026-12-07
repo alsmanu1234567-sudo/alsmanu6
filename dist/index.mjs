@@ -299042,9 +299042,18 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
               baileys: installedBaileys,
               logger,
               dataDir: path3.join(process.cwd(), "bot-data", "audio-sticker"),
+              stickerSeconds: Number(myS.stickerMins) || 10,   // [STICKER v8.61.0] المدة المختارة
             });
             if (res?.ok && res.action === "audio-saved") {
               await activeSock.sendMessage(jid, { text: `\u2705 \u062D\u0641\u0637\u062A \u0627\u0644\u0635\u0648\u062A (${(res.bytes / 1024).toFixed(1)}KB) \u2014 \u0623\u0631\u0633\u0644 \u0627\u0644\u0622\u0646 \u0645\u0644\u0635\u0642\u0627\u064B \u0623\u0648 \u0635\u0648\u0631\u0629 \u0645\u0639 \u0627\u0644\u0623\u0645\u0631 \u0644\u062A\u0635\u064A\u0631\u0647 \u0645\u0644\u0635\u0642\u0627\u064B \u0628\u0635\u0648\u062A.` });
+            } else if (res?.ok && res.action === "sent") {
+              try {
+                await activeSock.sendMessage(jid, { text:
+                  `\u2705 \u0623\u064F\u0631\u0633\u0644 \u0627\u0644\u0645\u0644\u0635\u0642 \u2014 ` +
+                  `${res.seconds ? `${res.seconds}\u062B` : ""}` +
+                  `${res.fromVideoAudio ? " \uD83C\uDFB5 \u0628\u0635\u0648\u062A \u0627\u0644\u0641\u064A\u062F\u064A\u0648 \u0627\u0644\u0623\u0635\u0644\u064A" : ""}` +
+                  `${res.hasAudio === false ? "\n\u26A0\uFE0F \u0627\u0644\u0641\u064A\u062F\u064A\u0648 \u0628\u0644\u0627 \u0635\u0648\u062A \u2014 \u0623\u064F\u0631\u0633\u0644 \u0628\u0646\u063A\u0645\u0629 \u0627\u0641\u062A\u0631\u0627\u0636\u064A\u0629" : ""}` });
+              } catch { }
             } else if (!res?.ok) {
               const reasons = {
                 "no-media": "\u0623\u0631\u0633\u0644 \u0627\u0644\u0623\u0645\u0631 \u0645\u0639 \u0645\u0644\u0635\u0642/\u0635\u0648\u0631\u0629/\u0641\u064A\u062F\u064A\u0648 \u0623\u0648 \u0631\u062F\u0651 \u0639\u0644\u064A\u0647\u0627\u060C \u0648\u0623\u0631\u0633\u0644 \u0635\u0648\u062A\u0627\u064B \u0645\u0631\u0629 \u0648\u0627\u062D\u062F\u0629 \u0644\u062D\u0641\u0638\u0647.",
@@ -299062,7 +299071,8 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
         if ((myS.stickerEnabled ?? false) && trimmed.startsWith((myS.stickerCmd || "!sticker"))) {
           const stkCtx = msg.message?.extendedTextMessage?.contextInfo || msg.message?.imageMessage?.contextInfo || msg.message?.stickerMessage?.contextInfo;
           const stkQuoted = stkCtx?.quotedMessage;
-          const stkHasImg = stkQuoted?.imageMessage || stkQuoted?.stickerMessage;
+          // [STICKER v8.61.0] الفيديو أيضاً: يُحوَّل لملصق متحرك بالمدة المختارة
+          const stkHasImg = stkQuoted?.imageMessage || stkQuoted?.stickerMessage || stkQuoted?.videoMessage;
           if (!stkHasImg) {
             // [NEW-STICKER-PHONE] جلب بروفايل رقم وتحويله لملصق: !sticker +966XXXXXXX
             const _stkCmd = myS.stickerCmd || "!sticker";
@@ -299183,6 +299193,15 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
               // إذا كانت الصورة webp بالفعل (ستيكر) نرسلها مباشرة
               if (stkQuoted.stickerMessage) {
                 await activeSock.sendMessage(jid, { sticker: stkBuf });
+              } else if (stkQuoted.videoMessage) {
+                // [STICKER v8.61.0] فيديو ⇒ ملصق متحرك بالصوت (مدة قابلة للاختيار)
+                const { convertVideoToStickerWithAudio } = await import("./lib/audio-sticker.mjs");
+                const conv = await convertVideoToStickerWithAudio(stkBuf, { seconds: Number(myS.stickerMins) || 10 });
+                await activeSock.sendMessage(jid, { sticker: conv.buffer, mimetype: "image/webp" });
+                await activeSock.sendMessage(jid, { text:
+                  `\u2705 \u0645\u0644\u0635\u0642 \u0645\u062A\u062D\u0631\u0643 ${conv.seconds ? `(${conv.seconds}\u062B)` : ""}` +
+                  `${conv.hasAudio ? " \uD83C\uDFB5 \u0628\u0635\u0648\u062A \u0627\u0644\u0641\u064A\u062F\u064A\u0648 \u0645\u062C\u0647\u0651\u0632" : ""}` +
+                  `${conv.hasAudio ? `\n\u0623\u0631\u0633\u0644\u0647 \u0645\u0639 \u0627\u0644\u0623\u0645\u0631 *${myS.audioStickerCmd || "!as"}* \u0644\u064A\u064F\u0631\u0633\u0644 \u0645\u0644\u0635\u0642\u0627\u064B \u0628\u0635\u0648\u062A.` : ""}` });
               } else {
                 // حاول التحويل باستخدام ffmpeg
                 const { mkdtemp, rm, writeFile: wf, readFile: rf } = await import("fs/promises");

@@ -384,6 +384,8 @@ export function myMsgsFeatureSubMenu(s, feature) {
     locate:   { en: s.locateEnabled ?? false,   cmd: s.locateCmd ?? "/locate", name: "\uD83D\uDD75\uFE0F \u062A\u062A\u0628\u0639 \u0627\u0644\u0645\u0648\u0642\u0639", tog: "mymsgs_toggle_locate", edit: "mymsgs_edit_locate_cmd" },
     cod:      { en: s.codEnabled !== false,      cmd: s.codCmd ?? "/cod",  name: "\uD83D\uDD17 \u0631\u0628\u0637 \u0631\u0642\u0645",                tog: "mymsgs_toggle_cod",       edit: "mymsgs_edit_cod_cmd" },
     audiosticker: { en: s.audioStickerEnabled ?? false, cmd: s.audioStickerCmd ?? "!as", name: "\uD83C\uDFB5 \u0645\u0644\u0635\u0642 \u0628\u0635\u0648\u062A", tog: "mymsgs_toggle_audiosticker", edit: "mymsgs_edit_audiosticker_cmd" },
+  // [STICKER v8.61.0] مدة الملصق المتحرك (فيديو) — 3 إلى 15 ثانية
+  stickerMins: Math.max(3, Math.min(15, Number(s.stickerMins) || 10)),
     stt:      { en: s.sttEnabled ?? true,        cmd: s.sttCmd ?? "/\u0646\u0635", name: "\uD83C\uDFA4 \u0635\u0648\u062A\u2190\u0646\u0635 (\u062A\u0641\u0631\u064A\u063A)", tog: "mymsgs_toggle_stt", edit: "mymsgs_edit_stt_cmd" },
     tts:      { en: s.ttsEnabled ?? true,        cmd: s.ttsCmd ?? "/\u0635\u0648\u062A", name: "\uD83D\uDD0A \u0646\u0635\u2190\u0635\u0648\u062A (\u0646\u0637\u0642)", tog: "mymsgs_toggle_tts", edit: "mymsgs_edit_tts_cmd" },
   };
@@ -1031,6 +1033,7 @@ export async function handleMyMsgsCallback(bot2, chatId, userId, data) {
       `*\u0637\u0631\u064A\u0642\u0629 \u0627\u0644\u0627\u0633\u062A\u062E\u062F\u0627\u0645:*\n` +
       `1\uFE0F\u20E3 \u0631\u062F\u0651 \u0639\u0644\u0649 \u0631\u0633\u0627\u0644\u0629 \u0635\u0648\u062A\u064A\u0629 \u0628\u0640 \`${cmd}\` \u0644\u062D\u0641\u0638 \u0630\u0644\u0643 \u0627\u0644\u0635\u0648\u062A \u0644\u0644\u0645\u062D\u0627\u062F\u062B\u0629.\n` +
       `2\uFE0F\u20E3 \u0623\u0631\u0633\u0644 \u0645\u0644\u0635\u0642\u0627\u064B/\u0635\u0648\u0631\u0629/\u0641\u064A\u062F\u064A\u0648 \u0645\u0639 \u0627\u0644\u0623\u0645\u0631 (\u0623\u0648 \u0631\u062F\u0651 \u0639\u0644\u064A\u0647 \u0628\u0627\u0644\u0623\u0645\u0631) \u0644\u064A\u064F\u0631\u0633\u0644 \u0645\u0644\u0635\u0642\u0627\u064B \u0628\u0635\u0648\u062A.\n` +
+      `\u23F1 \u0645\u062F\u0629 \u0627\u0644\u0641\u064A\u062F\u064A\u0648 \u0627\u0644\u062D\u0627\u0644\u064A\u0629: *${Number(s.stickerMins) || 10} \u062B\u0627\u0646\u064A\u0629* (\u064A\u064F\u0642\u0635\u0651 \u0627\u0644\u0641\u064A\u062F\u064A\u0648 \u0648\u064A\u064F\u0628\u0642\u0649 \u0635\u0648\u062A\u0647 \u0627\u0644\u0623\u0635\u0644\u064A).\n` +
       `3\uFE0F\u20E3 \u064A\u0639\u0645\u0644 \u0627\u0644\u0635\u0648\u062A \u0639\u0644\u0649 \u062A\u0637\u0628\u064A\u0642 \u0627\u0644\u062C\u0648\u0627\u0644 (Android/iOS) \u2014 \u0648\u0627\u062A\u0633\u0627\u0628 \u0648\u064A\u0628 \u0644\u0627 \u064A\u0634\u063A\u0651\u0644\u0647.\n\n` +
       `\u2139\uFE0F \u0625\u0646 \u0644\u0645 \u062A\u062D\u0641\u0638 \u0635\u0648\u062A\u0627\u064B \u0641\u0633\u064A\u064F\u0633\u062A\u062E\u062F\u0645 \u0635\u0648\u062A \u0627\u0641\u062A\u0631\u0627\u0636\u064A \u0642\u0635\u064A\u0631.`;
     await bot2.sendMessage(chatId, text, {
@@ -1038,11 +1041,35 @@ export async function handleMyMsgsCallback(bot2, chatId, userId, data) {
       reply_markup: {
         inline_keyboard: [
           [{ text: enabled ? "\u274C \u0625\u064A\u0642\u0627\u0641 \u0627\u0644\u0645\u064A\u0632\u0629" : "\u2705 \u062A\u0634\u063A\u064A\u0644 \u0627\u0644\u0645\u064A\u0632\u0629", callback_data: "mymsgs_toggle_audiosticker" }],
+          [{ text: `\u23F1 \u0645\u062F\u0629 \u0627\u0644\u0645\u0644\u0635\u0642 \u0627\u0644\u0645\u062A\u062D\u0631\u0643 (${Number(s.stickerMins) || 10}\u062B)`, callback_data: "mymsgs_sticker_mins" }],
           [{ text: "\u270F\uFE0F \u062A\u063A\u064A\u064A\u0631 \u0627\u0644\u0623\u0645\u0631", callback_data: "mymsgs_edit_audiosticker_cmd" }],
           [{ text: "\u25C0\uFE0F \u0631\u062C\u0648\u0639", callback_data: "mymsgs_menu" }],
         ],
       },
     });
+    return;
+  }
+  // [STICKER v8.61.0] اختيار مدة الملصق المتحرك من الفيديو
+  if (data === "mymsgs_sticker_mins") {
+    const options = [3, 5, 7, 10, 12, 15];
+    const rows = [];
+    for (let i = 0; i < options.length; i += 3) {
+      rows.push(options.slice(i, i + 3).map((sec) => ({
+        text: (Number(s.stickerMins) || 10) === sec ? `\u2705 ${sec}\u062B` : `${sec}\u062B`,
+        callback_data: `mymsgs_set_sticker_mins_${sec}`,
+      })));
+    }
+    await bot2.sendMessage(chatId,
+      `\u23F1 *\u0645\u062F\u0629 \u0627\u0644\u0645\u0644\u0635\u0642 \u0627\u0644\u0645\u062A\u062D\u0631\u0643*\n\n` +
+      `\u0627\u062E\u062A\u0631 \u0643\u0645 \u062B\u0627\u0646\u064A\u0629 \u062A\u0631\u064A\u062F \u0645\u0646 \u0627\u0644\u0641\u064A\u062F\u064A\u0648 \u0641\u064A \u0627\u0644\u0645\u0644\u0635\u0642 (\u0648\u0627\u062A\u0633\u0627\u0628 \u064A\u0642\u0628\u0644 \u0645\u0646 3 \u0625\u0644\u0649 15).\n` +
+      `\u0627\u0644\u062D\u0627\u0644\u064A: *${Number(s.stickerMins) || 10} \u062B\u0627\u0646\u064A\u0629*`,
+      { parse_mode: "Markdown", reply_markup: { inline_keyboard: [...rows, [{ text: "\u25C0\uFE0F \u0631\u062C\u0648\u0639", callback_data: "mymsgs_show_audiost" }]] } });
+    return;
+  }
+  if (data.startsWith("mymsgs_set_sticker_mins_")) {
+    const sec = Math.max(3, Math.min(15, Number(data.slice("mymsgs_set_sticker_mins_".length)) || 10));
+    const ns = saveMyMsgsSettings(userId, { stickerMins: sec });
+    await bot2.sendMessage(chatId, `\u2705 \u0645\u062F\u0629 \u0627\u0644\u0645\u0644\u0635\u0642 \u0627\u0644\u0645\u062A\u062D\u0631\u0643: *${ns.stickerMins || sec} \u062B\u0627\u0646\u064A\u0629*`, { parse_mode: "Markdown" });
     return;
   }
   if (data === "mymsgs_toggle_locate") {
