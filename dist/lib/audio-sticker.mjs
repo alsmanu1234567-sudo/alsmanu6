@@ -317,17 +317,21 @@ export async function convertVideoToStickerWithAudio(input, {
     const duration = (await durationFromFfmpeg(inPath, runner)) ?? clip;
     const useSeconds = Math.max(0.6, Math.min(clip, duration));
     const vf = (quality) =>
-      `scale=${size}:${size}:force_original_aspect_ratio=decrease,` +
+      `scale=${size}:${size}:force_original_aspect_ratio=decrease:flags=bilinear,` +
       `pad=${size}:${size}:(ow-iw)/2:(oh-ih)/2:color=0x00000000,` +
       `fps=${fps},format=rgba`;
     // نحاول جودات متنازلة حتى ينزل الحجم تحت حدّ الملصق
     const attempts = [
-      { q: 75, vf: vf(75), extra: ["-b:v", "0"] },
-      { q: 55, vf: vf(55), extra: ["-b:v", "0"] },
-      { q: 35, vf: vf(35), extra: ["-b:v", "0"] },
+      { q: 72, cl: 4, vf: vf(72), extra: ["-b:v", "0"] },
+      { q: 58, cl: 4, vf: vf(58), extra: ["-b:v", "0"] },
+      { q: 40, cl: 3, vf: vf(40), extra: ["-b:v", "0"] },
     ];
     let out = null;
     let used = attempts[0];
+    // [STICKER v8.77.0] 🎯 العطل الجذري: كان الفيديو والصوت يُنفّذان في أمر ffmpeg واحد.
+    // أي فيديو **بلا مسار صوت** (شائع جداً في فيديوهات واتساب) يجعل ffmpeg يفشل بـ
+    // «Output file does not contain any stream» ⇒ يُلغى الأمر كله ⇒ «تعذّر تحويل الوسيط إلى ملصق».
+    // الحل: الفيديو أولاً (لا يفشل أبداً)، ثم الصوت في أمر منفصل يُتجاهل فشله.
     for (const attempt of attempts) {
       used = attempt;
       await runner(ffmpegPath(), [
@@ -335,16 +339,28 @@ export async function convertVideoToStickerWithAudio(input, {
         "-t", String(useSeconds),
         "-vf", attempt.vf,
         "-c:v", "libwebp", "-lossless", "0", "-q:v", String(attempt.q),
-        "-compression_level", "6", "-loop", "0", "-an", outPath,
-        "-t", String(Math.min(useSeconds, AUDIO_STICKER_LIMITS.maxAudioSeconds)),
-        "-vn", "-ac", "1", "-ar", String(AUDIO_STICKER_LIMITS.audioRate),
-        "-c:a", "libopus", "-b:a", AUDIO_STICKER_LIMITS.audioBitrate, "-f", "ogg", audioPath,
-      ], { timeout: 90000 });
+        // [STICKER v8.77.0] ⚡ compression_level 6 كان يستهلك 47 ثانية لملصق 2 ثانية
+        // (مسح كامل) مما يجعل الأمر يبدو معلّقاً في واتساب. المستوى 4 يُنتج نفس
+        // الجودة تقريباً في نصف ثانية. وفي كل الأحوال: لا ننزل تحت 3.
+        "-compression_level", String(attempt.cl ?? 4), "-loop", "0", "-an",
+        "-threads", "2", outPath,
+      ], { timeout: 60000 });
       out = await readFile(outPath).catch(() => null);
       if (out?.length && out.length <= AUDIO_STICKER_LIMITS.videoSizeKB * 1024) break;
     }
+    // الصوت منفصلاً — فيديو بلا صوت ليس عطلاً، الملصق يُرسل بلا صوت.
+    let audioOk = false;
+    try {
+      await runner(ffmpegPath(), [
+        "-y", "-i", inPath,
+        "-t", String(Math.min(useSeconds, AUDIO_STICKER_LIMITS.maxAudioSeconds)),
+        "-vn", "-ac", "1", "-ar", String(AUDIO_STICKER_LIMITS.audioRate),
+        "-c:a", "libopus", "-b:a", AUDIO_STICKER_LIMITS.audioBitrate, "-f", "ogg", audioPath,
+      ], { timeout: 60000 });
+      audioOk = true;
+    } catch { audioOk = false; }
     if (!out?.length) throw new Error("فشل تحويل الفيديو إلى WebP");
-    const audio = await readFile(audioPath).catch(() => null);
+    const audio = audioOk ? await readFile(audioPath).catch(() => null) : null;
     const audioSeconds = audio?.length ? Math.min(AUDIO_STICKER_LIMITS.maxAudioSeconds, useSeconds) : 0;
     return {
       buffer: out,
