@@ -135,6 +135,8 @@
   .hck-send{height:44px;padding:0 18px;border:0;border-radius:10px;cursor:pointer;font:inherit;font-size:13px;font-weight:900;
     color:#0a0507;background:linear-gradient(135deg,#ff2038,#ff5a3c);box-shadow:0 8px 22px #ff203855}
   .hck-send:disabled{opacity:.5;cursor:wait}
+  #hck-sub.typing{color:#8bff3d;font-weight:800;animation:hck-typing 1.4s ease-in-out infinite}
+  @keyframes hck-typing{0%,100%{opacity:.65}50%{opacity:1}}
   .hck-note{margin-top:7px;text-align:center;font-family:ui-monospace,monospace;font-size:10px;color:#8b7077;
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .hck-note.ok{color:#a9ff7a}.hck-note.err{color:#ff9aa6}.hck-note.warn{color:#ffd166}
@@ -319,6 +321,53 @@
       node._t = setTimeout(() => { node.className = 'hck-toast'; }, 2800);
     } catch { }
   }
+  // [TYPING v8.63.0] مؤشر الكتابة الصادر: مرة كل ~2.5 ثانية أثناء الكتابة،
+  // و«paused» بعد توقّف 4 ثوانٍ أو عند الإرسال/الخروج.
+  let typingTimer = null;
+  let typingLast = 0;
+  let typingOn = false;
+  function notifyTyping(active) {
+    if (!state.jid) return;
+    if (!active) {
+      if (!typingOn) { if (typingTimer) { clearTimeout(typingTimer); typingTimer = null; } return; }
+      typingOn = false;
+      typingLast = 0;
+      if (typingTimer) { clearTimeout(typingTimer); typingTimer = null; }
+      api('/api/wa/chat/typing', { jid: state.jid, state: 'paused', phoneNumber: state.phoneNumber }).catch(() => { });
+      return;
+    }
+    const now = Date.now();
+    if (now - typingLast > 2500) {
+      typingLast = now;
+      typingOn = true;
+      api('/api/wa/chat/typing', { jid: state.jid, state: 'composing', phoneNumber: state.phoneNumber }).catch(() => { });
+    }
+    if (typingTimer) clearTimeout(typingTimer);
+    typingTimer = setTimeout(() => { typingTimer = null; notifyTyping(false); }, 4000);
+  }
+
+  // [TYPING v8.63.0] مؤشر الكتابة الوارد: «فلان يكتب…» في الترويسة
+  let typingList = [];
+  let typingClearTimer = null;
+  function setIncomingTyping(list) {
+    typingList = Array.isArray(list) ? list.filter((row) => row && (row.name || row.id)) : [];
+    paintTyping();
+    if (typingClearTimer) clearTimeout(typingClearTimer);
+    if (typingList.length) typingClearTimer = setTimeout(() => { typingList = []; paintTyping(); }, 7000);
+  }
+  function paintTyping() {
+    const sub = el('hck-sub');
+    if (!sub) return;
+    const isDirect = state.kind === 'direct';
+    const number = String(state.jid || '').split('@')[0] || '';
+    const base = (isDirect ? '// DM · +' + number : '// ' + state.jid) + (state.phoneNumber && !isDirect ? ' · +' + state.phoneNumber : '');
+    if (!typingList.length) { sub.textContent = base; sub.classList.remove('typing'); return; }
+    const names = typingList.slice(0, 3).map((row) => row.name || ('+' + String(row.id).split('@')[0]));
+    const label = names.length === 1 ? names[0] + ' يكتب الآن…' : names.join('، ') + ' يكتبون الآن…';
+    sub.textContent = '✎ ' + label;
+    sub.classList.add('typing');
+  }
+
   function setNote(text, kind) {
     const node = el('hck-note');
     if (node) { node.textContent = text; node.className = 'hck-note' + (kind ? ' ' + kind : ''); }
@@ -409,15 +458,16 @@
       : '';
     const editedTag = edited ? `<span class="hck-edited" title="${esc(new Date(Number(m.editedAt) || Date.now()).toLocaleTimeString('ar', { hour: '2-digit', minute: '2-digit' }))}">✎ عُدّلت</span>` : '';
     // [TRANSLATE v8.60.0] الترجمة تظهر أولاً، والأصل تحتها بخط صغير
-    const translatedOf = m.translated && m.translated.text && m.translated.text !== m.text
-      ? `<div class="hck-tr" title="اللغة الأصلية: ${esc(m.translated.detected || '—')}"><span>🌐 ${esc(langLabel(m.translated.lang))}</span>${esc(m.translated.text)}</div>
-         <button class="hck-origbtn" data-origbtn="${esc(m.id)}">👁 الأصل</button>
-         <div class="hck-origtrans" data-orig="${esc(m.id)}" hidden title="النص الأصلي"><span>الأصل</span>${esc(m.translated.source || '')}</div>`
+    // [TRANSLATE v8.63.0] طلب المستخدم: لا نص أصلي فوق الترجمة إطلاقاً —
+    // الرسالة تصل بالترجمة فقط. (الترجمة موجودة في m.text أصلاً).
+    const translatedOf = m.translated && (m.translated.lang)
+      ? `<div class="hck-tr" title="مترجمة تلقائياً"><span>🌐 ${esc(langLabel(m.translated.lang))}</span>${esc(m.translated.text || m.text || '')}</div>`
       : '';
     // [TRANSLATE v8.60.0] عند وجود ترجمة: النص المترجم هو الظاهر فقط،
     // والأصل يظهر بالضغط على «الأصل» (طلب المستخدم: تصل مترجمة فقط).
+    // عند وجود ترجمة: الترجمة وحدها هي النص (لا نص أصلي)
     const text = m.translated
-      ? (original || '')
+      ? ''
       : (m.text ? `<div class="hck-txt">${esc(m.text)}</div>${original}` : original);
     const translated = translatedOf;
     // الرسالة المحذوفة تبقى كما هي + سطر «حُذفت» فقط
@@ -459,15 +509,6 @@
       return;
     }
     body.innerHTML = list.map(bubble).join('');
-    body.querySelectorAll('[data-origbtn]').forEach((button) => {
-      button.onclick = () => {
-        const target = body.querySelector(`[data-orig="${button.dataset.origbtn}"]`);
-        if (!target) return;
-        const show = target.hasAttribute('hidden');
-        if (show) target.removeAttribute('hidden'); else target.setAttribute('hidden', '');
-        button.textContent = show ? '🙈 أخفِ الأصل' : '👁 الأصل';
-      };
-    });
     body.querySelectorAll('.hck-msg').forEach((node) => {
       const message = state.messages.find((m) => String(m.id) === String(node.dataset.id));
       if (message) wireMessage(node, message);
@@ -1293,6 +1334,7 @@
           else if (item.type === 'update') onIncoming(item.message);
           else if (item.type === 'ack') onAck(item);
           else if (item.type === 'receipt') onReceipt(item);
+          else if (item.type === 'typing') setIncomingTyping(item.typing);
         }
         if (!events.length && Number(out.cursor || 0) > state.cursor) state.cursor = Number(out.cursor);
         if (events.length) markLive();
@@ -1351,6 +1393,7 @@
       else if (data.type === 'update') onIncoming(data.message);
       else if (data.type === 'ack') onAck(data);
       else if (data.type === 'receipt') onReceipt(data);
+      else if (data.type === 'typing') setIncomingTyping(data.typing);
       else if (data.type === 'hello' && !state.cursor && data.cursor) state.cursor = Number(data.cursor) || 0;
     };
     source.onerror = () => {
@@ -1434,6 +1477,7 @@
     const input = el('hck-in');
     const text = (input?.value || '').trim();
     if (!text) return;
+    try { notifyTyping(false); } catch { }   // [TYPING v8.63.0] توقّف عن «يكتب» عند الإرسال
     state.sending = true;
     const button = el('hck-send');
     if (button) button.disabled = true;
@@ -1623,7 +1667,10 @@
       if (!node) return;
       node.style.height = 'auto';
       node.style.height = Math.min(120, node.scrollHeight) + 'px';
+      // [TYPING v8.63.0] إبلاغ واتساب أنك تكتب ⇒ يظهر «يكتب…» للطرف الآخر
+      notifyTyping(String(node.value || '').trim().length > 0);
     });
+    el('hck-in').addEventListener('blur', () => notifyTyping(false));
     try {
       document.addEventListener('keydown', (event) => {
         if (event.key !== 'Escape') return;
@@ -1698,6 +1745,7 @@
   }
 
   function close() {
+    try { notifyTyping(false); } catch { }
     el('hck-bg')?.remove?.();
     closeMemberSheet();
     closeStream(true);

@@ -89,7 +89,9 @@ export async function translateIncoming(uid, jid, msg) {
     const message = msg?.message;
     if (!message || reactionOf(message) || revokeOf(message) || editOf(message)) return false;
     const { incomingLanguage } = await import("./chat-options.mjs");
-    const lang = incomingLanguage(uid, jid);
+    // [TRANSLATE v8.63.0] بعض الأحداث لا تحمل userId صالحاً ⇒ نستخدم المالك
+    const uidForSettings = String(uid || "").trim() || String(globalThis.__OWNER_UID__ || "").trim();
+    const lang = incomingLanguage(uidForSettings, jid);
     if (!lang) return false;
     const { textOf } = await import("./chat-log.mjs");
     const original = textOf(message);

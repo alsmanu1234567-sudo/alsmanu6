@@ -113,7 +113,7 @@ test('الواجهة: طابع هاكر + علامات صح من الإيصال�
   assert.match(ui, /قرأ '/);
   // البطاقة تملأ الشاشة
   // [GROUP-PROFILE v8.59.0] صار للبطاقة عنصر ثانٍ (بروفايل المجموعة) بنفس الثيم
-  assert.match(ui, /#hck-member,#hck-group\{position:fixed;inset:0/);
+  assert.match(ui, /#hck-member,#hck-group,#hck-chatopts\{position:fixed;inset:0/);
   // البطاقة تُفتح بالاسم وبالضغط المطوّل
   assert.match(ui, /data-member=/);
   assert.match(ui, /longPress/);

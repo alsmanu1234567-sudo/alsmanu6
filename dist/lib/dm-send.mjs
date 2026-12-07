@@ -65,10 +65,14 @@ export async function localizeOutgoing(uid, jid, text) {
       if (out.ok && out.text && out.text.trim() !== body) translations.push({ lang, text: out.text, detected: out.detected });
     } catch { }
   }
+  // [TRANSLATE v8.63.0] طلب المستخدم: تخرج الرسالة **بالترجمة فقط**، لا بالأصل
+  // فوقها. اللغات المختارة تُدمج سطراً سطراً (لغة واحدة ⇒ الترجمة وحدها).
   const merged = translations.length
-    ? body + "\n\n" + translations.map((row) => `${languageFlag(row.lang)} ${row.text}`).join("\n")
+    ? (translations.length === 1
+      ? translations[0].text
+      : translations.map((row) => row.text).join("\n"))
     : body;
-  return { text: merged, translations, langs };
+  return { text: merged, original: body, translated: translations.length > 0, translations, langs };
 }
 
 function languageFlag(code) {

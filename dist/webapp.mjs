@@ -16,6 +16,7 @@ import { createLiveHub, makeSameBucket } from "./lib/chat-live.mjs";
 import * as Receipts from "./lib/receipts.mjs";
 import * as Contacts from "./lib/contacts.mjs";      // [CHATS v8.58.0] دفتر جهات المحادثات الفردية
 import * as ChatOptions from "./lib/chat-options.mjs";       // [CHAT-OPTIONS v8.60.0] ترجمة واردة/صادرة + سبام
+import * as Typing from "./lib/typing.mjs";                   // [TYPING v8.63.0] مؤشر الكتابة في الاتجاهين
 import * as Translate from "./lib/translate.mjs";             // [TRANSLATE v8.60.0] مزوّد الترجمة
 import * as GroupProfile from "./lib/group-profile.mjs";   // [GROUP-PROFILE v8.59.0] بروفايل المجموعة + خياراتها
 import * as DmSend from "./lib/dm-send.mjs";        // [CHATS v8.58.0] إرسال مباشر لشخص   // [RECEIPTS v8.57.0] علامات صح حقيقية من واتساب   // [LIVE-HUB v8.55.0] بثّ لا يضيع رسالة
@@ -887,6 +888,12 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
       events.on("ack", (payload = {}) => {
         try { liveHub.push({ kind: "ack", uid: String(payload.uid || ""), jid: canonChatJid(payload.jid), id: payload.id, ack: payload.ack }); } catch { }
       });
+      // [TYPING v8.63.0] «فلان يكتب…» يصل فوراً بدون إعادة تحميل
+      events.on("typing", (payload = {}) => {
+        try {
+          liveHub.push({ kind: "typing", uid: String(payload.uid || ""), jid: canonChatJid(payload.jid), typing: payload.typing || [] });
+        } catch { }
+      });
       // [RECEIPTS v8.57.0] إيصال عضو أو حالة مجمّعة ⇒ حدث لحظي للواجهة
       events.on("receipt", (payload = {}) => {
         try {
@@ -903,6 +910,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     if (event.kind === "ack") return { type: "ack", id: event.id, ack: event.ack, seq: event.seq };
     if (event.kind === "receipt") return { type: "receipt", id: event.id, receipt: event.receipt, seq: event.seq };
     if (event.kind === "update") return { type: "update", message: event.message, seq: event.seq };
+    if (event.kind === "typing") return { type: "typing", typing: event.typing || [], seq: event.seq };
     return { type: "message", message: event.message, seq: event.seq };
   };
   // ما فات العميل منذ آخر seq رآه (يعيده SSE عند إعادة الاتصال أو long-poll)
@@ -1340,12 +1348,33 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     const timeoutMs = Math.min(25000, Math.max(2000, Number(req.query?.timeout) || 20000));
     try {
       const out = await liveHub.wait({ after: cursor, match: liveMatch(uid, jid), timeoutMs });
-      const events = out.events.filter((event) => event.kind === "message" || event.kind === "update" || event.kind === "ack" || event.kind === "receipt").map(liveEncode);
+      const events = out.events.filter((event) => ["message", "update", "ack", "receipt", "typing"].includes(event.kind)).map(liveEncode);
       if (!res.headersSent) res.json({ ok: true, events, cursor: out.seq, timedOut: out.timedOut, now: Date.now() });
     } catch (error) {
       if (!res.headersSent) res.status(500).json({ error: String(error?.message || error) });
     }
   });
+
+  // ══════════ [TYPING v8.63.0] مؤشر الكتابة ══════════
+  // يُستدعى من الواجهة أثناء الكتابة (throttled في العميل) ⇒ يرى الطرف الآخر «يكتب…»
+  app.post("/api/wa/chat/typing", parseJson, guard(async (uid, req) => {
+    const jid = canonChatJid(req.body?.jid);
+    if (!isChatJid(jid)) throw new Error("اختر محادثة أولاً");
+    const state = String(req.body?.state || "composing").toLowerCase() === "paused" ? "paused" : "composing";
+    const phoneNumber = String(req.body?.phoneNumber || "").trim() || null;
+    let sock = chatKind(jid) === "direct" ? DmSend.resolveDirectSock(uid, jid) : CL().sockFor(uid, jid, phoneNumber);
+    if (!sock) { try { sock = (await webResolveGroupSocket(uid, jid, phoneNumber || undefined))?.sock || null; } catch { } }
+    if (!sock) return { ok: false, state, error: "واتساب غير متصل" };
+    const out = await Typing.sendTyping({ uid, jid, sock, state });
+    return { ok: out.ok !== false, state, skipped: Boolean(out.skipped), error: out.error || null };
+  }));
+
+  // من يكتب الآن (يستخدمه العميل عند فتح المحادثة كشبكة أمان)
+  app.get("/api/wa/chat/typing", guard(async (uid, req) => {
+    const jid = canonChatJid(req.query?.jid);
+    if (!isChatJid(jid)) throw new Error("اختر محادثة أولاً");
+    return { ok: true, typing: Typing.typingIn(uid, jid) };
+  }));
 
   app.post("/api/wa/chat/send", parseJson, guard(async (uid, req) => {
     const jid = canonChatJid(req.body?.jid);
@@ -1899,7 +1928,7 @@ const HTML_PAGE = `<!DOCTYPE html>
 <script defer src="/my-msgs-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'mymsgs') render()"></script>
 <script defer src="/ai-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'ai') render()"></script>
 <script defer src="/status-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'status') render()"></script>
-<script defer src="/auto-join-web.js?v=8.62.0" onload="if (typeof TAB !== 'undefined' && TAB === 'autoJoin') render()"></script>
+<script defer src="/auto-join-web.js?v=8.63.0" onload="if (typeof TAB !== 'undefined' && TAB === 'autoJoin') render()"></script>
 <script defer src="/auto-replies.js" onload="if (typeof TAB !== 'undefined' && TAB === 'replies') render()"></script>
 <style>
 :root{
@@ -3286,7 +3315,7 @@ async function delRule(){
 load();
 setInterval(()=>{if(!document.hidden)load()}, 30000);
 </script>
-<script defer src="/chats-web.js?v=8.62.0" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=8.62.0"></script>
+<script defer src="/chats-web.js?v=8.63.0" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
+<script defer src="/group-chat-web.js?v=8.63.0"></script>
 </body>
 </html>`;

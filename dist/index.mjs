@@ -296405,6 +296405,35 @@ function registerMessageHandler(sock, userId) {
     };
   } catch { }
 
+  // ── [TYPING v8.63.0] «فلان يكتب…» — presence وارِد من واتساب ──
+  // Baileys يبثّ presenceUpdate لكل عضو يكتب؛ نُخزّنه وننشر حدثاً لحظياً
+  // فيظهر في ترويسة المحادثة بلا إعادة تحميل. best-effort بالكامل.
+  try {
+    // نسجّل الموديول مرة واحدة ليستخدمه المستمع بلا dynamic import داخل حلقة
+    import("./lib/typing.mjs").then((mod) => {
+      globalThis.__TYPING_MOD__ = mod;
+      globalThis.__TYPING_NOTE__ = (args) => mod.notePresence(args);
+    }).catch(() => { });
+  } catch { }
+  try {
+    on("presence.update", (payload = {}) => {
+      try {
+        const jid = payload?.id || payload?.jid || payload?.key?.remoteJid;
+        const presences = payload?.presences || {};
+        for (const [who, presence] of Object.entries(presences)) {
+          const state = presence?.lastKnownPresence || presence?.state || null;
+          let list = [];
+          try {
+            const mod = globalThis.__TYPING_MOD__;
+            mod?.notePresence?.({ uid: String(userId), jid, participant: who, state });
+            list = mod?.typingIn ? mod.typingIn(String(userId), jid) : [];
+          } catch { }
+          try { globalThis.__CHATLOG__?.chatEvents?.emit?.("typing", { uid: String(userId), jid, typing: list }); } catch { }
+        }
+      } catch { }
+    });
+  } catch { }
+
   // ── [WA-TAP v8.43.0] نرى كل شيء يصل إلى السوكت — حتى رسائل history sync (append) التي تُسقطها الـ pipeline ──
   try {
     on("messages.upsert", (payload = {}) => {

@@ -36,7 +36,24 @@ function persist() {
   } catch { }
 }
 
-const key = (uid) => String(uid || "").trim();
+// [TRANSLATE v8.63.0] سبب حقيقي لعدم وصول الترجمة: الويب آب يحفظ الإعدادات
+// بمُعرّف المالك (ownerUid) بينما الباندل يقرأها بمُعرّف المستخدم الداخلي
+// (userId) ⇒ مفتاحان مختلفان فتبدو الترجمة «مفعّلة» في الواجهة ومعطّلة عند
+// الاستقبال. الآن كل المفاتيح تمرّ عبر __UID_CANON__ مثل سجل المحادثة.
+function canonKey(uid) {
+  const raw = String(uid || "").trim();
+  if (!raw) return "";
+  try {
+    const f = globalThis.__UID_CANON__;
+    if (typeof f === "function") {
+      const out = String(f(raw) || raw).trim();
+      if (out) return out;
+    }
+  } catch { }
+  return raw;
+}
+
+const key = (uid) => canonKey(uid);
 const chatKey = (jid) => String(jid || "").trim();
 
 function book(uid, create = false) {

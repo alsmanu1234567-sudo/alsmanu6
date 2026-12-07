@@ -32,7 +32,8 @@ test("واجهة الخيارات تحمل ترجمة الواردة والصا�
   assert.match(ui, /ترجمة رسائلي قبل الإرسال/);
   assert.match(ui, /hck-tr/);           // كتلة عرض الترجمة
   assert.match(ui, /hck-origtrans/);    // النص الأصلي مخفي خلف زر
-  assert.match(ui, /data-origbtn/);     // زر «الأصل»
+  // [TRANSLATE v8.63.0] لا زر «الأصل»: الرسالة تصل بالترجمة فقط
+  assert.doesNotMatch(ui, /data-origbtn/);
 });
 
 test("الرسالة المحذوفة تُبقي الوسائط وتضيف سطر «حُذفت» فقط", () => {
@@ -54,6 +55,6 @@ test("الحفظ يستخدم المسار الصحيح مع اللغات", () =
 test("وسوم الإصدار محدّثة إلى 8.62.0", () => {
   const root = new URL("../../", import.meta.url).pathname;
   const html = readFileSync(root + "dist/webapp.mjs", "utf8");
-  assert.match(html, /chats-web\.js\?v=8\.62\.0/);
-  assert.match(html, /group-chat-web\.js\?v=8\.62\.0/);
+  assert.match(html, /chats-web\.js\?v=8\.63\.0/);
+  assert.match(html, /group-chat-web\.js\?v=8\.63\.0/);
 });
