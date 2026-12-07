@@ -14,10 +14,12 @@ import {
   convertAudioToOpus,
   convertImageToWebp,
   convertVideoToStickerWithAudio,
+  convertMediaFileToSticker,
   clampStickerSeconds,
   makeDefaultChime,
   AUDIO_STICKER_LIMITS,
 } from "./audio-sticker.mjs";
+import { downloadMediaToFile, withMediaTempDir } from "./media-stream.mjs";
 
 const MEDIA_KEYS = ["stickerMessage", "imageMessage", "videoMessage"];
 
@@ -126,18 +128,47 @@ export async function handleAudioStickerCommand({
   const api = resolveBaileysApi(baileys);
   if (!api.proto) return { ok: false, reason: "no-proto" };
   if (!api.prepare) return { ok: false, reason: "no-prepare" };
-  if (!api.download) return { ok: false, reason: "no-download" };
+  // [STICKER v8.65.0] لم نعد نشترط downloadMediaMessage: التنزيل البثّي يعمل
+  // من url/directPath مباشرةً. كانت هذه الشروط تُفشل الميزة كاملةً (no-download)
+  // إذا لم تُلتقط دالة Baileys من شكل التصدير. الصوت المحفوظ (!as) وحده يحتاجها.
+  const canDownload = typeof api.download === "function";
 
   const mediaSrc = findMediaSource(msg);
   const audioSrc = findAudioSource(msg);
 
   const downloadAs = async (src) => {
+    if (!canDownload) throw new Error("تنزيل Baileys غير متاح في هذه النسخة");
     const target = src.source === "quoted"
       ? { key: src.quotedKey, message: src.quotedMessage }
       : { key: msg?.key, message: msg?.message };
     const buf = await api.download(target, "buffer", {}, { logger, reuploadRequest: (m) => sock.updateMediaMessage?.(m) });
     if (!buf?.length) throw new Error("تنزيل فارغ");
     return buf;
+  };
+
+  // [STICKER v8.65.0] تنزيل الوسائط الكبيرة (فيديو) بثّاً إلى ملف — يتجاوز
+  // حدّ الذاكرة وحدّ الحجم الذي كان يرفض الفيديوهات قبل التحويل.
+  const downloadToFile = async (src, destPath) => {
+    const media = src?.media || {};
+    const kind = src?.key === "videoMessage" ? "video" : src?.key === "audioMessage" ? "audio" : "image";
+    const streamed = await downloadMediaToFile(media, destPath, { kind, logger });
+    if (streamed.ok) return { path: destPath, bytes: streamed.bytes, streamed: true };
+    // احتياط: الطريقة القديمة (تعمل للوسائط الصغيرة وبعض الحالات الخاصة)
+    try {
+      const buf = await downloadAs(src);
+      const { writeFile } = await import("node:fs/promises");
+      await writeFile(destPath, buf);
+      return { path: destPath, bytes: buf.length, streamed: false };
+    } catch (error) {
+      // نُظهر سبب التنزيل البثّي أولاً (غالباً هو الجذر: فك تشفير/شبكة)
+      const streamReason = streamed.error || streamed.reason || "";
+      const legacy = String(error?.message || error).slice(0, 140);
+      return {
+        path: null, bytes: 0,
+        error: (streamReason ? "تنزيل: " + streamReason : "تنزيل: " + legacy).slice(0, 200),
+        streamReason, legacy,
+      };
+    }
   };
 
   // الحالة 1: صوت فقط (بدون وسائط) ⇒ احفظه كصوت افتراضي للمحادثة
@@ -153,19 +184,43 @@ export async function handleAudioStickerCommand({
   if (!mediaSrc) return { ok: false, reason: "no-media" };
 
   // الحالة 2: وسائط ⇒ أرسل ملصقاً بصوت
-  const rawMedia = await downloadAs(mediaSrc);
-  if (rawMedia.length > mediaLimit * 4) return { ok: false, reason: "too-large" };
-
+  // [STICKER v8.65.0] لا نرفض أي حجم قبل المحاولة: الفيديو يُنزَّل بثّاً إلى
+  // ملف ويُحوَّل من الملف. كان `too-large` يمنع كل فيديو واتساب عادي.
   let webp;
   let videoAudio = null;   // صوت مأخوذ من الفيديو نفسه
+  const guarded = async (fn, reason) => {
+    try { return await fn(); }
+    catch (error) { if (!error?.reason) { try { error.reason = reason; } catch { } } throw error; }
+  };
   if (mediaSrc.key === "stickerMessage") {
-    webp = { buffer: rawMedia, animated: Boolean(mediaSrc.media?.isAnimated) };
-  } else if (mediaSrc.key === "videoMessage") {
-    // [STICKER v8.61.0] الفيديو: ملصق متحرك بالمدة المختارة + صوت الفيديو نفسه
-    webp = await toVideo(rawMedia, { seconds: wantedSeconds });
-    if (webp?.audioBuffer?.length) videoAudio = { buffer: webp.audioBuffer, seconds: webp.audioSeconds };
+    // الملصق ويب-بي جاهز: ننزّله بثّاً إلى ملف ثم نقرأه (أو الطريقة القديمة)
+    webp = await withMediaTempDir(async (dir) => {
+      const dest = join(dir, "in.webp");
+      const got = await downloadToFile(mediaSrc, dest);
+      if (got.path) {
+        const { readFile: rf } = await import("node:fs/promises");
+        return { buffer: await rf(dest), animated: Boolean(mediaSrc.media?.isAnimated) };
+      }
+      const rawSticker = await downloadAs(mediaSrc);
+      return { buffer: rawSticker, animated: Boolean(mediaSrc.media?.isAnimated) };
+    });
   } else {
-    webp = await toWebp(rawMedia, { animated: false });
+    webp = await guarded(() => withMediaTempDir(async (dir) => {
+      // (سبب الفشل يُرفع كـ reason: "download" أو "convert" للرسالة العربية)
+      const dest = join(dir, mediaSrc.key === "videoMessage" ? "in.mp4" : "in.img");
+      const got = await downloadToFile(mediaSrc, dest);
+      if (!got.path) {
+        const error = new Error(got.error || "تعذّر تنزيل الوسائط");
+        error.reason = "download";
+        throw error;
+      }
+      if (mediaSrc.key === "videoMessage") {
+        return toVideo(dest, { seconds: wantedSeconds });
+      }
+      // صور/وسائط أخرى ⇒ ملصق ثابت من المسار مباشرةً
+      return toWebp(dest, { animated: false });
+    }), "convert");
+    if (webp?.audioBuffer?.length) videoAudio = { buffer: webp.audioBuffer, seconds: webp.audioSeconds };
   }
 
   let audioBuffer = null;

@@ -288,6 +288,8 @@ export async function convertAudioToOpus(input, { seconds = AUDIO_STICKER_LIMITS
  *   • نُخرج مسارين: webp متحرك (فيديو) + ogg/Opus (نفس صوت الفيديو) في نفس
  *     الأمر ffmpeg، ونُعيدهما معاً ليُبنى «الملصق بصوت» من الفيديو مباشرة.
  *   • نضبط الجودة تلقائياً حتى يبقى حجم الملصق تحت حدّ واتساب.
+ * [STICKER v8.65.0] يقبل **مسار ملف** أو Buffer: ffmpeg يعمل على المسار مباشرةً
+ * فلا نمرّر فيديو كامل الذاكرة إلى ffmpeg.
  */
 export async function convertVideoToStickerWithAudio(input, {
   seconds = AUDIO_STICKER_LIMITS.maxVideoSeconds,
@@ -295,14 +297,15 @@ export async function convertVideoToStickerWithAudio(input, {
   size = AUDIO_STICKER_LIMITS.stickerSize,
   runner = execFileAsync,
 } = {}) {
-  const buf = Buffer.isBuffer(input) ? input : Buffer.from(input || []);
-  if (!buf.length) throw new Error("ملف فيديو فارغ");
+  const externalPath = typeof input === "string" ? input : null;
+  const buf = externalPath ? null : (Buffer.isBuffer(input) ? input : Buffer.from(input || []));
+  if (!externalPath && !buf?.length) throw new Error("ملف فيديو فارغ");
   const clip = clampStickerSeconds(seconds);
   return withTempDir(async (dir) => {
-    const inPath = join(dir, "in.bin");
+    const inPath = externalPath || join(dir, "in.bin");
     const outPath = join(dir, "out.webp");
     const audioPath = join(dir, "out.ogg");
-    await writeFile(inPath, buf);
+    if (!externalPath) await writeFile(inPath, buf);
     const duration = (await durationFromFfmpeg(inPath, runner)) ?? clip;
     const useSeconds = Math.max(0.6, Math.min(clip, duration));
     const vf = (quality) =>
@@ -350,12 +353,13 @@ export async function convertVideoToStickerWithAudio(input, {
 
 /** صورة/ملصق → WebP 512×512. */
 export async function convertImageToWebp(input, { animated = false, fps = AUDIO_STICKER_LIMITS.videoFps, seconds = AUDIO_STICKER_LIMITS.maxVideoSeconds, runner = execFileAsync } = {}) {
-  const buf = Buffer.isBuffer(input) ? input : Buffer.from(input || []);
-  if (!buf.length) throw new Error("ملف فارغ");
+  const externalPath = typeof input === "string" ? input : null;
+  const buf = externalPath ? null : (Buffer.isBuffer(input) ? input : Buffer.from(input || []));
+  if (!externalPath && !buf?.length) throw new Error("ملف فارغ");
   return withTempDir(async (dir) => {
-    const inPath = join(dir, "in.bin");
+    const inPath = externalPath || join(dir, "in.bin");
     const outPath = join(dir, "out.webp");
-    await writeFile(inPath, buf);
+    if (!externalPath) await writeFile(inPath, buf);
     const size = AUDIO_STICKER_LIMITS.stickerSize;
     const args = animated
       ? ["-y", "-i", inPath, "-t", String(clampStickerSeconds(seconds)),
@@ -465,4 +469,16 @@ export function stickerFingerprint(buf) {
 /** يضمن وجود مجلد تخزين الأصوات. */
 export async function ensureAudioDir(dir) {
   try { await mkdir(dir, { recursive: true }); return true; } catch { return false; }
+}
+
+/**
+ * [STICKER v8.65.0] واجهة موحّدة: مسار ملف أو Buffer ⇒ ملصق.
+ * video=true يُخرج الصوت أيضاً (ogg/Opus) من نفس الفيديو.
+ */
+export async function convertMediaFileToSticker(input, options = {}) {
+  const fromPath = typeof input === "string";
+  const read = async () => (fromPath ? await readFile(input) : (Buffer.isBuffer(input) ? input : Buffer.from(input || [])));
+  return options.video
+    ? convertVideoToStickerWithAudio(input, options)
+    : convertImageToWebp(fromPath ? input : await read(), options);
 }
