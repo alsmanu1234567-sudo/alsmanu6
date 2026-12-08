@@ -61,7 +61,12 @@ export function validateWebReply(uid, input, existing = {}) {
   if(replyType==='xo_multi') replyContent='__xo_multi__';
   if(replyType==='ludo') replyContent='__ludo__';
   // [HTML-REPLY v8.93.0] 📄 نوع HTML: المستخدم يكتب الكود بنفسه، فيجب ألا يُقبل فارغاً
-  if(replyType==='html'){ if(!replyContent.trim()) throw Error('الصق كود HTML في محتوى الرد'); if(replyContent.length>200000) throw Error('كود HTML أكبر من 200 كيلوبايت'); }
+  // [SITE-PROJECTS v8.94.0] كود مباشر أو مشروع موقع محفوظ على القرص
+  const siteProjectId = replyType==='html' ? String(input.siteProjectId||existing.siteProjectId||'').trim() : '';
+  if(replyType==='html'){
+    if(siteProjectId){ if(!/^[a-zA-Z0-9_-]{1,64}$/.test(siteProjectId)) throw Error('معرّف مشروع الموقع غير صالح'); }
+    else { if(!replyContent.trim()) throw Error('الصق كود HTML أو اربط مشروع موقع'); if(replyContent.length>200000) throw Error('كود HTML أكبر من 200 كيلوبايت'); }
+  }
   if(MEDIA.has(replyType) && !(existing.replyType===replyType && existing.replyContent===replyContent)) localMedia(uid,replyContent);
   if(['text','reaction','morphing'].includes(replyType) && !replyContent) throw Error('أدخل محتوى الرد');
   if(replyType==='rotating') {
@@ -81,7 +86,9 @@ export function validateWebReply(uid, input, existing = {}) {
   const imageRef = normalizeReplyImage(uid, replyType, input, existing);
   const base = {...existing};
   if (imageRef === '' || (imageRef === undefined && !IMAGE_REPLY_TYPES.has(replyType))) delete base.imageRef;
+  if (replyType !== 'html') delete base.siteProjectId;
   return {...base,trigger,triggerType,caseSensitive:input.caseSensitive===true,replyType,replyContent,target,targetNumbers,scope,folder,
+    ...(siteProjectId ? {siteProjectId} : {}),
     ...(imageRef ? {imageRef} : {}),
     isActive: input.isActive !== false,
     // [CMD-OPT-IN v8.83.0] 🎯 مفتاح «تشغيل الأوامر» لكل رد — يُحفظ مع الرد

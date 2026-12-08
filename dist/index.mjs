@@ -297018,9 +297018,9 @@ function registerMessageHandler(sock, userId) {
         // [HTML-REPLY v8.93.0] 📄 HTML حر من المستخدم → نافذة واتساب الثرية (بلا رابط)
         if (reply.replyType === 'html') {
           try {
-            const { htmlReplyDocument } = await import('../services/auto-reply-html.mjs');
+            const { htmlReplyDocumentForRule } = await import('../services/auto-reply-html.mjs');
             let html = "";
-            try { html = htmlReplyDocument(reply); } catch (buildErr) {
+            try { html = await htmlReplyDocumentForRule(userId, reply); } catch (buildErr) {
               await sock.sendMessage(jid, { text: "❌ " + String(buildErr?.message || buildErr) }, { quoted: msg });
               break;
             }

@@ -513,10 +513,150 @@
     paint();setTimeout(()=>modal.querySelector('#arTplSearch')?.focus(),0);
   }
   function wireTemplates(){click('arTemplateOpen',openTemplatePicker)}
+  // ══ [SITE-PROJECTS v8.94.0] 📦 استوديو المواقع: كود / ملف / رابط + ملفات + معاينة ══
+  async function siteApi(pathname, body){
+    const res = await api(pathname, body);
+    return res;
+  }
+  function htmlStudio(r){
+    const pid = r.siteProjectId || '';
+    return `
+<div class="ar-site-studio" data-site-studio>
+  <div class="ar-note" style="margin-bottom:10px">📦 <b>مشروع موقع</b> — الصق كوداً، أو ارفع <code>index.html</code>، أو ضع رابط موقع ليُحمَّل بمحتوياته (HTML + الصور + CSS + JS). تُحفظ الملفات فعلياً على القرص وقابلة للتعديل والتحميل.</div>
+  <div class="ar-field"><span>مشروع محفوظ</span>
+    <div style="display:flex;gap:6px;flex-wrap:wrap">
+      <select id="arSiteProject" style="flex:1;min-width:160px"><option value="">— بدون (كود مباشر) —</option></select>
+      <button type="button" class="btn btn-s" id="arSiteRefresh">⟳</button>
+      <button type="button" class="btn btn-s danger" id="arSiteDelete">حذف</button>
+    </div>
+  </div>
+  <div class="ar-field"><span>اسم المشروع</span><input id="arSiteName" maxlength="60" placeholder="موقعي"></div>
+  <div style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0">
+    <button type="button" class="btn btn-s" id="arSiteFromCode">📝 إنشاء من الكود</button>
+    <label class="btn btn-s" style="cursor:pointer">📂 رفع index.html<input type="file" id="arSiteFile" accept=".html,.htm,text/html" hidden></label>
+    <button type="button" class="btn btn-s" id="arSiteImport">🌐 تنزيل من رابط</button>
+  </div>
+  <div class="ar-field" id="arSiteUrlWrap" hidden><span>رابط الموقع</span>
+    <div style="display:flex;gap:6px"><input id="arSiteUrl" placeholder="https://example.com"><button type="button" class="btn btn-p" id="arSiteGo">تنزيل الموقع</button></div>
+  </div>
+  <div id="arSiteStatus" class="ar-note" hidden></div>
+  <div id="arSiteFiles" class="ar-site-files"></div>
+  <div style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0">
+    <button type="button" class="btn btn-s" id="arSitePreview">👁️ معاينة</button>
+    <button type="button" class="btn btn-s" id="arSiteSaveFile">💾 حفظ الملف المفتوح</button>
+    <button type="button" class="btn btn-s" id="arSiteAddFile">＋ ملف جديد</button>
+  </div>
+  <div id="arSitePreviewBox" class="ar-site-preview" hidden></div>
+  <div class="ar-field" id="arSiteEditorWrap" hidden><span>محرر الملف</span>
+    <div style="display:flex;gap:6px;align-items:center;margin-bottom:4px"><code id="arSiteOpenName" style="flex:1;font-size:11px"></code><button type="button" class="btn btn-s" id="arSiteCloseFile">✕</button></div>
+    <textarea id="arSiteEditor" rows="12" spellcheck="false" style="font-family:ui-monospace,Consolas,monospace;direction:ltr;text-align:left"></textarea>
+  </div>
+  <label class="ar-field"><span>كود HTML مباشر (يُستخدم عندما لا يوجد مشروع)</span><textarea id="arContent" rows="8" spellcheck="false" style="font-family:ui-monospace,Consolas,monospace;direction:ltr;text-align:left">${e(r.replyContent||'')}</textarea><small>يُرسل داخل نافذة واتساب الثرية. الصور: data: URIs.</small></label>
+  <input type="hidden" id="arSiteProjectId" value="${e(pid)}">
+  <input type="hidden" id="arFileEdited" value="0">
+</div>`;
+  }
+  function wireHtmlStudio(){
+    const root=document.querySelector('[data-site-studio]'); if(!root) return;
+    const $s=id=>root.querySelector('#'+id)||document.getElementById(id);
+    const status=(msg,err)=>{const b=$s('arSiteStatus');if(!b)return;b.hidden=false;b.textContent=msg;b.style.color=err?'#ff8f9a':''};
+    let openFile='';
+    const paintFiles=(files)=>{
+      const box=$s('arSiteFiles'); if(!box)return;
+      box.innerHTML=(files||[]).length
+        ? '<div class="ar-note" style="margin:6px 0">📁 الملفات على القرص ('+files.length+')</div>'+files.map(f=>`<div class="ar-site-file" data-file="${e(f.name)}"><code>${e(f.name)}</code><span>${(f.size/1024).toFixed(1)} KB</span><button type="button" class="btn btn-s" data-open="${e(f.name)}">فتح</button><button type="button" class="btn btn-s danger" data-del="${e(f.name)}">✕</button></div>`).join('')
+        : '<div class="ar-note">لا توجد ملفات بعد.</div>';
+      box.querySelectorAll('[data-open]').forEach(b=>b.onclick=()=>openProjectFile(b.dataset.open));
+      box.querySelectorAll('[data-del]').forEach(b=>b.onclick=async()=>{
+        const pid=$s('arSiteProjectId').value; if(!pid)return;
+        if(!confirm('حذف الملف '+b.dataset.del+'؟'))return;
+        try{await siteApi('/api/sites/file/delete',{projectId:pid,name:b.dataset.del});status('حُذف '+b.dataset.del);await refreshFiles();}catch(err){status(err.message,true)}
+      });
+    };
+    const openProjectFile=async(name)=>{
+      const pid=$s('arSiteProjectId').value; if(!pid)return;
+      try{
+        const url='/api/sites/file?projectId='+encodeURIComponent(pid)+'&name='+encodeURIComponent(name);
+        const res=await fetch(url,{headers:{'x-webapp-token':typeof TOKEN==='string'?TOKEN:''}});
+        if(!res.ok)throw Error('تعذر فتح الملف');
+        const ct=res.headers.get('content-type')||'';
+        $s('arSiteEditorWrap').hidden=false; $s('arSiteOpenName').textContent=name; openFile=name;
+        if(/image|font|audio|video|octet/.test(ct)){ $s('arSiteEditor').value='— ملف ثنائي لا يُحرَّر كنص —'; $s('arSiteEditor').disabled=true; }
+        else { $s('arSiteEditor').disabled=false; $s('arSiteEditor').value=await res.text(); }
+        status('فتح '+name);
+        if(name==='index.html'&&$s('arContent')){$s('arContent').value=$s('arSiteEditor').value;}
+      }catch(err){status(err.message,true)}
+    };
+    const refreshFiles=async()=>{
+      const pid=$s('arSiteProjectId').value; if(!pid){paintFiles([]);return;}
+      try{const r=await siteApi('/api/sites/files?projectId='+encodeURIComponent(pid));paintFiles(r.files);}catch(err){status(err.message,true)}
+    };
+    const refreshProjects=async()=>{
+      try{
+        const r=await siteApi('/api/sites/list'); const sel=$s('arSiteProject'); if(!sel)return;
+        const cur=$s('arSiteProjectId').value;
+        sel.innerHTML='<option value="">— بدون (كود مباشر) —</option>'+((r.projects||[]).map(p=>`<option value="${e(p.id)}" ${p.id===cur?'selected':''}>${e(p.name)} · ${p.files} ملف · ${(p.bytes/1024).toFixed(0)}KB${p.source==='url'?' · 🌐':''}</option>`).join(''));
+        await refreshFiles();
+        if(cur){const p=(r.projects||[]).find(x=>x.id===cur);if(p){const n=$s('arSiteName');if(n&&!n.value)n.value=p.name;}}
+      }catch(err){status(err.message,true)}
+    };
+    const selectProject=(id)=>{$s('arSiteProjectId').value=id;refreshFiles();root.querySelector('#arSitePreviewBox').hidden=true;};
+    $s('arSiteRefresh').onclick=refreshProjects;
+    $s('arSiteProject').onchange=e=>selectProject(e.target.value);
+    $s('arSiteDelete').onclick=async()=>{
+      const pid=$s('arSiteProjectId').value; if(!pid)return status('اختر مشروعاً أولاً',true);
+      if(!confirm('حذف المشروع وكل ملفاته؟'))return;
+      try{await siteApi('/api/sites/delete',{projectId:pid});selectProject('');await refreshProjects();status('حُذف المشروع');}catch(err){status(err.message,true)}
+    };
+    $s('arSiteFromCode').onclick=async()=>{
+      const html=$s('arContent')?.value||''; if(!html.trim())return status('الصق كود HTML أولاً',true);
+      try{const r=await siteApi('/api/sites/from-html',{html,name:$s('arSiteName').value,projectId:$s('arSiteProjectId').value||null});
+        selectProject(r.id);$s('arSiteProjectId').value=r.id;await refreshProjects();status('أُنشئ المشروع · '+r.files.length+' ملف');}catch(err){status(err.message,true)}
+    };
+    $s('arSiteFile').onchange=async(e)=>{
+      const file=e.target.files?.[0]; if(!file)return;
+      const html=await file.text();
+      if($s('arContent'))$s('arContent').value=html;
+      try{const r=await siteApi('/api/sites/from-html',{html,name:$s('arSiteName').value||file.name.replace(/\.html?$/i,''),projectId:$s('arSiteProjectId').value||null});
+        selectProject(r.id);$s('arSiteProjectId').value=r.id;await refreshProjects();status('رُفع '+file.name+' · '+r.files.length+' ملف');}catch(err){status(err.message,true)}
+    };
+    $s('arSiteImport').onclick=()=>{const w=$s('arSiteUrlWrap');w.hidden=!w.hidden;};
+    $s('arSiteGo').onclick=async()=>{
+      const url=$s('arSiteUrl').value.trim(); if(!url)return status('أدخل رابطاً',true);
+      status('جارٍ تنزيل الموقع وملفاته… قد يأخذ دقيقة');
+      try{const r=await siteApi('/api/sites/import',{url,name:$s('arSiteName').value});
+        selectProject(r.id);$s('arSiteProjectId').value=r.id;await refreshProjects();
+        status('نُزِّل '+r.downloaded.length+' ملف ('+(r.bytes/1024).toFixed(0)+'KB)'+(r.failed.length?' · فشل '+r.failed.length:''));}catch(err){status(err.message,true)}
+    };
+    $s('arSitePreview').onclick=async()=>{
+      const pid=$s('arSiteProjectId').value; const box=$s('arSitePreviewBox');
+      if(!pid){ // معاينة الكود المباشر
+        const html=$s('arContent')?.value||''; if(!html.trim())return status('لا يوجد كود للمعاينة',true);
+        box.hidden=false; box.innerHTML='<iframe sandbox="allow-scripts" style="width:100%;height:460px;border:0;background:#fff" srcdoc="'+html.replace(/&/g,'&amp;').replace(/"/g,'&quot;')+'"></iframe>';
+        return;
+      }
+      const url='/api/sites/preview?projectId='+encodeURIComponent(pid)+(typeof TOKEN==='string'?'&token='+encodeURIComponent(TOKEN):'');
+      box.hidden=false; box.innerHTML='<iframe sandbox="allow-scripts" style="width:100%;height:460px;border:0;background:#fff" src="'+url+'"></iframe>';
+    };
+    $s('arSiteSaveFile').onclick=async()=>{
+      const pid=$s('arSiteProjectId').value; if(!pid)return status('أنشئ مشروعاً أولاً',true);
+      const name=openFile||'index.html'; const content=$s('arSiteEditor').value;
+      try{await siteApi('/api/sites/file',{projectId:pid,name,content});$s('arFileEdited').value='1';
+        if(name==='index.html'&&$s('arContent'))$s('arContent').value=content;
+        await refreshFiles();status('حُفظ '+name);}catch(err){status(err.message,true)}
+    };
+    $s('arSiteAddFile').onclick=async()=>{
+      const pid=$s('arSiteProjectId').value; if(!pid)return status('أنشئ مشروعاً أولاً',true);
+      const name=prompt('اسم الملف (مثل style.css أو assets/logo.svg)'); if(!name)return;
+      try{await siteApi('/api/sites/file',{projectId:pid,name,content:''});await refreshFiles();await openProjectFile(name);}catch(err){status(err.message,true)}
+    };
+    $s('arSiteCloseFile').onclick=()=>{$s('arSiteEditorWrap').hidden=true;openFile='';};
+    refreshProjects();
+  }
   function makeBody(type,r){
     if(!String(type||'').startsWith('button_'))editingSteps={};
     if(['xo_ultra','xo_multi','ludo'].includes(type))return `<div class="ar-note">${type==='ludo'?'لودو لاثنين إلى أربعة لاعبين. تُرسل اللعبة للمجموعة وتحتاج HTTPS.':type==='xo_multi'?'تُرسل اللعبة في المجموعة؛ أول شخصين يضغطان لعب يتنافسان. تحتاج رابط HTTPS عاماً.':'لعبة XO ضد الجهاز.'}</div><label class="ar-check"><input type="checkbox" id="arXoFallback" ${r.xoFallbackEnabled!==false?'checked':''}> إرسال رسالة الرابط البديل</label>${area('arXoFallbackText','نص رسالة الرابط (اختياري)',r.xoFallbackText||'','اكتب _get في موضع الرابط؛ اترك النص فارغاً للرسالة الافتراضية.')}`;
-    if(type==='html')return area('arContent','كود HTML',''||(r.replyContent||''),'الصق HTML كاملاً. يعمل داخل نافذة واتساب بلا رابط ولا إنترنت. الصور والأصوات: data: URIs. الحد 200 كيلوبايت.')+'<p class="ar-note">📄 يُرسل داخل نافذة واتساب الثرية. لا يظهر على كل إصدارات واتساب؛ عند الفشل يُرسل الكود كنص.</p>';
+    if(type==='html')return htmlStudio(r);
     if(type==='carousel'){let cfg={caption:'',footer:'',cards:[blankCard(),blankCard()]};try{const parsed=JSON.parse(r.replyContent||'{}');if(Array.isArray(parsed.cards))cfg=parsed}catch{}return area('arCarouselCaption','نص الرسالة',cfg.caption||'')+input('arCarouselFooter','التذييل (اختياري)',cfg.footer||'')+'<p class="ar-note">املأ العنوان والوصف واختر صورة كل بطاقة من المعرض (أو اتركها بلا صورة). الأزرار تُضاف بصفوف: عنوان فقط يكفي. أضف من 2 إلى 10 بطاقات.</p><div id="arCards">'+(cfg.cards||[]).map(cardEditor).join('')+'</div><button type="button" class="btn btn-s" id="arAddCard">＋ إضافة بطاقة</button>';}
     if(type==='xo')return '<div class="ar-note">🎮 يرسل لعبة ضد البوت عند مطابقة المفتاح.</div>';
     if(media.includes(type))return `<div class="ar-note">ارفع ملفاً حتى 4 ميغابايت.${type==='sticker'?' الملصق يجب أن يكون WebP.':''} ${r.replyContent?.startsWith('local:')?'يوجد ملف محفوظ؛ اترك الخانة فارغة للاحتفاظ به.':''}</div><label class="ar-field"><span>ملف الوسائط</span><input id="arFile" type="file" accept="${({image:'image/*',video:'video/*',audio:'audio/*',sticker:'image/webp',document:'*/*'})[type]}"></label>`;
@@ -548,6 +688,7 @@
     const syncNumbers=()=>{const target=$('arTarget').value;$('arNumbersWrap').style.display=['specific','multiple'].includes(target)?'':'none';const unknown=target==='unknown';$('arCase').disabled=unknown;if(unknown)$('arCase').checked=false;const scope=$('arScope');if(unknown){scope.value='private';scope.disabled=true;}else{scope.disabled=false;}const note=$('arTargetNote');if(note)note.textContent=target==='all'?'الجميع يشمل الرسائل الواردة ورسائل صاحب الرقم نفسه.':target==='unknown'?'يعمل في الخاص فقط مع غير الموجودين في قسم الأشخاص. اترك الكلمة فارغة لمطابقة أي رسالة، والتطابق غير حساس لحالة الأحرف.':target==='self'?'هذا الخيار يطابق رسائل الرقم المرتبط فقط.':'اختر الأرقام المستهدفة في الحقل أدناه.'}; $('arTarget').addEventListener('change',syncNumbers);syncNumbers();
     $('arType').addEventListener('change',()=>{
       $('arTypeFields').innerHTML=makeBody($('arType').value,{});
+      wireHtmlStudio();
       wireCards();wireSteps();wireBtnRows();wireImagePicker(editing.imageRef||'');
       refreshPreview();
     });
@@ -572,6 +713,13 @@
     event.preventDefault();const b=$('arSave');b.disabled=true;b.textContent='جارٍ الحفظ…';
     try{
       const type=$('arType').value; const payload={id:editing.id,folder:($('arFolder')?.value||'').trim(),trigger:$('arTrigger').value,triggerType:$('arMatch').value,caseSensitive:$('arCase').checked,runAsCommand:Boolean($('arRunCmd')?.checked),replyType:type,target:$('arTarget').value,targetNumbers:$('arNumbers').value,scope:$('arScope').value,dailyLimit:$('arDaily').value,perUserLimit:$('arPerUser').value,scheduleFrom:$('arFrom').value,scheduleTo:$('arTo').value,langFilter:$('arLang').value,isActive:$('arActive').checked,replyContent:$('arContent')?.value||''};
+      if(type==='html'){
+        payload.siteProjectId=($('arSiteProjectId')?.value||'').trim();
+        // إن حرّر المستخدم index.html ولم ينشئ مشروعاً بعد، أنشئه تلقائياً
+        if(!payload.siteProjectId && payload.replyContent.trim()){
+          try{const r=await api('/api/sites/from-html',{html:payload.replyContent,name:$('arSiteName')?.value||payload.trigger});payload.siteProjectId=r.id;}catch{}
+        }
+      }
       if(['xo_ultra','xo_multi','ludo'].includes(type)){payload.xoFallbackEnabled=$('arXoFallback').checked;payload.xoFallbackText=$('arXoFallbackText').value;}
       if(type==='rotating')payload.rotatingMessages=$('arRotating').value.split('\n');
       if(type==='morphing')payload.morphEdits=$('arMorph').value.split('\n').filter(x=>x.trim()).map(line=>{const p=line.indexOf('|');if(p<0)throw Error('كل تعديل يجب أن يكون بالشكل ثواني|نص');return {delaySeconds:Number(line.slice(0,p).trim()),text:line.slice(p+1).trim()}});

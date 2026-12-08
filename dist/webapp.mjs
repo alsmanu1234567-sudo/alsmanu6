@@ -646,6 +646,32 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   app.post('/api/replies/template', parseJson, guard(async (uid, req) => reply().applyTemplate(req.body?.id)));
   app.post('/api/replies/bulk', parseJson, guard(async (uid, req) => reply().bulk(uid, req.body || {})));
   app.get('/api/replies/typing',guard(async uid=>reply().typing(uid)));
+  // ══ [SITE-PROJECTS v8.94.0] 📦 مشاريع مواقع على القرص + معاينة + استيراد رابط ══
+  const SP = () => import('../services/site-projects.mjs');
+  app.get('/api/sites/list', guard(async (uid) => ({ projects: await (await SP()).listProjects(uid) })));
+  app.post('/api/sites/create', parseJson, guard(async (uid, req) => (await SP()).createProject(uid, req.body || {})));
+  app.post('/api/sites/from-html', parseJson, guard(async (uid, req) => (await SP()).createFromHtml(uid, req.body?.html, { name: req.body?.name, projectId: req.body?.projectId || null })));
+  app.post('/api/sites/import', parseJson, guard(async (uid, req) => (await SP()).importFromUrl(uid, req.body?.url, { name: req.body?.name })));
+  app.get('/api/sites/files', guard(async (uid, req) => ({ projectId: req.query?.projectId, files: await (await SP()).listProjectFiles(uid, req.query?.projectId) })));
+  app.get('/api/sites/file', guard(async (uid, req, res) => {
+    const out = await (await SP()).readProjectFile(uid, req.query?.projectId, req.query?.name);
+    res.setHeader('Content-Type', out.mime);
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    // لا تُنفَّذ صفحات المشروع في أصل اللوحة: عرض فقط داخل sandbox
+    if (out.text !== null) res.end(out.text); else res.end(out.buffer);
+  }));
+  app.post('/api/sites/file', parseJson, guard(async (uid, req) => (await SP()).writeProjectFile(uid, req.body?.projectId, req.body?.name, req.body?.content, { base64: req.body?.base64 === true })));
+  app.post('/api/sites/file/delete', parseJson, guard(async (uid, req) => (await SP()).deleteProjectFile(uid, req.body?.projectId, req.body?.name)));
+  app.post('/api/sites/delete', parseJson, guard(async (uid, req) => (await SP()).deleteProject(uid, req.body?.projectId)));
+  app.get('/api/sites/preview', guard(async (uid, req, res) => {
+    const doc = await (await SP()).buildProjectDocument(uid, req.query?.projectId);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Security-Policy', "sandbox allow-scripts; default-src 'none'; img-src data:; media-src data:; style-src 'unsafe-inline' data:; script-src 'unsafe-inline'; font-src data:;");
+    res.end(doc);
+  }));
+
   app.post('/api/replies/typing',parseJson,guard(async(uid,req)=>reply().saveTyping(uid,req.body)));
   app.post('/api/replies/delay', parseJson, guard(async (uid, req) => reply().delay(uid, req.body?.id, req.body?.enabled)));
 
@@ -1999,11 +2025,11 @@ const HTML_PAGE = `<!DOCTYPE html>
 <script defer src="/sitegen-web.js"></script>
 <script defer src="/member-manager.js" onload="if (typeof TAB !== 'undefined' && TAB === 'members') render()"></script>
 <script defer src="/messages-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'messages') render()"></script>
-<script defer src="/number-info-web.js?v=8.93.0"></script>
-<script defer src="/my-msgs-web.js?v=8.93.0" onload="if (typeof TAB !== 'undefined' && TAB === 'mymsgs') render()"></script>
+<script defer src="/number-info-web.js?v=8.94.0"></script>
+<script defer src="/my-msgs-web.js?v=8.94.0" onload="if (typeof TAB !== 'undefined' && TAB === 'mymsgs') render()"></script>
 <script defer src="/ai-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'ai') render()"></script>
 <script defer src="/status-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'status') render()"></script>
-<script defer src="/auto-join-web.js?v=8.93.0" onload="if (typeof TAB !== 'undefined' && TAB === 'autoJoin') render()"></script>
+<script defer src="/auto-join-web.js?v=8.94.0" onload="if (typeof TAB !== 'undefined' && TAB === 'autoJoin') render()"></script>
 <script defer src="/auto-replies.js" onload="if (typeof TAB !== 'undefined' && TAB === 'replies') render()"></script>
 <style>
 :root{
@@ -3602,7 +3628,7 @@ async function delRule(){
 load();
 setInterval(()=>{if(!document.hidden)load()}, 30000);
 </script>
-<script defer src="/chats-web.js?v=8.93.0" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=8.93.0"></script>
+<script defer src="/chats-web.js?v=8.94.0" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
+<script defer src="/group-chat-web.js?v=8.94.0"></script>
 </body>
 </html>`;

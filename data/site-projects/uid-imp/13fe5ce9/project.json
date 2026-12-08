@@ -1,0 +1,10 @@
+{
+  "id": "13fe5ce9",
+  "name": "example.com",
+  "source": "url",
+  "url": "https://example.com/page",
+  "createdAt": "2026-12-08T18:28:40.777Z",
+  "bytes": 197,
+  "downloaded": 3,
+  "failed": 0
+}

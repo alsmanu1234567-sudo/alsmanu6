@@ -73,6 +73,19 @@ export function wrapHtmlReply(userHtml, { title = "واجهة", height = 520 } =
 </div>`;
 }
 
+/**
+ * [SITE-PROJECTS v8.94.0] إن كان الرد مرتبطاً بمشروع موقع، يُبنى المستند من
+ * ملفات المشروع على القرص (index.html + الصور + CSS + JS مدموجة).
+ */
+export async function htmlReplyDocumentForRule(uid, rule, options = {}) {
+  const projectId = String(rule?.siteProjectId || "").trim();
+  if (projectId) {
+    const { buildProjectDocument } = await import("./site-projects.mjs");
+    return buildProjectDocument(uid, projectId);
+  }
+  return htmlReplyDocument(rule, options);
+}
+
 /** يُستدعى من محرك الردود: يعيد مستند HTML جاهزاً للنافذة. */
 export function htmlReplyDocument(rule, options = {}) {
   return buildHtmlReplyDocument(rule?.replyContent, options.title || `رد ${rule?.trigger || ""}`.trim() || "واجهة");
