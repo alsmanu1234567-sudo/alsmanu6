@@ -17,7 +17,7 @@ test("① إضافة قناة تقبل رابطاً لا معرّفاً فقط",
 
 test("② الإضافة تشترك فعلياً حتى تصل الرسائل", () => {
   const at = fw.indexOf("export async function webAddChannel");
-  const block = fw.slice(at, at + 2400);
+  const block = fw.slice(at, at + 4200);
   assert.match(block, /subscribeNewsletterUpdates/);
   assert.match(block, /subscribed/);
 });

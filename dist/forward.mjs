@@ -221,16 +221,22 @@ function saveRules(rules) {
   _cacheInvalidate();
 }
 function loadChats() {
-  try {
-    const c = JSON.parse(readFileSync(CHATS_FILE, "utf8"));
-    if (!Array.isArray(c.groups)) c.groups = [];
-    if (!Array.isArray(c.channels)) c.channels = [];
-    return c;
+  const main = _readChatsFile(CHATS_FILE);
+  if (main) return main;
+  // [KEEP-CHANNELS] الملف تالف أو مفقود ⇒ لا نُرجع قائمة فارغة فوراً (هذا
+  // كان يمحو القنوات نهائياً عند أول كتابة بعد تلف الملف).
+  const bak = _readChatsFile(_chatsBackupFile());
+  if (bak) {
+    try { console.warn("[FORWARD] ملف القنوات/المجموعات تالف — استُعيد من النسخة الاحتياطية"); } catch { }
+    return bak;
   }
-  catch { return { groups: [], channels: [] }; }
+  return { groups: [], channels: [] };
 }
 function saveChats(chats) {
-  _atomicWrite(CHATS_FILE, JSON.stringify(chats, null, 2));
+  const text = JSON.stringify(chats, null, 2);
+  _atomicWrite(CHATS_FILE, text);
+  // نسخة احتياطية دائماً ⇒ تلف الملف لم يعد يعني فقدان القنوات
+  try { _atomicWrite(_chatsBackupFile(), text); } catch { }
   _cacheInvalidate();
 }
 
@@ -1797,12 +1803,53 @@ export function isForwardCb(data) {
   return typeof data === "string" && data.startsWith("fw_");
 }
 
+// ═══════════════════════════════════════════════════════════════════
+// [RESOLVE-CHANNELS v8.92.3] 🐞 السبب الحقيقي لـ«التحويل من القنوات لا يعمل»:
+// حين تُضاف قناة بلا رقم واتساب متصل، تُحفظ بمعرّف مؤقت `invite:CODE`.
+// و`subscribeForwardChannels` يشترط `id.endsWith("@newsletter")` ⇒ **لا يشترك
+// فيها أبداً** ⇒ لا تصل رسائلها ⇒ القاعدة لا تُنفَّذ ولا شيء يخبرك بالسبب.
+// هنا نحوّل المعرّفات المؤقتة إلى معرّفات حقيقية عند أول اتصال ثم نُشترك.
+// ═══════════════════════════════════════════════════════════════════
+export async function resolvePendingChannels(sock, uid = null) {
+  if (!sock?.newsletterMetadata) return { resolved: 0, failed: 0 };
+  const chats = loadChats();
+  const pending = chats.channels.filter((c) =>
+    String(c?.id || "").startsWith("invite:") && (!uid || String(c.ownerUid) === String(uid))
+  );
+  if (!pending.length) return { resolved: 0, failed: 0 };
+  let resolved = 0, failed = 0, dirty = false;
+  for (const ch of pending) {
+    const code = String(ch.id).slice("invite:".length);
+    try {
+      const meta = await sock.newsletterMetadata("invite", code);
+      if (!meta?.id || !String(meta.id).endsWith("@newsletter")) { failed++; continue; }
+      ch.id = meta.id;
+      const nm = typeof meta.name === "string" ? meta.name.trim() : "";
+      if (nm && !/^\d+$/.test(nm)) ch.name = nm;
+      // رقم القناة = رقم السوكت الذي حلّها (حتى لا تعود مخفية في القائمة)
+      const ph = _ownNumberOfSock(sock);
+      if (ph && !ch.phoneNumber) ch.phoneNumber = _normalizePhone(ph);
+      dirty = true; resolved++;
+      try { await sock.subscribeNewsletterUpdates?.(meta.id); } catch { }
+      try { await sock.newsletterFollow?.(meta.id); } catch { }
+      console.log(`[FORWARD] ✅ حُلّت القناة المؤقتة ${ch.id} وتم الاشتراك فيها`);
+    } catch (e) {
+      failed++;
+      console.log(`[FORWARD] ❌ تعذّر حل القناة invite:${code} | ${e?.message || e}`);
+    }
+  }
+  if (dirty) saveChats(chats);
+  return { resolved, failed };
+}
+
 // [NEWSLETTER-FIX] الاشتراك في قنوات مالك السوكت فقط لاستقبال رسائلها الحية
 export async function subscribeForwardChannels(sock) {
   if (!sock?.subscribeNewsletterUpdates) {
     console.log("[FORWARD] subscribeNewsletterUpdates غير موجود في السوكت");
     return;
   }
+  // أولاً: حلّ أي قناة محفوظة بمعرّف مؤقت حتى تصبح قابلة للاشتراك
+  try { await resolvePendingChannels(sock, _ownerOfSock(sock)); } catch { }
   try {
     const owner = _ownerOfSock(sock);
     const allChannels = loadChats().channels;
@@ -1883,6 +1930,9 @@ export function startNewsletterRenewal(sock) {
   }
   const timer = setInterval(async () => {
     if (!sock?.subscribeNewsletterUpdates) return;
+    // [RESOLVE-CHANNELS v8.92.3] حلّ القنوات المؤقتة هنا أيضاً: التجديد الدوري
+    // كان يتخطاها بنفس الشرط، فقناة أُضيفت قبل الاتصال تبقى صامتة للأبد.
+    try { await resolvePendingChannels(sock, _ownerOfSock(sock)); } catch { }
     const owner = _ownerOfSock(sock);
     const channels = loadChats().channels.filter(ch =>
       ch.id?.endsWith("@newsletter") && (!owner || String(ch.ownerUid) === String(owner))
@@ -1937,8 +1987,15 @@ export function webGetOverview(uid) {
   const groups = userGroups(uid)
     .filter((g) => !g.phoneNumber || owned.has(_normalizePhone(g.phoneNumber)))
     .map((g) => ({ ...g, phoneNumber: g.phoneNumber || (numbers.length === 1 ? numbers[0] : null) }));
-  const channels = userChannels(uid).filter((c) => !c.phoneNumber || owned.has(_normalizePhone(c.phoneNumber)));
-  const rules = userRules(uid).filter((r) => !r.sourceNumber || owned.has(_normalizePhone(r.sourceNumber)));
+  // [KEEP-CHANNELS v8.92.3] 🐞 القناة التي رُبطت برقم انقطع/تغيّر كانت **تختفي
+  // من القسم بصمت** (شرط `owned.has(phoneNumber)`) ⇒ يبدو أن القنوات «ضاعت».
+  // لا نحذف شيئاً من المستخدم: نُعيدها ونعلّمها أنها تحتاج إعادة ربط برقم.
+  const _orphan = (x) => {
+    const ph = _normalizePhone(x?.phoneNumber);
+    return !!ph && !owned.has(ph);
+  };
+  const channels = userChannels(uid).map((c) => (_orphan(c) ? { ...c, needsNumberBinding: true } : c));
+  const rules = userRules(uid).map((r) => (_orphan(r) ? { ...r, needsNumberBinding: true } : r));
   return {
     numbers,
     channels,
@@ -2047,23 +2104,34 @@ export async function webAddChannel(uid, ch) {
   // ④ اشتراك حقيقي حتى تصل رسائل القناة (بدونه لا تحويل)
   // [FW-FOLLOW v8.84.0] 🐛 كان `followed` غير معرّف إطلاقاً ⇒ الواجهة تعرض
   // «لم تُتابع» دائماً حتى عند النجاح. نُبلّغ بالحالتين الحقيقيتين.
+  // [FW-SUBSCRIBE v8.92.3] 🐞 كان الفشل صامتاً تماماً: تُحفظ القناة في القائمة
+  // ويُقال «تمت الإضافة» بينما **لم يُشترك** فيها أحد ⇒ لا تصل رسائلها أبداً
+  // ⇒ التحويل لا يعمل ويبدو أن القناة «موجودة» بلا سبب. نُبلّغ بالسبب الحقيقي.
   let subscribed = false;
   let followed = false;
+  let warn = null;
   try {
     const sock = phoneNumber ? _sockForNumber(phoneNumber) : _sockForUser(uid);
-    if (sock) {
+    if (!sock) {
+      warn = "لا يوجد رقم واتساب متصل الآن — القناة محفوظة لكن **لن تصل رسائلها** حتى يتصل الرقم. لن يعمل التحويل قبل ذلك.";
+    } else {
       if (typeof sock.newsletterFollow === "function") {
-        try { await sock.newsletterFollow(id); followed = true; } catch { }
+        try { await sock.newsletterFollow(id); followed = true; } catch (e) { warn = warn || `تعذّرت متابعة القناة: ${e?.message || "سبب غير معروف"}`; }
       }
       if (typeof sock.subscribeNewsletterUpdates === "function") {
-        try { await sock.subscribeNewsletterUpdates(id); subscribed = true; } catch { }
+        try { await sock.subscribeNewsletterUpdates(id); subscribed = true; } catch (e) { warn = warn || `تعذّر الاشتراك في تحديثات القناة: ${e?.message || "سبب غير معروف"}`; }
+      }
+      if (!subscribed && !followed && !warn) {
+        warn = "السوكت لا يدعم الاشتراك في القنوات — لن تصل رسائل هذه القناة.";
       }
     }
-  } catch { }
+  } catch (e) { warn = `فشل الاشتراك: ${e?.message || String(e)}`; }
 
   return {
-    added, already: false, id, name: preview.name || id, subscribed, followed,
-    message: added ? "تمت إضافة القناة" : "القناة موجودة",
+    added, already: false, id, name: preview.name || id, subscribed, followed, warn,
+    message: added
+      ? (warn ? "أُضيفت القناة — لكن التحويل لن يعمل بعد" : "تمت إضافة القناة والاشتراك فيها")
+      : "القناة موجودة",
   };
 }
 
@@ -2337,6 +2405,28 @@ export function webUpdateRule(uid, ruleId, patch) {
 // عند الاستعادة بصمت، ويبدو كأن البوت فقد إعداداته عند التوقف.
 // هذه الدوال الثلاث هي الوصلة المفقودة.
 // ═══════════════════════════════════════════════════════════════════
+
+// ═══════════════════════════════════════════════════════════════════
+// [KEEP-CHANNELS v8.92.3] 🐞 «قسم القنوات يضيع بعد إعادة التشغيل».
+// سببان حقيقيان اكتُشفا:
+//   ① data/forward-chats.json كان **متتبَّعاً في git** ⇒ أي تحديث/سحب من
+//     المستودع يستعيد نسخة قديمة (97 مجموعة · 0 قناة) فيمحو قنواتك.
+//   ② الكتابة غير الذرّية (سابقاً) + لا نسخة احتياطية ⇒ ملف تالف = قائمة فارغة.
+// العلاج: الحفظ صار يترك نسخة .bak، والقراءة تستعيد منها عند التلف،
+// وأُخرجت الملفات من git (.gitignore) فلا يمسّها أي تحديث بعد اليوم.
+// ═══════════════════════════════════════════════════════════════════
+function _chatsBackupFile() { return `${CHATS_FILE}.bak`; }
+function _readChatsFile(file) {
+  try {
+    const c = JSON.parse(readFileSync(file, "utf8"));
+    if (c && typeof c === "object") {
+      if (!Array.isArray(c.groups)) c.groups = [];
+      if (!Array.isArray(c.channels)) c.channels = [];
+      return c;
+    }
+  } catch { }
+  return null;
+}
 
 /** كل ما يخصّ تحويلات مستخدم — للنسخ الاحتياطي (بلا أي توكن أو سر). */
 export function exportForwarding(uid) {

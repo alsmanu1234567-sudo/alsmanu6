@@ -37,3 +37,12 @@ data/webapp-tokens.json
 
 # Runtime Telegram credential (never commit)
 data/telegram_token.json
+
+# [v8.92.3] ⛔ بيانات حيّة — لا تُتتبَّع في git إطلاقاً.
+# كانت متتبَّعة ⇒ أي تحديث/سحب من المستودع يستعيد نسخة قديمة (أو فارغة)
+# فيمحو قنواتك ومجموعاتك وقواعد تحويلك عند كل إعادة تشغيل.
+data/forward-chats.json
+data/forward-chats.json.bak
+data/forward-rules.json
+data/forward-rules.json.bak
+data/telegram_token.json
