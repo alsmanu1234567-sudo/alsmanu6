@@ -532,7 +532,6 @@
   </div>
   <div class="ar-field"><span>اسم المشروع</span><input id="arSiteName" maxlength="60" placeholder="موقعي"></div>
   <div style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0">
-    <button type="button" class="btn btn-s" id="arSiteFromCode">📝 إنشاء من الكود</button>
     <label class="btn btn-s" style="cursor:pointer">📂 رفع index.html<input type="file" id="arSiteFile" accept=".html,.htm,text/html" hidden></label>
     <button type="button" class="btn btn-s" id="arSiteImport">🌐 تنزيل من رابط</button>
   </div>
@@ -551,7 +550,7 @@
     <div style="display:flex;gap:6px;align-items:center;margin-bottom:4px"><code id="arSiteOpenName" style="flex:1;font-size:11px"></code><button type="button" class="btn btn-s" id="arSiteCloseFile">✕</button></div>
     <textarea id="arSiteEditor" rows="12" spellcheck="false" style="font-family:ui-monospace,Consolas,monospace;direction:ltr;text-align:left"></textarea>
   </div>
-  <label class="ar-field"><span>كود HTML مباشر (يُستخدم عندما لا يوجد مشروع)</span><textarea id="arContent" rows="8" spellcheck="false" style="font-family:ui-monospace,Consolas,monospace;direction:ltr;text-align:left">${e(r.replyContent||'')}</textarea><small>يُرسل داخل نافذة واتساب الثرية. الصور: data: URIs.</small></label>
+  <label class="ar-field"><span>كود HTML</span><textarea id="arContent" rows="10" spellcheck="false" style="font-family:ui-monospace,Consolas,monospace;direction:ltr;text-align:left">${e(r.replyContent||'')}</textarea><small>ابدأ الكتابة أو الصق الكود — يُنشأ المشروع ويُحفظ <code>index.html</code> تلقائياً. الصور تُبنى بالكود أو ترفعها كملفات.</small></label>
   <input type="hidden" id="arSiteProjectId" value="${e(pid)}">
   <input type="hidden" id="arFileEdited" value="0">
 </div>`;
@@ -608,11 +607,29 @@
       if(!confirm('حذف المشروع وكل ملفاته؟'))return;
       try{await siteApi('/api/sites/delete',{projectId:pid});selectProject('');await refreshProjects();status('حُذف المشروع');}catch(err){status(err.message,true)}
     };
-    $s('arSiteFromCode').onclick=async()=>{
-      const html=$s('arContent')?.value||''; if(!html.trim())return status('الصق كود HTML أولاً',true);
-      try{const r=await siteApi('/api/sites/from-html',{html,name:$s('arSiteName').value,projectId:$s('arSiteProjectId').value||null});
-        selectProject(r.id);$s('arSiteProjectId').value=r.id;await refreshProjects();status('أُنشئ المشروع · '+r.files.length+' ملف');}catch(err){status(err.message,true)}
-    };
+    // [SITE-AUTOCREATE v8.94.2] لا زر «إنشاء»): الكتابة في مربع الكود تُنشئ المشروع
+    // تلقائياً وتحفظ index.html — فيصبح تدفّق المستخدم: اسم ← كود ← حفظ الرد.
+    let autoTimer=null, autoBusy=false;
+    async function autosaveCode(){
+      if(autoBusy) return;
+      const html=String($s('arContent')?.value||'');
+      if(!html.trim()) return;
+      autoBusy=true;
+      try{
+        const pid=$s('arSiteProjectId').value||null;
+        const r=await siteApi('/api/sites/from-html',{html,name:$s('arSiteName')?.value||'',projectId:pid});
+        const wasNew=!pid;
+        $s('arSiteProjectId').value=r.id;
+        await refreshProjects();
+        $s('arSiteProjectId').value=r.id;
+        status((wasNew?'✅ أُنشئ المشروع تلقائياً · ':'💾 حُفظ index.html · ')+r.files.length+' ملف');
+      }catch(err){ status('⚠️ '+err.message,true); }
+      finally{ autoBusy=false; }
+    }
+    if($s('arContent')) $s('arContent').addEventListener('input',()=>{
+      clearTimeout(autoTimer);
+      autoTimer=setTimeout(autosaveCode, 1200);
+    });
     $s('arSiteFile').onchange=async(e)=>{
       const file=e.target.files?.[0]; if(!file)return;
       const html=await file.text();
@@ -639,14 +656,18 @@
       box.hidden=false; box.innerHTML='<iframe sandbox="allow-scripts" style="width:100%;height:460px;border:0;background:#fff" src="'+url+'"></iframe>';
     };
     $s('arSiteSaveFile').onclick=async()=>{
-      const pid=$s('arSiteProjectId').value; if(!pid)return status('أنشئ مشروعاً أولاً',true);
+      let pid=$s('arSiteProjectId').value;
+      if(!pid){ await autosaveCode(); pid=$s('arSiteProjectId').value; }
+      if(!pid)return status('اكتب كود HTML أولاً',true);
       const name=openFile||'index.html'; const content=$s('arSiteEditor').value;
       try{await siteApi('/api/sites/file',{projectId:pid,name,content});$s('arFileEdited').value='1';
         if(name==='index.html'&&$s('arContent'))$s('arContent').value=content;
         await refreshFiles();status('حُفظ '+name);}catch(err){status(err.message,true)}
     };
     $s('arSiteAddFile').onclick=async()=>{
-      const pid=$s('arSiteProjectId').value; if(!pid)return status('أنشئ مشروعاً أولاً',true);
+      let pid=$s('arSiteProjectId').value;
+      if(!pid){ await autosaveCode(); pid=$s('arSiteProjectId').value; }
+      if(!pid)return status('اكتب كود HTML أولاً',true);
       const name=prompt('اسم الملف (مثل style.css أو assets/logo.svg)'); if(!name)return;
       try{await siteApi('/api/sites/file',{projectId:pid,name,content:''});await refreshFiles();await openProjectFile(name);}catch(err){status(err.message,true)}
     };
@@ -714,10 +735,19 @@
     try{
       const type=$('arType').value; const payload={id:editing.id,folder:($('arFolder')?.value||'').trim(),trigger:$('arTrigger').value,triggerType:$('arMatch').value,caseSensitive:$('arCase').checked,runAsCommand:Boolean($('arRunCmd')?.checked),replyType:type,target:$('arTarget').value,targetNumbers:$('arNumbers').value,scope:$('arScope').value,dailyLimit:$('arDaily').value,perUserLimit:$('arPerUser').value,scheduleFrom:$('arFrom').value,scheduleTo:$('arTo').value,langFilter:$('arLang').value,isActive:$('arActive').checked,replyContent:$('arContent')?.value||''};
       if(type==='html'){
+        // [SITE-AUTOCREATE v8.94.2] المشروع يُنشأ تلقائياً إن لم يكن موجوداً،
+        // ثم يُحفظ الكود الحالي في index.html قبل حفظ الرد — بلا أي زر إضافي.
         payload.siteProjectId=($('arSiteProjectId')?.value||'').trim();
-        // إن حرّر المستخدم index.html ولم ينشئ مشروعاً بعد، أنشئه تلقائياً
-        if(!payload.siteProjectId && payload.replyContent.trim()){
-          try{const r=await api('/api/sites/from-html',{html:payload.replyContent,name:$('arSiteName')?.value||payload.trigger});payload.siteProjectId=r.id;}catch{}
+        const code=String(payload.replyContent||'');
+        try{
+          const r=await api('/api/sites/from-html',{
+            html: code,
+            name: ($('arSiteName')?.value||'').trim() || payload.trigger,
+            projectId: payload.siteProjectId || null,
+          });
+          payload.siteProjectId=r.id;
+        }catch(err){
+          if(!payload.siteProjectId) throw new Error('تعذّر إنشاء مشروع الموقع: '+err.message);
         }
       }
       if(['xo_ultra','xo_multi','ludo'].includes(type)){payload.xoFallbackEnabled=$('arXoFallback').checked;payload.xoFallbackText=$('arXoFallbackText').value;}
