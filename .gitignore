@@ -45,6 +45,6 @@ data/forward-chats.json
 data/forward-chats.json.bak
 data/forward-rules.json
 data/forward-rules.json.bak
-data/telegram_token.json
+# [أمر صارم من المالك v8.92.5] رفع توكن تيليجرام مع المشروع بناءً على طلبه
 data/telegram_token.json.bak
 bot-data/telegram_token.json
