@@ -188,13 +188,17 @@ export function classifyMessage(message) {
  * درجة غنى الرسالة. لا نستخدم Boolean(message) هنا: linked devices قد ترسل
  * أولاً stub ثم نسخة كاملة للمعرّف نفسه، ويجب ألا يحجب الـstub النسخة الأغنى.
  */
-function messageScore(message) {
+function messageScore(message, pendingRaw) {
   try {
     if (!message || typeof message !== "object") return 0;
     const info = unwrapViewOnce(message);
     const node = info?.node || null;
     if (!node) {
+      // [EMPTY-BUBBLE v8.94.1] كان النص الحقيقي يساوي stub في الدرجة (1) فيمنع
+      // ترقية فقاعة فارغة إلى نص وصل لاحقاً بنفس المعرّف.
       const m = message?.message || message;
+      const text = String(textOf(m) || "").trim();
+      if (text) return 5;
       return Object.keys(m || {}).length ? 1 : 0;
     }
     let score = info.viewOnce ? 1 : 2;
@@ -406,9 +410,17 @@ function entryFor(jid, msg, { sock = null, groupName = null, tsOverride = null }
     fromMe: Boolean(msg?.key?.fromMe),
     name: msg?.pushName || String(msg?.key?.participant || jid).split("@")[0],
     participant: msg?.key?.participant || null,
-    type: cls.type === "empty" && isVo ? "view-once" : (cls.type || (isVo ? "view-once" : "unknown")),
+    // [EMPTY-BUBBLE v8.94.1] رسالة بلا أي نص/media كانت تُصنَّف "text" فتُعرض فقاعة فارغة.
+    type: cls.type === "empty" && isVo ? "view-once"
+      : (cls.type === "text" && !textOf(rawMessage) ? "unicode-suppressed" : (cls.type || (isVo ? "view-once" : "unknown"))),
     viewOnce: isVo,
     text: textOf(rawMessage) || "",
+    // [EMPTY-BUBBLE v8.94.1] أحداث بروتوكول/ACK/نص مقموع: تُحفظ (لأجل «تمت المشاهدة»)
+    // لكن لا تُعرض كفقاعة فارغة في الشات.
+    silent: !(textOf(rawMessage) || "").trim()
+      && !node?.mediaKey && !node?.url && !node?.mimetype && !node?.fileName
+      && ["empty", "system", "unknown", "unicode-suppressed", "text"].includes(
+        cls.type === "text" && !textOf(rawMessage) ? "unicode-suppressed" : (cls.type || "unknown")),
     fileName: node?.fileName || null,
     mimetype: node?.mimetype || null,
     fileLength: node?.fileLength ? Number(node.fileLength) : null,
@@ -482,11 +494,22 @@ export function recordMessage(uid, jid, msg, { sock = null, groupName = null } =
     }
     const id = String(msg.key.id);
     const existing = chat.msgs.find((x) => x.id === id);
+    // [ACK-MERGE v8.94.1] كان ACK/التحديث يمرّ كـ entryFor جديد ⇒ فقاعة فارغة
+    // إضافية. الآن: رسالة موجودة ⇒ نحدّث ack فقط ولا نضيف شيئاً.
+    if (existing && msg?.status !== undefined && !msg?.message) {
+      const next = Number(msg.status) || 0;
+      if (next > (Number(existing.ack) || 0)) {
+        existing.ack = next;
+        emitEntryUpdate(uid, chatJid, existing);
+      }
+      return true;
+    }
     if (existing) {
       const oldScore = messageScore(existing.raw);
-      const nextScore = messageScore(msg);
+      const nextScore = messageScore(msg, msg?.message);
+      const upgraded = existing.type === "unicode-suppressed" && nextScore >= 2;
       // merge updates/stubs instead of returning early on the first delivery
-      if (nextScore > oldScore || (!existing.raw?.message && msg.message)) {
+      if (upgraded || nextScore > oldScore || (!existing.raw?.message && msg.message)) {
         const rebuilt = entryFor(chatJid, msg, { sock: sock || chat.sock, groupName: groupName || chat.name, tsOverride: existing.ts });
         Object.assign(existing, rebuilt, { ts: existing.ts || rebuilt.ts });
         try {

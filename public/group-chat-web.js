@@ -32,6 +32,8 @@
     lastCatch: 0, memberRequest: 0, pending: new Map(), rec: null,
     // [CHAT-INTERACT v8.59.0] تفاعلات + بروفايل المجموعة + الصور
     reactionTarget: null, quickNode: null, groupProfile: null, avatarKey: '', seen: new Set(),
+    // [EMPTY-BUBBLE v8.94.1] إخفاء أحداث واتساب غير المرئية افتراضياً
+    showSilent: false,
   };
 
   /* ────────────────────────── الثيم ────────────────────────── */
@@ -91,6 +93,7 @@
     border-radius:14px 4px 14px 14px;background:linear-gradient(165deg,rgba(6,22,8,.92),rgba(6,5,8,.94))}
   .hck-msg.pressing{transform:scale(.975);border-color:var(--acid);box-shadow:0 0 0 2px #8bff3d55}
   .hck-msg.pending{opacity:.6}
+  #hck-showhidden.on{border-color:#8bff3d;color:#8bff3d}
   .hck-msg.failed{border-color:#ff2038cc;background:#3a0510cc}
   .hck-who{display:inline-flex;align-items:center;gap:5px;margin-bottom:4px;font-family:ui-monospace,monospace;font-size:10.5px;
     font-weight:900;color:#ff8b99;letter-spacing:.3px}
@@ -497,10 +500,19 @@
   }
 
   /* ───────────────────────────── العرض ───────────────────────────── */
+  // [EMPTY-BUBBLE v8.94.1] سجل الشات كان يعرض كل حدث واتساب كفقاعة، فتظهر
+  // فقاعات فارغة (ACK، رسائل مقموعة، أحداث بروتوكول). الآن تُخفى الأحداث غير
+  // المرئية، ويبقى زر «عرض الأحداث المخفية» لمن يريد رؤية كل شيء.
+  const isSilentEvent = (m) => Boolean(m && m.silent) && !m.revoked && !m.hasMedia && !m.thumb;
   function visible() {
     const needle = String(state.filter || '').toLowerCase();
-    if (!needle) return state.messages;
-    return state.messages.filter((m) => [m.text, m.name, m.type, m.fileName].filter(Boolean).join(' ').toLowerCase().includes(needle));
+    const base = state.showSilent === true ? state.messages : state.messages.filter((m) => !isSilentEvent(m));
+    if (!needle) return base;
+    return base.filter((m) => [m.text, m.name, m.type, m.fileName].filter(Boolean).join(' ').toLowerCase().includes(needle));
+  }
+  /** عدد الأحداث المخفية — لعرضه في زر الشريط */
+  function hiddenCount() {
+    return state.messages.filter((m) => isSilentEvent(m)).length;
   }
   function render(messages, preserveScroll) {
     const body = el('hck-body');
@@ -514,6 +526,8 @@
         : '<div class="hck-empty"><b>// لا رسائل بعد</b>ستظهر رسائل الأعضاء هنا فور وصولها.<br>أرسل أول رسالة لبدء الاقتحام.</div>';
       return;
     }
+    const counter = el('hck-hidden-count');
+    if (counter) counter.textContent = String(hiddenCount());
     body.innerHTML = list.map(bubble).join('');
     body.querySelectorAll('.hck-msg').forEach((node) => {
       const message = state.messages.find((m) => String(m.id) === String(node.dataset.id));
@@ -1636,6 +1650,7 @@
       </header>
       <div class="hck-tools">
         <input class="hck-find" id="hck-find" type="search" placeholder="// ابحث داخل الرسائل…">
+        <button class="hck-ico" id="hck-showhidden" title="عرض/إخفاء أحداث واتساب غير المرئية (ACK · رسائل مقموعة)">👁 <span id="hck-hidden-count">0</span></button>
       </div>
       <main class="hck-body" id="hck-body"><div class="hck-empty"><b>// INITIALIZING</b>جارٍ الاتصال بالقناة…</div></main>
       <footer class="hck-foot">
@@ -1681,6 +1696,12 @@
     };
     el('hck-mic').onclick = () => recordVoice(el('hck-mic'));
     el('hck-find').oninput = (event) => { state.filter = event.target.value.trim().toLowerCase(); render(state.messages, true); };
+    // [EMPTY-BUBBLE v8.94.1] مفتاح إظهار الأحداث المخفية
+    el('hck-showhidden') && (el('hck-showhidden').onclick = () => {
+      state.showSilent = state.showSilent !== true;
+      el('hck-showhidden').classList.toggle('on', state.showSilent);
+      render(state.messages, true);
+    });
     el('hck-in').addEventListener('keydown', (event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send(); } });
     el('hck-in').addEventListener('input', () => {
       const node = el('hck-in');
