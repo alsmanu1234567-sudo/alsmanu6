@@ -7,7 +7,7 @@ import { validateInteractiveConfig } from '../services/auto-reply-interactive.mj
 import { normalizeImageRef } from '../services/reply-media.mjs';
 import { listTemplates, applyTemplate as applyReplyTemplate } from '../services/reply-templates.mjs';
 
-const TYPES = new Set(['text','ai','reaction','rotating','morphing','xo','xo_ultra','xo_multi','ludo','button_quick','button_list','button_url','carousel','image','video','audio','document','sticker','code']);
+const TYPES = new Set(['text','ai','reaction','rotating','morphing','xo','xo_ultra','xo_multi','ludo','button_quick','button_list','button_url','carousel','image','video','audio','document','sticker','code','html']);
 const MEDIA = new Set(['image','video','audio','document','sticker']);
 const STR = (v,max,name) => { const s=String(v ?? '').trim(); if(s.length>max) throw Error(`${name} طويل جداً`); return s; };
 const integer = (v,name) => { const n=Number(v || 0); if(!Number.isInteger(n)||n<0||n>100000) throw Error(`${name} غير صالح`);return n; };
@@ -60,6 +60,8 @@ export function validateWebReply(uid, input, existing = {}) {
   if(replyType==='xo_ultra') replyContent='__xo_ultra__';
   if(replyType==='xo_multi') replyContent='__xo_multi__';
   if(replyType==='ludo') replyContent='__ludo__';
+  // [HTML-REPLY v8.93.0] 📄 نوع HTML: المستخدم يكتب الكود بنفسه، فيجب ألا يُقبل فارغاً
+  if(replyType==='html'){ if(!replyContent.trim()) throw Error('الصق كود HTML في محتوى الرد'); if(replyContent.length>200000) throw Error('كود HTML أكبر من 200 كيلوبايت'); }
   if(MEDIA.has(replyType) && !(existing.replyType===replyType && existing.replyContent===replyContent)) localMedia(uid,replyContent);
   if(['text','reaction','morphing'].includes(replyType) && !replyContent) throw Error('أدخل محتوى الرد');
   if(replyType==='rotating') {

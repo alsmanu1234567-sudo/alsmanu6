@@ -125777,6 +125777,7 @@ function replyTypeKeyboard() {
       [{ text: "\u{1F3AE} \u0644\u0639\u0628\u0629 X \u0648 O \u0636\u062F \u0627\u0644\u0628\u0648\u062A", callback_data: "rtype_xo" }],
       [{ text: "🎲 لودو رويال جماعية", callback_data: "rtype_ludo" }],
       [{ text: "🎮 XO نافذة ضد البوت", callback_data: "rtype_xo_ultra" }, { text: "👥 XO نافذة شخصين", callback_data: "rtype_xo_multi" }],
+      [{ text: "📄 واجهة HTML حرة", callback_data: "rtype_html" }],
       [{ text: "🔘 أزرار رد سريع", callback_data: "rtype_button_quick" }, { text: "🔗 أزرار روابط", callback_data: "rtype_button_url" }],
       [{ text: "📋 قائمة خيارات", callback_data: "rtype_button_list" }],
       [{ text: "🃏 بطاقات تمرير", callback_data: "rtype_carousel" }],
@@ -297014,6 +297015,29 @@ function registerMessageHandler(sock, userId) {
         // [v8.89.0] 📦 رد كود: مربّع كود حقيقي بزر نسخ (نمط Meta AI)
         // النص بين ``` ``` لا يصبح مربّعاً في واتساب العادي؛ هذا المسار يستخدم
         // AIRichResponseMessage. لو رفضه العميل يقع على النص العادي تلقائياً.
+        // [HTML-REPLY v8.93.0] 📄 HTML حر من المستخدم → نافذة واتساب الثرية (بلا رابط)
+        if (reply.replyType === 'html') {
+          try {
+            const { htmlReplyDocument } = await import('../services/auto-reply-html.mjs');
+            let html = "";
+            try { html = htmlReplyDocument(reply); } catch (buildErr) {
+              await sock.sendMessage(jid, { text: "❌ " + String(buildErr?.message || buildErr) }, { quoted: msg });
+              break;
+            }
+            try {
+              const { sendRichXoHtml } = await import('../services/xo-ultra.mjs');
+              await sendRichXoHtml(sock, jid, html, String(reply.trigger || 'واجهة').slice(0, 40));
+              incrementReplyStat(userId, reply.id);
+            } catch (richErr) {
+              logger.warn({ err: String(richErr?.message || richErr) }, 'HTML reply window failed; sending code as text');
+              await sock.sendMessage(jid, { text: String(reply.replyContent || '').slice(0, 3500) }, { quoted: msg });
+            }
+          } catch (err) {
+            logger.error({ err }, 'HTML auto-reply failed');
+            try { await sock.sendMessage(jid, { text: 'تعذّر إرسال واجهة HTML حالياً.' }); } catch {}
+          }
+          break;
+        }
         if (reply.replyType === 'code') {
           try {
             const { sendRichCode } = await import('../services/rich-code.mjs');

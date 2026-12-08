@@ -8,6 +8,7 @@
  */
 import { sendCarouselAutoReply, carouselFallback, describeCarousel } from '../services/auto-reply-carousel.mjs';
 import { sendInteractiveAutoReply, formatInteractiveFallback } from '../services/auto-reply-interactive.mjs';
+import { htmlReplyDocument } from '../services/auto-reply-html.mjs';
 import { readImageRef } from '../services/reply-media.mjs';
 import { sendRichCode, hasCodeBlock } from '../services/rich-code.mjs';
 import { webResolveActiveSocket } from './handlers/groups-handler.mjs';
@@ -49,6 +50,13 @@ export async function webReplyTest(userId, rule, { groupId = null, phoneNumber =
         fallbackFn: (text) => sock.sendMessage(target, { text }),
       });
       return { ok: r.sent, ...base, strategy: r.strategy, rich: r.rich, blocks: r.blocks, error: r.error || null, ms: Date.now() - started };
+    }
+    // [HTML-REPLY v8.93.0] 📄 اختبار فعلي لواجهة HTML
+    if (rule.replyType === 'html') {
+      const html = htmlReplyDocument(rule);
+      const { sendRichXoHtml } = await import('../services/xo-ultra.mjs');
+      await sendRichXoHtml(sock, target, html, String(rule.trigger || 'واجهة').slice(0, 40));
+      return { ok: true, ...base, strategy: 'html-window', bytes: html.length, ms: Date.now() - started };
     }
     if (INTERACTIVE_TYPES.has(rule.replyType)) {
       let image = null;

@@ -257,6 +257,17 @@ const TEMPLATES = [
     },
   },
   {
+    id: 'html_custom',
+    category: 'تفاعل',
+    name: 'واجهة HTML حرة',
+    icon: '📄',
+    description: 'تعرض أي كود HTML داخل نافذة واتساب بلا رابط — أزرار، نماذج، حسابات، واجهات.',
+    patch: {
+      trigger: 'واجهة', triggerType: 'exact', folder: 'واجهات', replyType: 'html',
+      replyContent: '<div style="padding:18px;border-radius:16px;background:#141733;color:#f7f3e8;font-family:system-ui,sans-serif;text-align:center"><h2 style="margin:0 0 6px">مرحباً 👋</h2><p style="margin:0 0 14px;color:#b9bdd6;font-size:14px">هذه واجهة HTML تعمل داخل واتساب بلا رابط.</p><button onclick="this.textContent=\'تم الضغط ✅\';this.style.background=\'#2a9d68\'" style="border:0;border-radius:12px;padding:12px 22px;font-weight:800;background:#f4cf7a;color:#241a09;cursor:pointer">اضغط هنا</button></div>',
+    },
+  },
+  {
     id: 'xo',
     category: 'ألعاب',
     name: 'لعبة XO',
