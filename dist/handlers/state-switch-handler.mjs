@@ -137,9 +137,28 @@ export async function handleText(bot2, msg) {
         const botInfo = testJson.result;
         // حفظ التوكن الجديد — إلزامي قبل إعادة التشغيل
         try {
-          const { writeFileSync, mkdirSync } = await import("fs");
-          mkdirSync("data", { recursive: true });
-          writeFileSync("data/telegram_token.json", JSON.stringify({ token: newToken, updatedAt: new Date().toISOString() }), "utf8");
+          // [FIX-TG v8.92.4] 🐞 كان يكتب **ملفاً واحداً** فقط. لو تلف أو حُذف
+          // (تحديث/سحب من git/قرص) ⇒ لا توكن ⇒ البوت لا يستقبل شيئاً.
+          // الآن: كتابة ذرّية + نسخة .bak + نسخة في bot-data (خارج تتبّع git).
+          const { writeFileSync, mkdirSync, existsSync, renameSync, unlinkSync } = await import("fs");
+          const body = JSON.stringify({ token: newToken, updatedAt: new Date().toISOString() }, null, 2);
+          const targets = ["data/telegram_token.json", "data/telegram_token.json.bak", "bot-data/telegram_token.json"];
+          let wrote = 0;
+          for (const file of targets) {
+            try {
+              const slash = file.lastIndexOf("/");
+              const dir = slash > 0 ? file.slice(0, slash) : ".";
+              mkdirSync(dir, { recursive: true });
+              const tmp = `${file}.tmp-${process.pid}`;
+              writeFileSync(tmp, body, "utf8");
+              renameSync(tmp, file);
+              wrote++;
+            } catch {
+              try { writeFileSync(file, body, "utf8"); wrote++; } catch { }
+              finally { try { unlinkSync(`${file}.tmp-${process.pid}`); } catch { } }
+            }
+          }
+          if (!wrote) throw new Error("تعذّرت الكتابة في كل المسارات");
         } catch (writeErr) {
           await bot2.sendMessage(chatId,
             `❌ *فشل حفظ التوكن — إعادة التشغيل مُلغاة*\n\nالخطأ: ${writeErr?.message || "خطأ في الكتابة"}\n\nتأكد من صلاحيات مجلد \`data/\` وحاول مجدداً.`,

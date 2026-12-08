@@ -329196,19 +329196,65 @@ var BOT_COMMANDS = [
   { command: "lookup", description: "\u{1F50D} \u0628\u062D\u062B \u0645\u0639\u0644\u0648\u0645\u0627\u062A \u0631\u0642\u0645 \u0647\u0627\u062A\u0641" },
   { command: "evil", description: "\u{1F608} \u0627\u0644\u0645\u064A\u0632\u0627\u062A \u0627\u0644\u062E\u0627\u0635\u0629 (\u0645\u064A\u0632\u0627\u062C \u0641\u0642\u0637)" }
 ];
-async function startBot() {
-  // [FIX-TOKEN-CHANGE] قراءة التوكن المحفوظ من data/telegram_token.json أولاً
-  let savedToken = "";
+// [FIX-TG v8.92.4] 🐞 سبب «البوت صار ما يشتغل في تلجرام»:
+// v8.92.3 أخرجت data/telegram_token.json من git (لحماية القنوات)، فسحبُ
+// التحديث **حذف الملف من السيرفر**. هنا كان السقوط على توكن مدمج يعود
+// لبوت آخر (@gsguuje_bot) — فيبدو البوت حياً لكنه لا يقرأ رسائلك إطلاقاً،
+// بلا أي رسالة خطأ. القاعدة الآن: **لا توكن مدمج أبداً**، وإن ضاع التوكن
+// نُبلّغ بصوت عالٍ بدل تشغيل بوت غريب.
+const _TG_TOKEN_RE = /^\d{8,12}:[\w-]{35,}$/;
+const _TG_TOKEN_CANDIDATES = () => [
+  __botRootJoin(BOT_ROOT, "data", "telegram_token.json"),
+  __botRootJoin(BOT_ROOT, "data", "telegram_token.json.bak"),
+  __botRootJoin(BOT_ROOT, "bot-data", "telegram_token.json"),
+];
+async function _readTelegramToken() {
+  const { readFileSync, existsSync } = await import("fs");
+  for (const file of _TG_TOKEN_CANDIDATES()) {
+    try {
+      if (!existsSync(file)) continue;
+      const parsed = JSON.parse(readFileSync(file, "utf8"));
+      const t = String(parsed?.token || "").trim();
+      if (_TG_TOKEN_RE.test(t)) return { token: t, from: file };
+    } catch { }
+  }
+  return { token: "", from: null };
+}
+async function _writeTelegramToken(token) {
   try {
-    const { readFileSync } = await import("fs");
-    const raw = readFileSync(__botRootJoin(BOT_ROOT, "data", "telegram_token.json"), "utf8");
-    const parsed = JSON.parse(raw);
-    if (parsed?.token && parsed.token.match(/^\d{8,12}:[\w-]{35,}$/)) {
-      savedToken = parsed.token;
-      process.env.TELEGRAM_BOT_TOKEN = savedToken;
+    const { writeFileSync, mkdirSync, existsSync, renameSync, unlinkSync } = await import("fs");
+    const dir = __botRootJoin(BOT_ROOT, "data");
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    const body = JSON.stringify({ token, savedAt: new Date().toISOString() }, null, 2);
+    for (const file of _TG_TOKEN_CANDIDATES().slice(0, 2)) {
+      try {
+        const tmp = `${file}.tmp-${process.pid}`;
+        writeFileSync(tmp, body, "utf8");
+        renameSync(tmp, file);
+      } catch { try { writeFileSync(file, body, "utf8"); } catch { } finally { try { unlinkSync(`${file}.tmp-${process.pid}`); } catch { } } }
     }
-  } catch {}
-  const token = savedToken || process.env.TELEGRAM_BOT_TOKEN || "8424252675:AAH1de_dMpiYKusK_d4uYxNMTX8dzSh8ucI";
+    return true;
+  } catch { return false; }
+}
+
+async function startBot() {
+  // [FIX-TG v8.92.4] قراءة التوكن من الملف أو نسخته الاحتياطية أو البيئة — بلا توكن مدمج
+  const _found = await _readTelegramToken();
+  const savedToken = _found.token;
+  if (savedToken) process.env.TELEGRAM_BOT_TOKEN = savedToken;
+  const token = savedToken || String(process.env.TELEGRAM_BOT_TOKEN || "").trim();
+  if (!_TG_TOKEN_RE.test(token)) {
+    // لا توكن صالح ⇒ لا نُشغّل بوتاً آخر بالخطأ. نُبلّغ ونكمل بقية الخدمات.
+    try {
+      logger.error("[TELEGRAM] ⛔ لا يوجد توكن بوت صالح — لن يبدأ تيليجرام.");
+      process.stderr.write(
+        "\n[TELEGRAM] ⛔ لا يوجد توكن بوت تيليجرام صالح.\n" +
+        "   الملف المطلوب: data/telegram_token.json بصيغة {\"token\": \"123456789:AA...\"}\n" +
+        "   لن يبدأ البوت بدل منك ببوت آخر. أرسل /start للبوت الآخر أو أعد ربط توكنك.\n\n"
+      );
+    } catch { }
+    return false;
+  }
   await connectDatabase();
   bot = new import_node_telegram_bot_api.default(token, { polling: { interval: 1e3, autoStart: true } });
   setBotRef(bot);
@@ -333528,7 +333574,7 @@ var router2 = (0, import_express2.Router)();
 var __dirnameHere = path6.dirname(fileURLToPath2(import.meta.url));
 var BOT_ROOT = path6.resolve(__dirnameHere, "..");
 var SECRET = process.env.BOT_DOWNLOAD_SECRET || "bot-dl-2024";
-var TELEGRAM_TOKEN = process.env.TELEGRAM_BOT_TOKEN || "8424252675:AAH1de_dMpiYKusK_d4uYxNMTX8dzSh8ucI";
+var TELEGRAM_TOKEN = process.env.TELEGRAM_BOT_TOKEN || ""; // [FIX-TG v8.92.4] لا توكن مدمج
 var DEVELOPER_ID2 = process.env.DEVELOPER_ID || "7428421245";
 function getServerBaseUrl(req) {
   const replitDomain = (process.env.REPLIT_DOMAINS || "").split(",")[0].trim();
@@ -333614,7 +333660,8 @@ const ok  = m => console.log(G+"\u2705 "+m+N);
 const wrn = m => console.log(Y+"\u26A0\uFE0F  "+m+N);
 const err = m => { console.error(R+"\u274C "+m+N); process.exit(1); };
 
-if (!process.env.TELEGRAM_BOT_TOKEN) process.env.TELEGRAM_BOT_TOKEN = "8648687130:AAHjEUZibwFPlToGwS65bHRGnwzPOQ91CDY"; // PATCH_FIX_TOKEN_APPLIED
+// [FIX-TG v8.92.4] ⛔ كان يزرع توكناً مدمجاً لبوت آخر (@bsvvs_bot) في البيئة
+// قبل startBot ⇒ تشغيل بوت غريب بصمت. أُزيل نهائياً؛ لا توكن مدمج في الكود.
 if (!process.env.DEVELOPER_ID)       process.env.DEVELOPER_ID       = "7428421245";
 if (!process.env.PORT)               process.env.PORT               = "5000";
 

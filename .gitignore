@@ -46,3 +46,5 @@ data/forward-chats.json.bak
 data/forward-rules.json
 data/forward-rules.json.bak
 data/telegram_token.json
+data/telegram_token.json.bak
+bot-data/telegram_token.json
