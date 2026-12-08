@@ -1999,11 +1999,11 @@ const HTML_PAGE = `<!DOCTYPE html>
 <script defer src="/sitegen-web.js"></script>
 <script defer src="/member-manager.js" onload="if (typeof TAB !== 'undefined' && TAB === 'members') render()"></script>
 <script defer src="/messages-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'messages') render()"></script>
-<script defer src="/number-info-web.js?v=8.92.5"></script>
-<script defer src="/my-msgs-web.js?v=8.92.5" onload="if (typeof TAB !== 'undefined' && TAB === 'mymsgs') render()"></script>
+<script defer src="/number-info-web.js?v=8.92.6"></script>
+<script defer src="/my-msgs-web.js?v=8.92.6" onload="if (typeof TAB !== 'undefined' && TAB === 'mymsgs') render()"></script>
 <script defer src="/ai-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'ai') render()"></script>
 <script defer src="/status-web.js" onload="if (typeof TAB !== 'undefined' && TAB === 'status') render()"></script>
-<script defer src="/auto-join-web.js?v=8.92.5" onload="if (typeof TAB !== 'undefined' && TAB === 'autoJoin') render()"></script>
+<script defer src="/auto-join-web.js?v=8.92.6" onload="if (typeof TAB !== 'undefined' && TAB === 'autoJoin') render()"></script>
 <script defer src="/auto-replies.js" onload="if (typeof TAB !== 'undefined' && TAB === 'replies') render()"></script>
 <style>
 :root{
@@ -2727,6 +2727,8 @@ function renderGroupDetails(){
   const created = detail.createdAt ? new Date(detail.createdAt).toLocaleDateString("ar") : "غير متاح";
   const members = Array.isArray(detail.members) ? detail.members : [];
   const autoPosts = Array.isArray(detail.autoPosts) ? detail.autoPosts : [];
+  // [AUTO-POST-AI-ALL v8.92.6] أوضاع الذكاء صارت صريحة بدل خيار واحد مضلِّل
+  const AI_MODES = ["ai","ai-meta","ai-nvidia"];
   const editingAutoPost = autoPosts.find(item=>item.id===AUTO_POST_EDIT_ID) || null;
   const reminders = Array.isArray(detail.reminders) ? detail.reminders : [];
   const editingReminder = reminders.find(item=>item.id===GROUP_REMINDER_EDIT_ID) || null;
@@ -2841,13 +2843,15 @@ function renderGroupDetails(){
     '<div class="meta">أدخل حتى 8 أوقات بصيغة 24 ساعة، مفصولة بفواصل. الإعداد الجديد يبدأ متوقفاً.</div></div>' +
     '<div class="fld"><label for="autoPostMode">طريقة اختيار المقتطف</label>' +
     '<select id="autoPostMode" '+(canManage?"":"disabled")+'>' +
-    '<option value="length" '+(editingAutoPost?.excerptMode!=="ai"?"selected":"")+'>عدد أحرف محدد</option>' +
-    '<option value="ai" '+(editingAutoPost?.excerptMode==="ai"?"selected":"")+'>الذكاء الاصطناعي (النموذج المختار في قسم الذكاء)</option>' +
+    '<option value="length" '+(!AI_MODES.includes(editingAutoPost?.excerptMode)?"selected":"")+'>عدد أحرف محدد (بلا ذكاء)</option>' +
+    '<option value="ai-meta" '+(editingAutoPost?.excerptMode==="ai-meta"?"selected":"")+'>ذكاء ميتا دائماً — كل المواضيع بما فيها القصص</option>' +
+    '<option value="ai-nvidia" '+(editingAutoPost?.excerptMode==="ai-nvidia"?"selected":"")+'>NVIDIA مع الرجوع لميتا عند الفشل</option>' +
+    '<option value="ai" '+(editingAutoPost?.excerptMode==="ai"?"selected":"")+'>تلقائي (ميتا بلا مفتاح · NVIDIA إن وُجد مفتاح)</option>' +
     '<option value="full" '+(editingAutoPost?.excerptMode==="full"?"selected":"")+'>المقال كاملاً بدون اختصار</option></select></div>' +
-    '<div class="fld" id="autoPostAiFields" style="display:'+(editingAutoPost?.excerptMode==="ai"?"block":"none")+'"><label for="autoPostAiPrompt">تعليمات الذكاء للنشر (اختياري)</label>' +
+    '<div class="fld" id="autoPostAiFields" style="display:'+(AI_MODES.includes(editingAutoPost?.excerptMode)?"block":"none")+'"><label for="autoPostAiPrompt">تعليمات الذكاء للنشر (اختياري)</label>' +
     '<textarea id="autoPostAiPrompt" maxlength="2000" placeholder="مثال: اختر أهم المعلومات ورتبها في نقاط" '+(canManage?"":"disabled")+'>'+esc(editingAutoPost?.aiPrompt||"")+'</textarea>' +
-    '<div class="meta">يُستخدم مع الذكاء للمقالات العادية. للقصص تُنشر كاملة كما هي دون برومبت حتى لا تُختصر.</div></div>' +
-    '<div class="fld" id="autoPostLengthFields" style="display:'+(editingAutoPost?.excerptMode && editingAutoPost?.excerptMode!=="length"?"none":"block")+'"><label for="autoPostLength">الحد الأقصى لأحرف المقتطف</label>' +
+    '<div class="meta">يُرسل المقال كاملاً (حتى 12000 حرف) إلى ميتا مهما كان الموضوع أو الطول. اختر «ذكاء ميتا دائماً» ليمرّ كل منشور — قصص وغيرها — على الذكاء.</div></div>' +
+    '<div class="fld" id="autoPostLengthFields" style="display:'+((editingAutoPost?.excerptMode && editingAutoPost?.excerptMode!=="length")?"none":"block")+'"><label for="autoPostLength">الحد الأقصى لأحرف المقتطف</label>' +
     '<input type="number" id="autoPostLength" min="50" max="12000" step="1" value="'+esc(editingAutoPost?.excerptLength||500)+'" '+(canManage?"":"disabled")+'>' +
     '<div class="meta">من 50 إلى 12000 حرف، الافتراضي 500 حرف.</div></div>' +
     '<button class="btn btn-p btn-sm" data-auto-save '+(canManage?"":"disabled")+'>' +
@@ -2947,7 +2951,7 @@ function renderGroupDetails(){
     button.addEventListener("click", ()=>testGroupAutoPost(button.dataset.autoTest, button))
   );
   sh.querySelector("#autoPostMode")?.addEventListener("change", (event) => {
-    const ai = event.target.value === "ai";
+    const ai = AI_MODES.includes(event.target.value);
     sh.querySelector("#autoPostAiFields").style.display = ai ? "block" : "none";
     sh.querySelector("#autoPostLengthFields").style.display = event.target.value === "length" ? "block" : "none";
   });
@@ -2975,8 +2979,8 @@ async function saveGroupAutoPost(){
   const times = String(document.getElementById("autoPostTimes")?.value||"").trim();
   const excerptMode = String(document.getElementById("autoPostMode")?.value || "length");
   const aiPrompt = String(document.getElementById("autoPostAiPrompt")?.value || "").trim();
-  const excerptLength = Number(document.getElementById("autoPostLength")?.value);
-  if (!Number.isInteger(excerptLength) || excerptLength < 50 || excerptLength > 12000) return toast("⚠️ حدد طول المقتطف بين 50 و12000 حرف");
+  const excerptLength = Number(document.getElementById("autoPostLength")?.value) || 500;
+  if (excerptMode === "length" && (!Number.isInteger(excerptLength) || excerptLength < 50 || excerptLength > 12000)) return toast("⚠️ حدد طول المقتطف بين 50 و12000 حرف");
   if (!topic || !times) return toast("⚠️ أدخل نوع المحتوى ومواعيد النشر");
   const button = document.querySelector("[data-auto-save]");
   const editing = !!AUTO_POST_EDIT_ID;
@@ -3598,7 +3602,7 @@ async function delRule(){
 load();
 setInterval(()=>{if(!document.hidden)load()}, 30000);
 </script>
-<script defer src="/chats-web.js?v=8.92.5" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
-<script defer src="/group-chat-web.js?v=8.92.5"></script>
+<script defer src="/chats-web.js?v=8.92.6" onload="if (typeof TAB !== 'undefined' && TAB === 'chats') render()"></script>
+<script defer src="/group-chat-web.js?v=8.92.6"></script>
 </body>
 </html>`;

@@ -395,42 +395,97 @@ function postTextForArticle(article, length) {
   return `📖 ${article.title}\n\n${articleExcerpt(content, length)}`;
 }
 
-function isStoryTopic(topic) {
+/**
+ * [AUTO-POST-AI-ALL v8.92.6] كان موضوع «قصص/حكايات/روايات» يتجاوز الذكاء الاصطناعي
+ * وينشر المصدر حرفياً (groups-handler.mjs:411 القديم)، فيظن المستخدم أن ذكاء ميتا
+ * لم يُستدعَ إطلاقاً. صار القرار للمستخدم عبر خيار «قصص: ينشرها الذكاء» في الواجهة،
+ * والافتراضي بلا تغيير (حرفي) لمن لم يطلب.
+ */
+export function isStoryTopic(topic) {
   const normalized = String(topic || '').normalize('NFKC').replace(/[\u064b-\u065f\u0670\u0640]/g, '').replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه');
   return /(?:^|\s)(?:ال)?(?:قصه|قصص|حكايه|حكايات|روايه|روايات)(?:\s|$)/u.test(normalized);
+}
+
+/** يُصيَّر من المحرّك: (uid, systemPrompt, text) => رد ميتا أو null */
+const META_POST_DEFAULT_SYSTEM =
+  'أنت محرّر محتوى عربي. حوّل النص التالي إلى منشور جاهز للنشر كما هو مطلوب منك، بلا مقدمات ولا تعليق ولا ذكر للمصدر أو الكاتب.';
+// نص المنشور الكامل + تعليمات المحرّر. مهلة رد ميتا 12 ثانية والقص عند 6000 حرف
+// كان يُبتر آخر القصة ⇒ صار السقف هنا فقط لتفادي رسالة واتساب الضخمة.
+export const MAX_META_POST_INPUT = 12000;
+
+function metaPostSystemPrompt(item) {
+  const base = String(item?.aiPrompt || '').trim() || META_POST_DEFAULT_SYSTEM;
+  return `${base}\n\nقواعد ثابتة: أعد صياغة/تلخيص النص المرفق فقط، ولا تُسقط النهاية أو الخاتمة، ولا تضف أي كلام من عندك خارج النص، ولا تضع روابط أو اسم مصدر أو كاتب.`;
+}
+
+async function preparePostWithMeta(userId, article, item) {
+  if (typeof _deps?.metaAiReply !== 'function') return null;
+  const user = _deps?.getUser?.(String(userId)) || {};
+  if (user.metaAiEnabled === false) return null;
+  const body = `العنوان: ${article?.title || ''}\n\nالنص:\n${String(article?.content || '').slice(0, MAX_META_POST_INPUT)}`;
+  const reply = await _deps.metaAiReply(String(userId), metaPostSystemPrompt(item), body);
+  const text = String(reply || '').trim();
+  return text || null;
 }
 export function cleanFullArticle(content) {
   return String(content || '').split(/\n/u)
     .filter(line => !/^\s*(?:تمت الكتابة بواسطة|كتابة|بقلم|الكاتب|المؤلف|المراجع|المصدر|آخر تحديث|آخر تعديل|تاريخ النشر)\s*[:：]?/u.test(line))
     .join('\n').replace(/https?:\/\/\S+|www\.\S+/giu, '').trim();
 }
+// [AUTO-POST-AI-ALL v8.92.6] سياسة واحدة صريحة بدل التفرّع الخفي على «نوع الموضوع»:
+//   full                 → النص كما هو، بلا أي ذكاء
+//   ai-meta / ai (هدفه ميتا) → **ميتا دائماً**، مهما كان الموضوع أو طول المقال، ولو في مفتاح NVIDIA
+//   ai-nvidia            → NVIDIA مع الرجوع لميتا عند الفشل
+// النوع (قصص/غيرها) لم يبقَ له أي أثر على القرار — كان هذا سبب «بينشر فوراً بلا ذكاء».
+export function resolveAutoPostEngine(item = {}) {
+  const mode = String(item?.excerptMode || 'length');
+  if (mode === 'full') return 'full';
+  if (mode === 'ai-meta') return 'meta';
+  if (mode === 'ai-nvidia') return 'nvidia';
+  if (mode === 'ai') return isStoryTopic(item?.topic) ? 'nvidia' : 'auto';
+  return 'length';
+}
+
 async function preparePostArticle(userId, article, item) {
-  // A story is kept verbatim: generating it through an LLM can silently omit its ending.
-  if (item.excerptMode === 'full' || (item.excerptMode === 'ai' && isStoryTopic(item.topic))) {
-    const full = cleanFullArticle(article.content);
-    if (!full) throw new Error('تعذر استخراج المقال كاملاً');
-    return full;
-  }
-  if (item.excerptMode !== 'ai') return articleExcerpt(article.content, item.excerptLength);
+  const engine = resolveAutoPostEngine(item);
+  const full = () => {
+    const text = cleanFullArticle(article.content);
+    if (!text) throw new Error('تعذر استخراج المقال كاملاً');
+    return text;
+  };
+  if (engine === 'full') return full();
+  if (engine === 'length') return articleExcerpt(article.content, item.excerptLength);
+
   const user = _deps?.getUser?.(String(userId)) || {};
   const key = user.nvidiaKey || process.env.NVIDIA_API_KEY || null;
+
+  if (engine === 'meta') {
+    const meta = await preparePostWithMeta(userId, article, item);
+    if (meta) return meta;
+    const why = user.metaAiEnabled === false
+      ? 'ذكاء ميتا معطّل من قسم الذكاء الاصطناعي؛ فعّله ثم أعد المحاولة'
+      : 'ذكاء ميتا لم يرد خلال المهلة (12 ثانية). أعد المحاولة أو فعّل مفتاح NVIDIA واستخدم «NVIDIA مع الرجوع لميتا»';
+    throw new Error(`اخترت النشر عبر ميتا، لكن ${why}. لم يُنشر شيء — حرصاً على ألا يصدر المنشور ناقصاً.`);
+  }
+
   if (!key) {
-    // [META-AI] بلا مفتاح: استخدم ذكاء ميتا المدمج في واتساب (إن كان مفعّلاً ورقم متصل)
-    if (user.metaAiEnabled !== false && typeof _deps?.metaAiReply === 'function') {
-      const systemPrompt = item.aiPrompt
-        ? String(item.aiPrompt)
-        : 'لخّص المقال التالي بالعربية في مقتطف جذاب ومختصر من 120 إلى 200 كلمة، بلا مقدمات ولا روابط.';
-      const text = `العنوان: ${article.title}\n\n${String(article.content || '').slice(0, 6000)}`;
-      const meta = await _deps.metaAiReply(String(userId), systemPrompt, text);
-      if (meta) return String(meta).trim();
-    }
+    const meta = await preparePostWithMeta(userId, article, item);
+    if (meta) return meta;
     throw new Error('لا يوجد مفتاح NVIDIA، وذكاء ميتا لم يرد. أضف مفتاحاً أو فعّل ذكاء ميتا من قسم الذكاء الاصطناعي.');
   }
-  return prepareArticleWithAi({
-    key,
-    model: user.nvidiaModel || 'meta/llama-3.1-8b-instruct',
-    title: article.title, content: article.content, prompt: item.aiPrompt || '',
-  });
+  try {
+    return await prepareArticleWithAi({
+      key,
+      model: user.nvidiaModel || 'meta/llama-3.1-8b-instruct',
+      title: article.title, content: article.content, prompt: item.aiPrompt || '',
+    });
+  } catch (error) {
+    if (engine === 'auto') {
+      const meta = await preparePostWithMeta(userId, article, item);
+      if (meta) return meta;
+    }
+    throw error;
+  }
 }
 export function splitArticleForWhatsApp(title, content, maxLength = 3500) {
   const text = `📖 ${title}\n\n${content}`;
@@ -764,11 +819,12 @@ export async function saveWebGroupAutoPost(userId, groupId, phoneNumber, input =
   if (topic.length < 2 || topic.length > 60) throw new Error("اكتب موضوعاً من حرفين إلى 60 حرفاً");
   const times = parseAutoPostTimes(input.times);
   const excerptMode = input.excerptMode == null ? "length" : String(input.excerptMode);
-  if (!["length", "ai", "full"].includes(excerptMode)) throw new Error("طريقة إعداد المقتطف غير صالحة");
+  if (!["length", "ai", "ai-meta", "ai-nvidia", "full"].includes(excerptMode)) throw new Error("طريقة إعداد المقتطف غير صالحة");
   const aiPrompt = String(input.aiPrompt || "").trim();
   if (aiPrompt.length > 2000) throw new Error("البرومبت يتجاوز 2000 حرف");
-  if (excerptMode === "ai" && !(user.nvidiaKey || process.env.NVIDIA_API_KEY)
-      && !(user.metaAiEnabled !== false && typeof _deps?.metaAiReply === 'function')) {
+  if (excerptMode !== "length" && excerptMode !== "full"
+      && !(user.metaAiEnabled !== false && typeof _deps?.metaAiReply === 'function')
+      && !(user.nvidiaKey || process.env.NVIDIA_API_KEY)) {
     throw new Error("أضف مفتاح NVIDIA في قسم الذكاء الاصطناعي أولاً، أو فعّل ذكاء ميتا (بلا مفتاح)");
   }
   const excerptLength = input.excerptLength == null || input.excerptLength === "" ? 500 : Number(input.excerptLength);
@@ -782,7 +838,12 @@ export async function saveWebGroupAutoPost(userId, groupId, phoneNumber, input =
       const article = await findNextMawdoo3Article(topic, {
         seenUrls: seenAutoPostUrls(user, access.groupId),
       });
-      await fetchMawdoo3ArticleContent(article.url);
+      // [AUTO-POST-SILENT-CUT v8.92.6] كان هذا السطر يجيب مقالاً ويهمل محتواه، فلا يُكتشف
+      // فشل الجلب عند الحفظ ويظهر «لا يوجد نص» بعد يوم كامل. صار نفس شرط النشر الفعلي.
+      const content = await fetchMawdoo3ArticleContent(article.url);
+      if (String(content || "").trim().length < 40) {
+        throw new Error("لم يتوفر نص المقال لهذا الموضوع الآن؛ لم يُحفظ الإعداد. جرّب موضوعاً آخر.");
+      }
     }
   } else if (items.length >= MAX_AUTO_POSTS_PER_USER) {
     throw new Error(`الحد الأقصى ${MAX_AUTO_POSTS_PER_USER} إعداد نشر تلقائي`);
@@ -816,7 +877,10 @@ export async function setWebGroupAutoPostEnabled(userId, groupId, phoneNumber, a
   if (!item) throw new Error("إعداد النشر التلقائي غير موجود");
   if (enabled) {
     const article = await findNextMawdoo3Article(item.topic, { seenUrls: seenAutoPostUrls(user, access.groupId) });
-    await fetchMawdoo3ArticleContent(article.url);
+    const content = await fetchMawdoo3ArticleContent(article.url);
+    if (String(content || "").trim().length < 40) {
+      throw new Error("لم يتوفر نص المقال لهذا الموضوع الآن؛ لم يُفعّل الجدول. جرّب موضوعاً آخر.");
+    }
   }
   const updated = autoPostItems(user).map((entry) =>
     entry.id === item.id ? { ...entry, enabled, updatedAt: new Date().toISOString(), lastError: null } : entry

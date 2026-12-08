@@ -10,6 +10,8 @@ import {
   saveWebGroupAutoPost,
   setDeps,
   setWebGroupAutoPostEnabled,
+  resolveAutoPostEngine,
+  MAX_META_POST_INPUT,
   stopModerationListenerRecovery,
 } from "../../dist/handlers/groups-handler.mjs";
 import { clearMawdoo3Cache } from "../../dist/services/groups/mawdoo3-feed-service.mjs";
@@ -168,26 +170,116 @@ test('AI auto-post uses stored key, selected model, prompt and never repeats art
   } finally {globalThis.fetch=originalFetch;clearMawdoo3Cache();stopModerationListenerRecovery();}
 });
 
-test('AI story publishes the complete source in ordered parts without consuming tokens', async () => {
+// ── [AUTO-POST-AI-ALL v8.92.6] القصص لم تعد تتجاوز الذكاء ─────────────────────
+function postHarness({ userId='ai-all-user', user={}, topic='قصص حب', excerptMode='ai-meta', articleText='نص مقال كافٍ للنشر في المجموعة يحتوي على عدة جمل ليكون مثالاً واقعياً للمحتوى المستخرج من الصفحة.', aiPrompt='' }={}) {
+  const groupId='120363123456789012@g.us';
+  const sent=[], metaCalls=[], nvidiaCalls=[];
+  const u={ groupAutoPosts:[], ...user };
   const originalFetch=globalThis.fetch;
-  const groupId='120363123456789012@g.us', userId='story-user';
-  const user={nvidiaKey:'test-key',nvidiaModel:'test/model',groupAutoPosts:[]};
-  const sent=[]; let aiCalls=0;
-  const story=('هذه فقرة من القصة وتفاصيلها كاملة دون حذف. '.repeat(460))+'النهاية السعيدة للقصة.';
-  globalThis.fetch=async (url)=>{
-    if(String(url).includes('/chat/completions')){aiCalls++;throw Error('AI must not rewrite story');}
-    if(String(url).includes('خاص')) return new Response('<a href="/قصة_حب_رومانسية">قصة</a>');
-    return new Response(`<article><p>${story}</p></article>`);
+  globalThis.fetch=async (url,opts={})=>{
+    if(String(url).includes('/chat/completions')){ nvidiaCalls.push(JSON.parse(opts.body||'{}')); return new Response(JSON.stringify({choices:[{message:{content:'مقتطف من NVIDIA'}}]}),{status:200}); }
+    if(String(url).includes('خاص')) return new Response('<a href="/قصة_حب_الأولى">قصة حب أولى</a><a href="/قصة_حب_الثانية">قصة حب ثانية</a>');
+    return new Response(`<article><p>${articleText}</p></article>`);
   };
   clearMawdoo3Cache();
-  const sock={user:{id:'249960506662@s.whatsapp.net'},groupMetadata:async()=>({participants:[{id:'249960506662@s.whatsapp.net',admin:'admin'}]}),sendMessage:async(_id,payload)=>sent.push(payload.text)};
-  setDeps({inMemoryDB:{sessions:new Map([[userId,sock]]),users:new Map([[userId,user]])},getUser:()=>user,saveUser:(_id,patch)=>Object.assign(user,patch)});
+  const sock={user:{id:'249960506662@s.whatsapp.net'},groupMetadata:async()=>({participants:[{id:'249960506662@s.whatsapp.net',admin:'admin'}]}),sendMessage:async(_id,p)=>sent.push(p.text)};
+  setDeps({
+    inMemoryDB:{sessions:new Map([[userId,sock]]),users:new Map([[userId,u]])},
+    getUser:()=>u, saveUser:(_id,p)=>Object.assign(u,p),
+    metaAiReply:async (uid,systemPrompt,text)=>{ metaCalls.push({uid,systemPrompt,text}); return globalThis.__metaResult===undefined?'منشور من ميتا كامل':globalThis.__metaResult; },
+  });
+  return {
+    userId, groupId, sent, metaCalls, nvidiaCalls, user:u,
+    cleanup(){ globalThis.fetch=originalFetch; delete globalThis.__metaResult; clearMawdoo3Cache(); stopModerationListenerRecovery(); },
+    ctx:{ topic, excerptMode, aiPrompt, times:'10:00' },
+  };
+}
+
+test('resolveAutoPostEngine maps every mode explicitly (story topic no longer bypasses AI)', async () => {
+  assert.equal(resolveAutoPostEngine({excerptMode:'length'}),'length');
+  assert.equal(resolveAutoPostEngine({excerptMode:'full'}),'full');
+  assert.equal(resolveAutoPostEngine({excerptMode:'ai-meta',topic:'قصص حب'}),'meta');
+  assert.equal(resolveAutoPostEngine({excerptMode:'ai-nvidia',topic:'قصص'}),'nvidia');
+  assert.equal(resolveAutoPostEngine({excerptMode:'ai',topic:'قصص حب'}),'nvidia');
+  assert.equal(resolveAutoPostEngine({excerptMode:'ai',topic:'نكات'}),'auto');
+  assert.equal(resolveAutoPostEngine({}),'length');
+});
+
+test('ai-meta sends stories to Meta, full length, and never touches NVIDIA', async () => {
+  const story=('فقرة من قصة حب طويلة جداً بكل تفاصيلها. '.repeat(300))+'النهاية السعيدة.';
+  const h=postHarness({ user:{nvidiaKey:'should-not-be-used'}, articleText:story });
   try {
-    const item=await saveWebGroupAutoPost(userId,groupId,'+249960506662',{topic:'قصص حب',times:'10:00',excerptMode:'ai'});
-    const result=await publishWebGroupAutoPostNow(userId,groupId,'+249960506662',item.id);
-    assert.ok(sent.length>1); assert.equal(aiCalls,0);
-    const combined=sent.map(s=>s.replace(/^\(\d+\/\d+\)\n/, '')).join('');
-    assert.equal(combined, `📖 ${result.title}\n\n${story}`);
-    assert.ok(sent.every(s=>s.length<=3500));
-  } finally {globalThis.fetch=originalFetch;clearMawdoo3Cache();stopModerationListenerRecovery();}
+    const item=await saveWebGroupAutoPost(h.userId,h.groupId,'+249960506662',{...h.ctx,times:'10:00'});
+    const result=await publishWebGroupAutoPostNow(h.userId,h.groupId,'+249960506662',item.id);
+    assert.equal(h.metaCalls.length,1,'ميتا يجب أن تُستدعى مرة واحدة');
+    assert.equal(h.nvidiaCalls.length,0,'NVIDIA يجب ألا تُلمس');
+    assert.ok(h.metaCalls[0].text.length>6000,'النص المرسل لميتا يجب أن يتجاوز السقف القديم 6000');
+    assert.ok(h.metaCalls[0].text.length<=MAX_META_POST_INPUT+2000);
+    assert.match(h.metaCalls[0].systemPrompt,/لا تُسقط النهاية/);
+    assert.match(h.sent.join(''),/منشور من ميتا كامل/);
+    assert.equal(result.ok,true);
+  } finally { h.cleanup(); }
+});
+
+test('auto mode still prefers NVIDIA when a key exists, and Meta is the only path without one', async () => {
+  const withKey=postHarness({ user:{nvidiaKey:'k',nvidiaModel:'test/model'}, excerptMode:'ai' });
+  try {
+    const item=await saveWebGroupAutoPost(withKey.userId,withKey.groupId,'+249960506662',{...withKey.ctx,excerptMode:'ai'});
+    await publishWebGroupAutoPostNow(withKey.userId,withKey.groupId,'+249960506662',item.id);
+    assert.equal(withKey.nvidiaCalls.length,1);
+    assert.equal(withKey.metaCalls.length,0);
+  } finally { withKey.cleanup(); }
+
+  const noKey=postHarness({ user:{}, excerptMode:'ai', topic:'قصص' });
+  try {
+    const item=await saveWebGroupAutoPost(noKey.userId,noKey.groupId,'+249960506662',{...noKey.ctx,excerptMode:'ai',topic:'قصص'});
+    await publishWebGroupAutoPostNow(noKey.userId,noKey.groupId,'+249960506662',item.id);
+    assert.equal(noKey.metaCalls.length,1,'بلا مفتاح: ميتا');
+    assert.equal(noKey.nvidiaCalls.length,0);
+  } finally { noKey.cleanup(); }
+});
+
+test('ai-meta never publishes a degraded post when Meta returns nothing', async () => {
+  const h=postHarness({ user:{}, articleText:'نص مقال طويل بما يكفي للنشر في المجموعة كما هو مطلوب هنا.' });
+  try {
+    const item=await saveWebGroupAutoPost(h.userId,h.groupId,'+249960506662',h.ctx);
+    globalThis.__metaResult=null;
+    await assert.rejects(
+      publishWebGroupAutoPostNow(h.userId,h.groupId,'+249960506662',item.id),
+      /اخترت النشر عبر ميتا/
+    );
+    assert.equal(h.sent.length,0,'لا يُرسل أي شيء عند فشل ميتا');
+    const stored=h.user.groupAutoPosts.find(x=>x.id===item.id);
+    assert.match(String(stored.lastError||''),/ميتا/);
+  } finally { h.cleanup(); }
+});
+
+test('full and length modes never call any AI', async () => {
+  const h=postHarness({ user:{}, articleText:'نص مقال طويل بما يكفي للنشر في المجموعة كما هو مطلوب هنا.' });
+  try {
+    const fullItem=await saveWebGroupAutoPost(h.userId,h.groupId,'+249960506662',{...h.ctx,excerptMode:'full'});
+    await publishWebGroupAutoPostNow(h.userId,h.groupId,'+249960506662',fullItem.id);
+    assert.equal(h.metaCalls.length+h.nvidiaCalls.length,0);
+  } finally { h.cleanup(); }
+});
+
+// ── حارس دائم: يمنع رجوع «القصص تتجاوز الذكاء» أو ضياع خيارات ميتا ──────────
+test('guard: story topics never bypass the AI engine and Meta stays selectable in the UI', async () => {
+  const fs = await import('node:fs/promises');
+  const handler = await fs.readFile(new URL('../../dist/handlers/groups-handler.mjs', import.meta.url), 'utf8');
+  const web = await fs.readFile(new URL('../../dist/webapp.mjs', import.meta.url), 'utf8');
+
+  // لا تفرّع خفي على «نوع الموضوع» داخل مسار التحضير
+  assert.doesNotMatch(handler, /excerptMode === 'ai' && isStoryTopic\(/,
+    'عاد التفريع القديم: موضوع القصص يتجاوز الذكاء الاصطناعي');
+  assert.match(handler, /export function resolveAutoPostEngine/);
+  assert.match(handler, /mode === 'ai-meta'\) return 'meta'/);
+  // السقف القديم 6000 حرف كان يبتر نهاية القصص
+  assert.doesNotMatch(handler, /article\.content \|\| ''\)\.slice\(0, 6000\)/,
+    'عاد بتر النص عند 6000 حرف قبل إرساله لميتا');
+  assert.match(handler, /MAX_META_POST_INPUT = 12000/);
+  // أوضاع ميتا معروضة في الواجهة
+  assert.match(web, /<option value="ai-meta"/);
+  assert.match(web, /ذكاء ميتا دائماً/);
+  assert.match(web, /const AI_MODES = \["ai","ai-meta","ai-nvidia"\]/);
 });
