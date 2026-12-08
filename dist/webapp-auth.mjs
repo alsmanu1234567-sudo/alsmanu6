@@ -2,7 +2,7 @@
 // webapp-auth.mjs — توثيق الويب آب: رمز دخول ثابت لكل مستخدم تيليجرام
 // كل مستخدم يرى بياناته فقط عبر token خاص به
 // ═══════════════════════════════════════════════════════════════════
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from "fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, unlinkSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import { randomBytes } from "crypto";
@@ -18,16 +18,52 @@ const TOKENS_FILE = join(TOKENS_DIR, "webapp-tokens.json");
 if (!existsSync(DATA_DIR)) mkdirSync(DATA_DIR, { recursive: true });
 try { if (!existsSync(TOKENS_DIR)) mkdirSync(TOKENS_DIR, { recursive: true }); } catch {}
 
+// [FIX-TOKEN v8.92.2] حلقة كانت تُقفل المالك خارج لوحته بعد كل تحديث:
+//   ① writeFileSync غير ذرّية ⇒ قراءة متزامنة تلتقط ملفاً نصف مكتوب
+//   ② catch { return {} } في loadTokens تُعيد صفر توكنات بصمت
+//   ③ tokenForUser يرى القائمة فارغة فيولّد توكناً جديداً ويكتب فوق الملف
+//   ④ ⇒ التوكن القديم يُمحى، ورابطك القديم «غير مصرح» للأبد.
+// العلاج: كتابة ذرّية + نسخة احتياطية + استعادة تلقائية عند التلف.
+function _readTokenFile(file) {
+  try {
+    const parsed = JSON.parse(readFileSync(file, "utf8"));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+  } catch { }
+  return null;
+}
 function loadTokens() {
-  try { return JSON.parse(readFileSync(TOKENS_FILE, "utf8")); } catch { return {}; }
+  const main = _readTokenFile(TOKENS_FILE);
+  if (main) return main;
+  const bak = _readTokenFile(`${TOKENS_FILE}.bak`);
+  if (bak) {
+    try { console.warn("[WEBAPP-AUTH] ملف التوكنات تالف — استُعيد من النسخة الاحتياطية"); } catch { }
+    return bak;
+  }
+  return {};
 }
 function saveTokens(t) {
-  try { writeFileSync(TOKENS_FILE, JSON.stringify(t, null, 2), "utf8"); } catch {}
+  const text = JSON.stringify(t, null, 2);
+  const tmp = `${TOKENS_FILE}.tmp-${process.pid}`;
+  try {
+    if (existsSync(TOKENS_FILE)) {
+      try { const cur = _readTokenFile(TOKENS_FILE); if (cur) writeFileSync(`${TOKENS_FILE}.bak`, JSON.stringify(cur, null, 2), "utf8"); } catch { }
+    }
+    writeFileSync(tmp, text, "utf8");
+    renameSync(tmp, TOKENS_FILE);
+    // [FIX-TOKEN] نُحدّث النسخة الاحتياطية أيضاً — أول حفظ كان يتركها غير
+    // موجودة، فأول تلف بعدها يفقد كل التوكنات بلا مصدر للاستعادة.
+    try { writeFileSync(`${TOKENS_FILE}.bak`, text, "utf8"); } catch { }
+    return true;
+  } catch {
+    try { writeFileSync(TOKENS_FILE, text, "utf8"); return true; } catch { return false; }
+  } finally {
+    try { if (existsSync(tmp)) unlinkSync(tmp); } catch { }
+  }
 }
-
 // رمز ثابت لكل مستخدم — يُنشأ مرة واحدة ويُعاد استخدامه
 export function tokenForUser(uid) {
-  uid = String(uid);
+  uid = String(uid || "").trim();
+  if (!uid) throw new Error("لا يمكن إنشاء توكن بلا معرّف مستخدم");
   const tokens = loadTokens();
   const found = Object.entries(tokens).find(([, u]) => u === uid);
   if (found) return found[0];
@@ -120,6 +156,18 @@ export function ensureOwnerAccess() {
     const uid = ownerUid();
     const existed = hasWebappAccess(uid);
     const acc = ensureWebappAccess(uid);
+    if (!existed && acc?.token) {
+      // [FIX-TOKEN v8.92.2] المالك كان بلا توكن (ملف مُسح/تلف/تحديث) ⇒
+      // نُصلح تلقائياً بدل تركه خارج لوحته، ونتحقّق أن الكتابة نجحت فعلاً.
+      const ok = hasWebappAccess(uid);
+      try {
+        console.warn({ ownerLinked: ok },
+          ok
+            ? "[WEBAPP-AUTH] أُنشئ توكن المالك تلقائياً — افتح /webapp من البوت للرابط الجديد"
+            : "[WEBAPP-AUTH] ⚠️ تعذّر حفظ توكن المالك — تحقّق من صلاحية الكتابة في مجلد البيانات");
+      } catch { }
+      return { ...acc, existed: false, repaired: ok };
+    }
     return { ...acc, existed };
   } catch { return { ok: false }; }
 }

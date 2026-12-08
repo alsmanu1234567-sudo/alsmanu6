@@ -245,12 +245,21 @@ function portableForwarding(value) {
     const routeText = `${raw?.transport || ''} ${raw?.platform || ''} ${raw?.destinationType || ''} ${raw?.destination || ''}`.toLowerCase();
     if (/(telegram|(^|:)tg(?::|$)|@tg(?:$|\b))/.test(routeText)) continue;
     const sources = Array.isArray(raw?.sources) ? raw.sources.map((id) => portableChatId(id)).filter(Boolean).slice(0, 100) : [];
-    const destination = portableChatId(raw?.destination);
+    // [FIX-BACKUP v8.92.2] 🐞 الكود الحقيقي يكتب **`destinations`** (مصفوفة،
+    // v8.85.0 متعدد الوجهات) ويكتب `destination` كحقل توافق فقط. هنا كان
+    // يُقرأ `destination` وحده ⇒ أي قاعدة متعددة الوجهات أو مكتوبة بالشكل
+    // الحديث تُسقَط بصمت من **كل** نسخة احتياطية. نقرأ الاثنين.
+    const destList = (Array.isArray(raw?.destinations) && raw.destinations.length
+      ? raw.destinations
+      : (raw?.destination ? [raw.destination] : []))
+      .map((id) => portableChatId(id)).filter(Boolean).slice(0, 50);
+    const destination = destList[0];
     if (!sources.length || !destination) continue;
     const needsNumberBinding = raw?.needsNumberBinding === true
       || Boolean(String(raw?.sourceNumber || '').trim());
     const rule = {
       name: String(raw?.name || '').slice(0, 200), sources, destination,
+      ...(destList.length > 1 ? { destinations: destList } : {}),
       blockLinks: !!raw?.blockLinks, blockImages: !!raw?.blockImages,
       blockVideos: !!raw?.blockVideos, blockAudios: !!raw?.blockAudios,
       noForward: !!raw?.noForward,

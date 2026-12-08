@@ -333890,6 +333890,9 @@ try {
   const { createSiteGenWebService } = await import("./sitegen-web.mjs");
   init_channel_guard();
   const adminService=createAdminService({getAllUsers,saveUser,addPoints,workerManager,inMemoryDB,tiers:TIER_MAX_NUMBERS,tierNames:TIER_NAMES,tierCosts:TIER_COSTS,getDynamicPrice,setDynamicPrice,getBot:()=>bot,channelGuard:{get:getGuardConfig,enabled:setGuardEnabled,add:addGuardChannel,remove:removeGuardChannel,message:setGuardMessage}});
+  let _fwModRef = null;
+  const _fwModLazy = () => _fwModRef;
+  try { _fwModRef = await import("./forward.mjs"); } catch { }
   const { createBackupService } = await import("../services/developer/backup-service.mjs");
   const backupService = createBackupService({
     getAllUsers,
@@ -333900,6 +333903,36 @@ try {
     guardExport: exportGuardSettings,
     guardImport: importGuardSettings,
     guardUsers: listGuardUserIds,
+    // [FIX-BACKUP v8.92.2] الوصلة المفقودة: بدونهما كان القسم «تحويلات»
+    // يُحذف من كل نسخة احتياطية وتُستعاد فارغة (القيم الافتراضية في backup-service).
+    getForwarding: (uid) => { try { return _fwModLazy().exportForwarding(uid); } catch { return null; } },
+    importForwarding: (uid, data, opts) => { try { return _fwModLazy().importForwarding(uid, data, opts); } catch { return { rules: 0 }; } },
+    // [FIX-BACKUP v8.92.2] نفس عطل التحويلات: `operational` (إعدادات الأشخاص
+    // وإحصاءات الحزم وقوائم جهات الاتصال المخصّصة) كانت **تُحذف من النسخة**
+    // لأن getOperational لم يكن مُمرَّراً ⇒ يُفقد عند الاستعادة بصمت.
+    getOperational: (uid) => {
+      try {
+        const u = getUser(uid) || {};
+        const o = {
+          personSettings: u.personSettings || null,
+          bulkStats: u.bulkStats || null,
+          bridgeRelays: u.bridgeRelays || null,
+          customContactLists: u.customContactLists || null,
+        };
+        return Object.values(o).some((v) => v && Object.keys(v).length) ? o : null;
+      } catch { return null; }
+    },
+    saveOperational: (uid, data, opts) => {
+      try {
+        if (!data || typeof data !== "object") return { applied: 0 };
+        const patch = {};
+        for (const k of ["personSettings", "bulkStats", "bridgeRelays", "customContactLists"]) {
+          if (data[k] != null) patch[k] = data[k];
+        }
+        if (Object.keys(patch).length) saveUser(uid, patch);
+        return { applied: Object.keys(patch).length };
+      } catch { return { applied: 0 }; }
+    },
     github: { hasToken: () => { init_github(); try { globalThis.__ghLoadToken?.(); } catch { } return !!GITHUB_TOKEN; }, repos: (force) => { init_github(); try { globalThis.__ghLoadToken?.(); } catch { } return getAllRepos(force); }, status: () => { init_github(); try { globalThis.__ghLoadToken?.(); } catch { } return ghStatus(); }, fetch: (...args) => { init_github(); try { globalThis.__ghLoadToken?.(); } catch { } return ghFetch(...args); } },
   });
   developerConsole=createDeveloperWeb({developerId:DEVELOPER_ID,diagnostics,backup:backupService,replyDiag:createDevDiagService(),admin:adminService,sites:createSiteGenWebService({developerId:DEVELOPER_ID}),github:{hasToken:()=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return !!GITHUB_TOKEN},repos:(force)=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return getAllRepos(force)},status:()=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return ghStatus()},fetch:(...args)=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return ghFetch(...args)}},ai:{key:getNvidiaKey,model:getUserSelectedModel,native: (prompt) => _freeAiReply(String(DEVELOPER_ID),null,"المطور",String(prompt||"").slice(0,12000),"devcode")},texts:{list:getTextKeys,get:getText,set:setText,reset:resetText},stats:()=>({users:inMemoryDB.users.size,workers:workerManager.getStats(),uptime:Math.floor(process.uptime()),memoryMB:Math.round(process.memoryUsage().rss/1048576)})});

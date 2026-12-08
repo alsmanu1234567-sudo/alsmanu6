@@ -2329,6 +2329,105 @@ export function webUpdateRule(uid, ruleId, patch) {
   return rule;
 }
 
+// ═══════════════════════════════════════════════════════════════════
+// [FIX-BACKUP v8.92.2] 🐞 النسخ الاحتياطي **لم يكن يحفظ قواعد التحويل ولا يعيدها**.
+// السبب: `createBackupService` في dist/index.mjs لم يُمرّر `getForwarding`
+// ولا `importForwarding` ⇒ سقطت على القيم الافتراضية في backup-service.mjs
+// (`() => null` و`() => ({rules:0})`) ⇒ قسم «تخويلات/التحويلات» يُحذف كله
+// عند الاستعادة بصمت، ويبدو كأن البوت فقد إعداداته عند التوقف.
+// هذه الدوال الثلاث هي الوصلة المفقودة.
+// ═══════════════════════════════════════════════════════════════════
+
+/** كل ما يخصّ تحويلات مستخدم — للنسخ الاحتياطي (بلا أي توكن أو سر). */
+export function exportForwarding(uid) {
+  uid = String(uid || "").trim();
+  if (!uid) return null;
+  try {
+    const rules = loadRules().filter((r) => String(r.ownerUid) === uid);
+    const chats = loadChats();
+    const groups = chats.groups.filter((g) => String(g.ownerUid) === uid);
+    const channels = chats.channels.filter((c) => String(c.ownerUid) === uid);
+    if (!rules.length && !groups.length && !channels.length) return null;
+    return { rules, groups, channels };
+  } catch { return null; }
+}
+
+/**
+ * استعادة تحويلات مستخدم من نسخة احتياطية.
+ * `replace` ⇒ يمسح تحويلات المستخدم أولاً؛ وإلا يدمج.
+ * لا يُحيي قاعدة موجودة بنفس المعرّف (النسخة القديمة لا تُلغي الأحدث).
+ */
+export function importForwarding(uid, data, { replace = false } = {}) {
+  uid = String(uid || "").trim();
+  const out = { rules: 0, groups: 0, channels: 0 };
+  if (!uid || !data || typeof data !== "object") return out;
+
+  const inRules = Array.isArray(data.rules) ? data.rules : [];
+  const inGroups = Array.isArray(data.groups) ? data.groups : [];
+  const inChannels = Array.isArray(data.channels) ? data.channels : [];
+
+  // ── القواعد ──
+  let rules = loadRules();
+  if (replace) rules = rules.filter((r) => String(r.ownerUid) !== uid);
+  const haveRule = new Set(rules.map((r) => r.id));
+  for (const r of inRules) {
+    if (!r || typeof r !== "object") continue;
+    // معرّف جديد لكل قاعدة مستعادة بلا معرّف — يمنع تصادم الضيوف
+    const id = String(r.id || randomUUID());
+    if (haveRule.has(id)) continue;
+    const dests = destinationsOf(r).filter(Boolean);
+    if (!dests.length) continue;
+    rules.push({
+      ...r,
+      id,
+      ownerUid: uid,                      // ملكية النسخة تُعاد لصاحبها
+      sources: sourcesOf(r),
+      destinations: dests,
+      destination: dests[0],
+      sourceNumber: normalizePhone(r.sourceNumber),
+      enabled: r.enabled !== false,
+    });
+    haveRule.add(id);
+    out.rules++;
+  }
+  if (out.rules || replace) saveRules(rules);
+
+  // ── المجموعات والقنوات المعروفة (لاختيارها في الواجهة) ──
+  if (inGroups.length || inChannels.length || replace) {
+    const chats = loadChats();
+    if (replace) {
+      chats.groups = chats.groups.filter((g) => String(g.ownerUid) !== uid);
+      chats.channels = chats.channels.filter((c) => String(c.ownerUid) !== uid);
+    }
+    const haveGroup = new Set(chats.groups.map((g) => `${g.ownerUid}|${g.id}`));
+    for (const g of inGroups) {
+      if (!g || !g.id) continue;
+      const key = `${uid}|${g.id}`;
+      if (haveGroup.has(key)) continue;
+      chats.groups.push({
+        id: String(g.id),
+        name: String(g.name || g.subject || g.id),
+        members: Number(g.members) || 0,
+        ownerUid: uid,
+        phoneNumber: normalizePhone(g.phoneNumber),
+      });
+      haveGroup.add(key);
+      out.groups++;
+    }
+    const haveChan = new Set(chats.channels.map((c) => `${c.ownerUid}|${c.id}`));
+    for (const c of inChannels) {
+      if (!c || !c.id) continue;
+      const key = `${uid}|${c.id}`;
+      if (haveChan.has(key)) continue;
+      chats.channels.push({ id: String(c.id), name: String(c.name || c.id), ownerUid: uid });
+      haveChan.add(key);
+      out.channels++;
+    }
+    saveChats(chats);
+  }
+  return out;
+}
+
 export function webDeleteRule(uid, ruleId) {
   uid = String(uid);
   let rules = loadRules();
