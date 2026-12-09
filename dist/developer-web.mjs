@@ -5,6 +5,8 @@ import {readFile} from 'node:fs/promises';
 import {runShell} from '../services/developer/shell.mjs';
 import {askCodeAI} from '../services/developer/code-ai.mjs';
 import {webappBaseUrl} from './webapp-auth.mjs';
+// [MEDIA-TOOLS v8.96.0] مكتبة التنزيل: تنزيل/فحص yt-dlp + ffmpeg من اللوحة مع لوق حي
+import * as mediaTools from '../services/developer/media-tools.mjs';
 export function createDeveloperWeb({developerId,github,ai,texts,stats,sites,admin,diagnostics,replyDiag,backup=null,clock=Date.now}){
  const tokens=new Map(),life=60*60*1000,serverFiles=createServerFiles();
  const check=uid=>{if(String(uid)!==String(developerId))throw Error('غير مصرح')};
@@ -33,6 +35,91 @@ export function createDeveloperWeb({developerId,github,ai,texts,stats,sites,admi
    app.post('/api/developer/whatsapp/action',auth,guarded(async req=>replyDiag.whatsappAction(developerId,req.body?.name,req.body?.payload||{})));
    app.get('/api/developer/whatsapp/media',auth,async(req,res)=>{try{const out=await replyDiag.whatsappMedia(developerId,req.query?.jid,req.query?.id);if(!out?.buffer?.length)return res.status(404).json({error:out?.meta?.errors?.join(' | ')||'الوسيط غير متاح'});res.setHeader('Cache-Control','no-store');res.setHeader('Content-Type',out.meta?.mimetype||'application/octet-stream');res.setHeader('Content-Disposition',`inline; filename="diagnostic-${String(req.query?.id||'media').replace(/[^a-zA-Z0-9_.-]/g,'_')}"`);res.setHeader('X-Media-Source',String(out.via||'unknown'));res.end(out.buffer)}catch(e){res.status(400).json({error:String(e?.message||'تعذر تنزيل الوسيط').slice(0,300)})}});
   }
+  // ═══ [MEDIA-TOOLS v8.96.0] مكتبة التنزيل ═══
+  // حالة المكتبات + جاهزية /vid /song /film
+  app.get('/api/developer/media-lib',auth,guarded(async()=>mediaTools.librariesOverview()));
+  // تنزيل مكتبة مع **لوق حي** (NDJSON: سطر لكل حدث، ينتهي بـ done)
+  app.get('/api/developer/media-lib/install',auth,async(req,res)=>{
+   res.setHeader('Content-Type','application/x-ndjson; charset=utf-8');
+   res.setHeader('Cache-Control','no-store');
+   res.setHeader('X-Accel-Buffering','no');
+   let closed=false;
+   req.on('close',()=>{closed=true});
+   const send=obj=>{if(closed)return;try{res.write(JSON.stringify(obj)+'\n')}catch{}};
+   const key=String(req.query?.key||'yt-dlp');
+   try{
+    send({type:'start',key,at:Date.now(),message:'بدء تنزيل '+key});
+    const result=await mediaTools.installLibrary(key,{onProgress:m=>send({type:'log',message:m,at:Date.now()})});
+    send({type:'result',ok:result.ok,result});
+    const overview=await mediaTools.librariesOverview();
+    send({type:'state',state:overview});
+    send({type:'done',ok:result.ok,message:result.ok?'تم ✅ المكتبة جاهزة وتعمل':'انتهى التنزيل لكن هناك تحذير'});
+   }catch(e){
+    send({type:'error',message:String(e?.message||e).slice(0,300)});
+    send({type:'done',ok:false,message:'فشل التنزيل'});
+   }
+   try{res.end()}catch{}
+  });
+  // تنزيل كل ما هو قابل للتنزيل تلقائياً (yt-dlp + النسخة المستقلة)
+  app.get('/api/developer/media-lib/install-all',auth,async(req,res)=>{
+   res.setHeader('Content-Type','application/x-ndjson; charset=utf-8');
+   res.setHeader('Cache-Control','no-store');
+   res.setHeader('X-Accel-Buffering','no');
+   let closed=false;req.on('close',()=>{closed=true});
+   const send=obj=>{if(closed)return;try{res.write(JSON.stringify(obj)+'\n')}catch{}};
+   try{
+    const results=await mediaTools.installAll({onProgress:m=>send({type:'log',message:m,at:Date.now()})});
+    send({type:'result',results});
+    send({type:'state',state:await mediaTools.librariesOverview()});
+    send({type:'done',ok:results.some(r=>r.ok),message:'انتهى تثبيت كل المكتبات'});
+   }catch(e){send({type:'error',message:String(e?.message||e).slice(0,300)});send({type:'done',ok:false,message:'فشل'})}
+   try{res.end()}catch{}
+  });
+  // اختبار حقيقي: تنزيل صوت + فيديو والتأكد من البايتات (SSE/NDJSON لوق حي)
+  app.get('/api/developer/media-lib/test',auth,async(req,res)=>{
+   res.setHeader('Content-Type','application/x-ndjson; charset=utf-8');
+   res.setHeader('Cache-Control','no-store');
+   res.setHeader('X-Accel-Buffering','no');
+   let closed=false;req.on('close',()=>{closed=true});
+   const send=obj=>{if(closed)return;try{res.write(JSON.stringify(obj)+'\n')}catch{}};
+   try{
+    send({type:'log',message:'🧪 بدء الاختبار: قراءة المكتبة…',at:Date.now()});
+    const r=await mediaTools.selfTest({url:req.query?.url||undefined});
+    send({type:'log',message:'النتيجة: '+(r.diagnosis||''),at:Date.now()});
+    send({type:'test',report:r});
+    send({type:'done',ok:Boolean(r.ok||r.pipelineOk),message:r.diagnosis||'انتهى الاختبار'});
+   }catch(e){send({type:'error',message:String(e?.message||e).slice(0,300)});send({type:'done',ok:false,message:'فشل الاختبار'})}
+   try{res.end()}catch{}
+  });
+  // 🍪 الكوكيز — الحل الجذري لحجب «Sign in to confirm you're not a bot»
+  app.get('/api/developer/media-lib/cookies',auth,guarded(async()=>mediaTools.cookiesStatus()));
+  app.post('/api/developer/media-lib/cookies',auth,guarded(async req=>{
+    const body=req.body||{};
+    if(body.action==='clear')return mediaTools.clearCookies();
+    const payload=body.content||body.text||body.cookies;
+    if(!payload)throw Error('الصق محتوى ملف الكوكيز أولاً');
+    return mediaTools.saveCookies(payload);
+  }));
+  // اختبار الكوكيز فعلياً بلوق حي (يفتح فيديو وينزّل بايتات حقيقية)
+  app.get('/api/developer/media-lib/cookies/test',auth,async(req,res)=>{
+   res.setHeader('Content-Type','application/x-ndjson; charset=utf-8');
+   res.setHeader('Cache-Control','no-store');
+   res.setHeader('X-Accel-Buffering','no');
+   let closed=false;req.on('close',()=>{closed=true});
+   const send=obj=>{if(closed)return;try{res.write(JSON.stringify(obj)+'\n')}catch{}};
+   try{
+    const st=await mediaTools.cookiesStatus();
+    if(!st.installed)throw Error('لا يوجد ملف كوكيز — الصق المحتوى واحفظه أولاً');
+    send({type:'log',message:'📄 الكوكيز: '+st.lines+' سطر · '+st.bytes+' بايت · '+st.verdict,at:Date.now()});
+    send({type:'log',message:'🌐 فتح فيديو تجريبي على يوتيوب…',at:Date.now()});
+    const r=await mediaTools.testCookies({videoId:req.query?.videoId||undefined});
+    for(const st2 of (r.steps||[]))send({type:'log',message:(st2.ok?'✅ ':'❌ ')+st2.step+(st2.title?' — '+st2.title:'')+(st2.formats?' — صيغ: '+st2.formats:'')+(st2.sizeMB?' — '+st2.sizeMB+' م.ب':'')+(st2.error?' — '+String(st2.error).slice(0,140):''),at:Date.now()});
+    send({type:'cookietest',report:r});
+    send({type:'done',ok:Boolean(r.ok),message:r.verdict||''});
+   }catch(e){send({type:'error',message:String(e?.message||e).slice(0,300)});send({type:'done',ok:false,message:'فشل الاختبار'})}
+   try{res.end()}catch{}
+  });
+  app.get('/api/developer/media-lib/diagnostics',auth,guarded(async()=>mediaTools.diagnostics()));
   app.get('/api/developer/server-files',auth,guarded(async req=>serverFiles.list(req.query?.path||undefined)));
   app.get('/api/developer/server-file',auth,guarded(async req=>serverFiles.read(req.query?.path)));
   app.post('/api/developer/server-file/save',auth,guarded(async req=>serverFiles.save(req.body?.path,req.body?.content,req.body?.hash)));

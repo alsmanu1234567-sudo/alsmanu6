@@ -6,6 +6,16 @@ config.json
 bot-data/
 .env
 bin/yt-dlp
+
+# [MEDIA-TOOLS v8.96.0] مكتبة التنزيل التي ينزّلها المطوّر من اللوحة.
+# تُحفظ على سيرفره وتُقرأ بعد إعادة التشغيل، لكن لا تُرفع إلى GitHub
+# (ملف تنفيذي ~3MB ومصدره الرسمي متاح دائماً من الزر).
+bin/libraries/
+
+# [MEDIA-TOOLS v8.96.0] 🍪 كوكيز يوتيوب = بيانات تسجيل دخول المستخدم.
+# ⛔ لا تُرفع إلى GitHub إطلاقاً — تُحفظ على سيرفره فقط ويعيد إدخالها عند الحاجة.
+yt-cookies.txt
+yt-cookies.txt.bak
 data/webapp-tokens.json
 .runtime/
 .cache/

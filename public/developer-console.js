@@ -2,7 +2,7 @@
  'use strict';let token=location.hash.slice(1);history.replaceState(null,'',location.pathname);let overview=null,page='home',repo='',path='',branch='',file=null;const view=document.getElementById('view'),title=document.getElementById('title');const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const el=id=>document.getElementById(id);const v=id=>el(id)?.value||'';
  const api=async(path,body)=>{const r=await fetch('/api/developer/'+path,{method:body?'POST':'GET',headers:{'x-developer-token':token,...(body?{'content-type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,cache:'no-store'});const data=await r.json();if(!r.ok)throw Error(data.error||'فشل الطلب');return data};
  async function action(button,fn){if(button)button.disabled=true;try{await fn()}catch(e){alert(e.message)}finally{if(button)button.disabled=false}}
- function show(p){if(window.__waTimer)clearTimeout(window.__waTimer);page=p;document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('on',b.dataset.page===p));title.textContent=({home:'نظرة عامة',users:'المستخدمون',system:'النظام والعمال',economy:'الاقتصاد والقنوات',broadcast:'البث',github:'GitHub والملفات',ai:'مساعد الكود',texts:'نصوص البوت',sites:'المواقع المؤقتة',diagnostics:'تشخيص السيرفر',serverfiles:'ملفات السيرفر',shell:'الشِل',replydiag:'تشخيص الرد',backup:'نسخ إعدادات المستخدمين'})[p];if(p==='home')return home();if(p==='users')return users();if(p==='system')return system();if(p==='economy')return economy();if(p==='broadcast')return broadcast();if(p==='github')return github();if(p==='ai')return ai();if(p==='texts')return texts();if(p==='sites')return sites();if(p==='diagnostics')return diagnostics();if(p==='serverfiles')return serverfiles();if(p==='replydiag')return replydiag();if(p==='backup')return backupPage();shell()}
+ function show(p){if(window.__waTimer)clearTimeout(window.__waTimer);page=p;document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('on',b.dataset.page===p));title.textContent=({home:'نظرة عامة',users:'المستخدمون',system:'النظام والعمال',economy:'الاقتصاد والقنوات',broadcast:'البث',github:'GitHub والملفات',ai:'مساعد الكود',texts:'نصوص البوت',sites:'المواقع المؤقتة',diagnostics:'تشخيص السيرفر',serverfiles:'ملفات السيرفر',shell:'الشِل',replydiag:'تشخيص الرد',backup:'نسخ إعدادات المستخدمين',medialib:'مكتبة التنزيل'})[p];if(p==='home')return home();if(p==='users')return users();if(p==='system')return system();if(p==='economy')return economy();if(p==='broadcast')return broadcast();if(p==='github')return github();if(p==='ai')return ai();if(p==='texts')return texts();if(p==='sites')return sites();if(p==='diagnostics')return diagnostics();if(p==='serverfiles')return serverfiles();if(p==='replydiag')return replydiag();if(p==='backup')return backupPage();if(p==='medialib')return medialib();shell()}
  function home(){const st=overview.stats||{},w=st.workers||{};view.innerHTML=`<div class="hero"><h2>أهلاً بك في مركز القيادة ✦</h2><p>إدارة منفصلة للمطوّر فقط. افتح GitHub، راجع الملفات، اسأل مساعد الكود أو شغّل أمرك في الشِل.</p></div><div class="grid"><div class="card"><div class="label">المستخدمون</div><div class="metric">${esc(st.users)}</div><div class="note">إجمالي الحسابات</div></div><div class="card"><div class="label">Workers النشطة</div><div class="metric">${esc(w.running??'—')}</div><div class="note">من نظام البوت</div></div><div class="card"><div class="label">ذاكرة العملية</div><div class="metric">${esc(st.memoryMB)} <small>MB</small></div></div><div class="card"><div class="label">GitHub</div><div class="metric">${overview.githubConfigured?'متصل':'غير مضبوط'}</div><div class="note">التوكن لا يُعرض في المتصفح</div></div></div><div class="card"><h3>✦ نموذج مساعد الكود</h3><div class="note">يستخدم النموذج الحالي من قسم الذكاء: ${esc(overview.model)}. المساعد يقترح ولا يحفظ أي ملف تلقائياً.</div></div>`}
  async function users(){view.innerHTML=`<section class="card"><h2>♙ المستخدمون</h2><div class="note">البحث بالاسم أو المعرّف. يمكنك تعديل النقاط والفئة أو الحظر؛ لا تُعرض مفاتيح أو بيانات جلسات.</div><div class="row"><input class="grow" id="user-search" placeholder="ابحث عن مستخدم"><button class="primary" id="user-find">بحث</button></div><div id="user-list" class="list"></div></section>`;async function load(){const items=await api('users?q='+encodeURIComponent(v('user-search'))),box=el('user-list');box.replaceChildren();for(const u of items){const d=document.createElement('details');d.className='card';const summary=document.createElement('summary');summary.textContent=`${u.name||u.username||'مستخدم'} · ${u.id} · ${u.points} نقطة`;d.append(summary);const info=document.createElement('p');info.className='note';info.textContent=`الفئة: ${u.tier} · الأرقام: ${u.numbers} · ${u.banned?'محظور':'نشط'}`;d.append(info);const amount=document.createElement('input');amount.type='number';amount.placeholder='النقاط: قيمة موجبة للإضافة أو سالبة للخصم';d.append(amount);const row=document.createElement('div');row.className='row';const points=document.createElement('button');points.className='secondary';points.textContent='تعديل النقاط';points.onclick=()=>action(points,async()=>{if(!confirm('تعديل نقاط هذا المستخدم؟'))return;await api('users',{id:u.id,action:'points',amount:Number(amount.value)});await load()});const tier=document.createElement('select');for(const name of ['free','pro','promax','khariq','khariqpro','mizaj']){const opt=document.createElement('option');opt.value=name;opt.textContent=name;opt.selected=name===u.tier;tier.append(opt)}tier.style.width='auto';const tierBtn=document.createElement('button');tierBtn.className='secondary';tierBtn.textContent='تغيير الفئة';tierBtn.onclick=()=>action(tierBtn,async()=>{if(!confirm('تغيير فئة المستخدم؟'))return;await api('users',{id:u.id,action:'tier',tier:tier.value});await load()});const ban=document.createElement('button');ban.className='secondary';ban.textContent=u.banned?'إلغاء الحظر':'حظر';ban.onclick=()=>action(ban,async()=>{if(!confirm('تغيير حالة حظر المستخدم؟'))return;await api('users',{id:u.id,action:'ban',banned:!u.banned});await load()});row.append(points,tier,tierBtn,ban);d.append(row);box.append(d)}if(!items.length)box.textContent='لا توجد نتائج.'}el('user-find').onclick=e=>action(e.currentTarget,load);await load()}
  async function system(){view.innerHTML='<section class="card">جارٍ تحميل حالة النظام…</section>';try{const workers=await api('workers');if(page!=='system')return;view.innerHTML=`<section class="card"><h2>◉ النظام والعمال</h2><div class="note">حالة الاتصال كما يسجّلها البوت. إعادة الاتصال طلب وليست ضماناً لنجاحها.</div><div class="row"><button class="secondary" id="maintenance-on">تفعيل الصيانة</button><button class="secondary" id="maintenance-off">إيقاف الصيانة</button><button class="secondary" id="workers-refresh">تحديث</button></div><div id="worker-list" class="list"></div></section>`;for(const w of workers){const item=document.createElement('div');item.className='card';const label=document.createElement('div');label.textContent=`${w.userId} · ${w.status} · واتساب ${w.whatsappConnected?'متصل':'غير متصل'}`;item.append(label);const errors=document.createElement('div');errors.className='note';errors.textContent=(w.errors||[]).join(' | ');item.append(errors);const b=document.createElement('button');b.className='secondary';b.textContent='طلب إعادة الاتصال';b.onclick=()=>action(b,async()=>{if(!confirm('طلب إعادة الاتصال؟'))return;const result=await api('workers/restart',{id:w.userId});alert(result.message)});item.append(b);el('worker-list').append(item)}el('maintenance-on').onclick=e=>action(e.currentTarget,async()=>{if(confirm('تفعيل الصيانة؟')){await api('maintenance',{enabled:true});alert('تم تفعيل الصيانة في الذاكرة')}});el('maintenance-off').onclick=e=>action(e.currentTarget,async()=>{await api('maintenance',{enabled:false});alert('تم إيقاف الصيانة')});el('workers-refresh').onclick=()=>system()}catch(e){view.innerHTML=`<div class="card">${esc(e.message)}</div>`}}
@@ -13,6 +13,154 @@
  function ai(){view.innerHTML=`<section class="card"><h2>✦ مساعد الكود</h2><div class="note">النموذج الحالي: ${esc(overview.model)} · المساعد لا ينفذ تغييرات تلقائياً. إرسال السؤال والسياق يرسلهما إلى NVIDIA؛ تجنب التوكنات والملفات السرية.</div><label>سؤالك</label><textarea id="question" placeholder="اشرح المشكلة أو التعديل المطلوب…"></textarea><label>سياق اختياري من الكود</label><textarea id="context" class="code" placeholder="الصق جزءاً ذا صلة فقط…"></textarea><div class="row"><button id="ask" class="primary">إرسال للمساعد</button></div><pre class="result hide" id="answer"></pre></section>`;el('ask').onclick=e=>action(e.currentTarget,async()=>{const out=el('answer');out.classList.remove('hide');out.textContent='يفكر…';try{const r=await api('ai',{question:v('question'),context:v('context')});out.textContent=r.reply+(r.finishReason==='length'?'\n\nانتهى الرد عند حد النموذج؛ اطلب متابعة الجزء الناقص.':'')}catch(err){out.textContent=err.message}})}
  function texts(){view.innerHTML=`<section class="card"><h2>✎ نصوص البوت</h2><div class="warn">حالياً النصوص المرتبطة فعلياً: الترحيب والمساعدة والحظر والاشتراك الإجباري ومقدمة رد الذكاء وربط الرقم. بقية المفاتيح القديمة قد لا تكون مربوطة بجميع مواضع البوت.</div><label>النص</label><select id="text-key">${overview.texts.map(k=>`<option value="${esc(k)}">${esc(k)}</option>`).join('')}</select><label>القيمة</label><textarea id="text-value"></textarea><div class="row"><button class="primary" id="text-save">حفظ</button><button class="secondary" id="text-reset">إعادة الافتراضي</button></div></section>`;async function load(){const r=await api('text?key='+encodeURIComponent(v('text-key')));el('text-value').value=r.value}el('text-key').onchange=()=>action(null,load);el('text-save').onclick=e=>action(e.currentTarget,async()=>{await api('text',{key:v('text-key'),value:v('text-value')});alert('تم الحفظ')});el('text-reset').onclick=e=>action(e.currentTarget,async()=>{if(!confirm('إعادة النص الافتراضي؟'))return;await api('text',{key:v('text-key'),reset:true});await load()});action(null,load)}
  async function sites(){view.innerHTML='<div class="card">جارٍ تحميل المواقع…</div>';try{const data=await api('sites');if(page!=='sites')return;view.innerHTML=`<section class="card"><h2>◇ المواقع المؤقتة</h2><div class="note">أنشئ نموذج تواصل أو استبيان أو طلب. تصل البيانات إلى المطوّر في تيليجرام، وتتوقف المواقع عند إعادة تشغيل البوت.</div><label>الكود</label><input id="site-code" dir="ltr" placeholder="promo1"><label>القالب</label><select id="site-template">${data.templates.map(t=>`<option value="${esc(t.id)}">${esc(t.label)}</option>`).join('')}</select><label>اسم الموقع</label><input id="site-name" placeholder="نموذج تواصل"><div class="row"><button id="site-start" class="primary">تشغيل الموقع</button></div><div id="site-result" class="note"></div></section><section class="card"><h3>المواقع الشغالة</h3><div id="site-list" class="list"></div></section>`;const list=el('site-list');for(const site of data.sites){const row=document.createElement('div');row.className='row';const label=document.createElement('span');label.textContent=site.name+' · '+site.code;row.append(label);if(site.url){const link=document.createElement('a');link.href=site.url;link.target='_blank';link.rel='noopener noreferrer';link.textContent='فتح ↗';row.append(link)}const stop=document.createElement('button');stop.className='secondary';stop.textContent='إيقاف';stop.onclick=()=>action(stop,async()=>{if(!confirm('إيقاف الموقع؟'))return;await api('sites/stop',{code:site.code});await sites()});row.append(stop);list.append(row)}if(!data.sites.length)list.textContent='لا توجد مواقع شغالة.';el('site-start').onclick=e=>action(e.currentTarget,async()=>{const result=await api('sites/start',{code:v('site-code'),templateId:v('site-template'),siteName:v('site-name')});await sites();el('site-result').textContent='تم التشغيل: '+result.publicUrl})}catch(e){view.innerHTML=`<div class="card">${esc(e.message)}</div>`}}
+
+// ═══ [MEDIA-TOOLS v8.96.0] مكتبة التنزيل: زر تنزيل + لوق حي + حالة الأوامر ═══
+// اللوق يظهر سطراً سطراً حتى «تم ✅» ثم يُحدَّث الجدول تلقائياً.
+const mlLog=(box,text,cls)=>{if(!box)return;const line=document.createElement('div');line.textContent=text;line.style.whiteSpace='pre-wrap';line.style.direction='rtl';line.style.padding='1px 0';if(cls)line.style.color=cls;box.append(line);box.scrollTop=box.scrollHeight};
+// NDJSON reader: يقرأ كل سطر ويستدعي onEvent — لا يعتمد على fetch streaming في المتصفحات القديمة
+async function mlStream(path,onEvent){
+ const r=await fetch('/api/developer/'+path,{headers:{'x-developer-token':token},cache:'no-store'});
+ if(!r.ok){let msg='فشل الطلب';try{msg=(await r.json()).error||msg}catch{}throw Error(msg)}
+ const reader=r.body.getReader(),dec=new TextDecoder();let buf='';
+ for(;;){const {done,value}=await reader.read();if(done)break;buf+=dec.decode(value,{stream:true});let i;while((i=buf.indexOf('\n'))>=0){const line=buf.slice(0,i);buf=buf.slice(i+1);if(!line.trim())continue;try{onEvent(JSON.parse(line))}catch{}}}
+ if(buf.trim()){try{onEvent(JSON.parse(buf))}catch{}}
+}
+ function medialib(){
+  clearTimeout(diagTimer);
+  view.innerHTML=`<section class="card"><h2>⬇ مكتبة التنزيل</h2><p class="note">yt-dlp هي مكتبة تنزيل يوتيوب التي تعتمد عليها /vid و/song و/film. إن كانت مفقودة فكل أوامر التنزيل تفشل. التنزيل هنا يحفظها داخل مجلد البوت <code>bin/libraries/</code> فتُقرأ تلقائياً بعد أي إعادة تشغيل.</p>
+   <div class="row"><button class="primary" id="ml-install">⬇ تنزيل المكتبة الآن</button><button class="secondary" id="ml-install-all">⬇ تنزيل الكل</button><button class="secondary" id="ml-test">🧪 اختبار تنزيل صوت + فيديو</button><button class="secondary" id="ml-refresh">↻ تحديث الحالة</button></div>
+   <div class="note" id="ml-status" style="margin-top:8px">جارٍ قراءة الحالة…</div>
+   <div class="result" id="ml-log" style="max-height:320px;font-family:ui-monospace,monospace;font-size:12px;display:none"></div>
+   <div id="ml-verdict" class="note" style="margin-top:8px"></div>
+  </section>
+  <section class="card"><h3>حالة المكتبات على السيرفر</h3><div id="ml-libs" class="list"><div class="note">جارٍ القراءة…</div></div></section>
+  <section class="card"><h3>جاهزية الأوامر</h3><div id="ml-ready" class="grid"></div></section>
+  <section class="card" id="ml-cookie-card"><h3>🍪 كوكيز يوتيوب — الحل الجذري للحجب</h3>
+    <div class="note">يوتيوب يرفض طلبات مراكز البيانات ويطلب «تسجيل دخول». الكوكيز من متصفحك المسجّل تُحلّ ذلك نهائياً. الملف يُحفظ على سيرفرك في <code dir="ltr">yt-cookies.txt</code> ويُقرأ فوراً بلا إعادة تشغيل، ولا يُرفع إلى GitHub.</div>
+    <div class="note" id="ck-status" style="margin-top:8px">جارٍ قراءة حالة الكوكيز…</div>
+    <label>الصق محتوى الكوكيز (ملف Netscape يبدأ بـ # Netscape HTTP Cookie File، أو أسطر name=value)</label>
+    <textarea id="ck-input" class="code" style="min-height:150px" placeholder="# Netscape HTTP Cookie File&#10;.youtube.com&#9;TRUE&#9;/&#9;TRUE&#9;1812369023&#9;__Secure-YNID&#9;...&#10;— أو —&#10;SID=...; HSID=...; SSID=..."></textarea>
+    <div class="row" style="margin-top:10px">
+      <button class="primary" id="ck-save">💾 حفظ الكوكيز</button>
+      <button class="secondary" id="ck-test">🧪 اختبار الكوكيز فعلياً</button>
+      <button class="secondary" id="ck-clear">🗑 مسح الكوكيز</button>
+    </div>
+    <div class="result" id="ck-log" style="display:none;max-height:260px;font-size:12px"></div>
+    <div class="note" id="ck-verdict" style="margin-top:8px"></div>
+    <details style="margin-top:12px"><summary class="note" style="cursor:pointer">كيف أصدّر الكوكيز؟</summary><div class="note" style="line-height:2">١. افتح يوتيوب في متصفح وسجّل الدخول.<br>٢. ثبّت إضافة «Get cookies.txt LOCALLY» (أو «cookies.txt»).<br>٣. من youtube.com اضغط الإضافة ← Export ← انسخ المحتوى كاملاً.<br>٤. الصقه في المربع أعلاه واضغط «حفظ الكوكيز» ثم «اختبار».<br>⚠️ لا تشارك هذا المحتوى مع أحد — هو بمثابة كلمة سر لحسابك.</div></details>
+  </section>
+  <section class="card"><h3>ماذا لو ظل يوتيوب يحجب؟</h3><div class="note">بعض عناوين السيرفرات (مراكز البيانات) يرفضها يوتيوب برسالة «Sign in to confirm you're not a bot». هذا ليس عطلاً في المكتبة. الحل الوحيد المعروف: صدّر كوكيز يوتيوب من متصفح مسجّل إلى ملف بصيغة Netscape باسم <code dir="ltr">yt-cookies.txt</code> في جذر المشروع، ثم اضغط «اختبار» — يعمل بلا إعادة تشغيل.</div></section>`;
+
+  const drawState=st=>{
+   const box=el('ml-libs');box.replaceChildren();
+   for(const l of st.libs){
+    const row=document.createElement('div');row.className='card';row.style.padding='12px';
+    const head=document.createElement('div');head.style.fontWeight='700';
+    head.textContent=(l.installed?'✅ ':'❌ ')+l.label;
+    row.append(head);
+    const meta=document.createElement('div');meta.className='note';
+    meta.textContent=l.installed?`${l.path} · ${l.sizeMB||'?'} م.ب${l.version?' · '+l.version:''}${l.ok===false?' · ⚠️ لا تعمل':''}`:('غير مثبتة · '+(l.source||''));
+    row.append(meta);
+    if(l.note){const n=document.createElement('div');n.className='note';n.style.opacity='.75';n.textContent=l.note;row.append(n)}
+    if(l.powers?.length){const p=document.createElement('div');p.className='note';p.style.opacity='.6';p.textContent='تشغّل: '+l.powers.join(' · ');row.append(p)}
+    box.append(row);
+   }
+   const rr=el('ml-ready');rr.replaceChildren();
+   const cmds=st.readiness.commands||{};
+   for(const [cmd,ok] of Object.entries(cmds)){
+    const c=document.createElement('div');c.className='card';c.style.padding='14px';
+    c.innerHTML=`<div class="label" style="direction:ltr;text-align:left">${esc(cmd)}</div><div class="metric" style="font-size:18px;color:${ok?'#a6ffde':'#ff9dab'}">${ok?'✅ جاهز':'❌ غير جاهز'}</div>`;
+    rr.append(c);
+   }
+   const s=el('ml-status');
+   if(st.readiness.blockers?.length){s.innerHTML='<span class="warn">⚠️ '+st.readiness.blockers.map(esc).join(' — ')+'</span>'}
+   else{s.innerHTML='<span style="color:#a6ffde">✅ كل ما يحتاجه التنزيل مثبت</span>'}
+   const e=st.env||{};
+   s.innerHTML+=`<br><span style="opacity:.7">بايثون: ${esc(e.python||'غير موجود')} · ffmpeg: ${esc(e.ffmpeg||'غير موجود')} · المجلد: <code dir="ltr">${esc(e.dir||'')}</code></span>`;
+  };
+
+  const loadState=async()=>{try{drawState(await api('media-lib'))}catch(e){el('ml-status').textContent='تعذر قراءة الحالة: '+e.message}};
+
+  // ── 🍪 الكوكيز ──
+  const ckLog=(text,cls)=>{const box=el('ck-log');if(!box)return;box.style.display='block';const d=document.createElement('div');d.textContent=text;d.style.whiteSpace='pre-wrap';if(cls)d.style.color=cls;box.append(d);box.scrollTop=box.scrollHeight};
+  const drawCookies=ck=>{
+   const s2=el('ck-status');if(!s2)return;
+   if(!ck.installed){s2.innerHTML='<span class="warn">❌ لا يوجد ملف كوكيز — الصق المحتوى واحفظه</span>';return}
+   const color=ck.hasAuth?(ck.expired>ck.lines/2?'#ffd479':'#a6ffde'):'#ffd479';
+   s2.innerHTML=`<span style="color:${color}">${ck.hasAuth?'✅':'⚠️'} ${esc(ck.verdict)}</span> · ${ck.lines} سطر · ${ck.bytes} بايت · حُفظت ${esc(new Date(ck.savedAt).toLocaleString('ar-EG'))}<br><span style="opacity:.7;direction:ltr">${esc((ck.hosts||[]).join(' · '))}</span>`;
+  };
+  const loadCookies=async()=>{try{drawCookies(await api('media-lib/cookies'))}catch(e){el('ck-status').textContent='تعذر القراءة: '+e.message}};
+
+  el('ck-save').onclick=e=>action(e.currentTarget,async()=>{
+   const content=el('ck-input').value;
+   if(!content.trim())return alert('الصق محتوى الكوكيز أولاً');
+   const r=await api('media-lib/cookies',{content});
+   el('ck-log').replaceChildren();el('ck-log').style.display='block';
+   ckLog('✅ حُفظت '+r.stats.total+' كوكي ('+r.stats.youtube+' يوتيوب · '+r.stats.google+' جوجل · '+r.stats.auth+' تسجيل دخول)','#a6ffde');
+   if(r.stats.skipped)ckLog('ℹ️ تم تجاهل '+r.stats.skipped+' سطر (نطاقات أخرى أو تنسيق غير صالح)','#9ba9be');
+   ckLog('💾 الملف: '+r.path+' — يُقرأ فوراً بلا إعادة تشغيل','#a6ffde');
+   el('ck-input').value='';
+   el('ck-verdict').textContent='حُفظت. اضغط «اختبار الكوكيز فعلياً» للتأكد أنها تعمل.';
+   await loadCookies();await loadState();
+  });
+
+  el('ck-test').onclick=async e=>{
+   const btn=e.currentTarget;btn.disabled=true;
+   const box=el('ck-log');box.style.display='block';box.replaceChildren();
+   el('ck-verdict').textContent='';
+   ckLog('▶ اختبار الكوكيز على يوتيوب…','#a6ffde');
+   try{
+    await mlStream('media-lib/cookies/test',ev=>{
+     if(ev.type==='log')ckLog(ev.message);
+     else if(ev.type==='error')ckLog('❌ '+ev.message,'#ff9dab');
+     else if(ev.type==='done'){ckLog((ev.ok?'✅ ':'⚠️ ')+ev.message,ev.ok?'#a6ffde':'#ffd479');el('ck-verdict').textContent=ev.message||''}
+    });
+   }catch(err){ckLog('❌ '+err.message,'#ff9dab')}
+   finally{btn.disabled=false;await loadCookies()}
+  };
+
+  el('ck-clear').onclick=e=>action(e.currentTarget,async()=>{
+   if(!confirm('مسح ملف الكوكيز من السيرفر؟'))return;
+   await api('media-lib/cookies',{action:'clear'});
+   el('ck-log').replaceChildren();el('ck-input').value='';
+   el('ck-verdict').textContent='تم مسح الكوكيز.';
+   await loadCookies();await loadState();
+  });
+  action(null,loadCookies);
+
+  const runStream=async(path,button,title)=>{
+   const log=el('ml-log');log.style.display='block';log.replaceChildren();
+   el('ml-verdict').textContent='';
+   mlLog(log,'▶ '+title,'#a6ffde');
+   if(button)button.disabled=true;
+   try{
+    await mlStream(path,ev=>{
+     if(ev.type==='log')mlLog(log,ev.message);
+     else if(ev.type==='start')mlLog(log,'… '+ev.message,'#9ba9be');
+     else if(ev.type==='error')mlLog(log,'❌ '+ev.message,'#ff9dab');
+     else if(ev.type==='result'&&ev.result)mlLog(log,(ev.result.ok?'✅ ':'⚠️ ')+`${ev.result.key||''} ${ev.result.version||''} ${ev.result.sizeMB?ev.result.sizeMB+' م.ب':''}`,ev.result.ok?'#a6ffde':'#ffd479');
+     else if(ev.type==='result'&&ev.results)for(const x of ev.results){mlLog(log,(x.ok?'✅ ':'❌ ')+`${x.key} ${x.version||x.error||''}`,x.ok?'#a6ffde':'#ff9dab')}
+     else if(ev.type==='test'&&ev.report){
+      const rep=ev.report;
+      mlLog(log,'— الصوت: '+(rep.results?.audio?.ok?'✅ '+rep.results.audio.sizeMB+' م.ب':'❌ '+(rep.results?.audio?.error||'فشل').slice(0,160)),rep.results?.audio?.ok?'#a6ffde':'#ff9dab');
+      mlLog(log,'— الفيديو: '+(rep.results?.video?.ok?'✅ '+rep.results.video.sizeMB+' م.ب':'❌ '+(rep.results?.video?.error||'فشل').slice(0,160)),rep.results?.video?.ok?'#a6ffde':'#ff9dab');
+      if(rep.results?.directDownload)mlLog(log,'— مسار التنزيل المباشر: '+(rep.results.directDownload.ok?'✅ يعمل '+rep.results.directDownload.sizeMB+' م.ب':'❌ فشل'),rep.results.directDownload.ok?'#a6ffde':'#ff9dab');
+      if(rep.results?.metadata?.title)mlLog(log,'— العنوان: '+rep.results.metadata.title);
+      if(rep.results?.metadata?.error)mlLog(log,'— الميتاداتا: '+String(rep.results.metadata.error).slice(0,200),'#ff9dab');
+     }
+     else if(ev.type==='state')drawState(ev.state);
+     else if(ev.type==='done'){mlLog(log,(ev.ok?'✅ ':'⚠️ ')+ev.message,ev.ok?'#a6ffde':'#ffd479');el('ml-verdict').textContent=ev.message||''}
+    });
+   }catch(e){mlLog(log,'❌ '+e.message,'#ff9dab')}
+   finally{if(button)button.disabled=false;await loadState()}
+  };
+
+  el('ml-install').onclick=e=>runStream('media-lib/install?key=yt-dlp',e.currentTarget,'تنزيل yt-dlp');
+  el('ml-install-all').onclick=e=>runStream('media-lib/install-all',e.currentTarget,'تنزيل كل المكتبات');
+  el('ml-test').onclick=e=>runStream('media-lib/test',e.currentTarget,'اختبار تنزيل حقيقي');
+  el('ml-refresh').onclick=e=>action(e.currentTarget,loadState);
+  action(null,loadState);
+ }
  function serverfiles(){window.mountServerExplorer(view,api,async(path,name)=>{const r=await fetch('/api/developer/server-file/download?path='+encodeURIComponent(path),{headers:{'x-developer-token':token},cache:'no-store'});if(!r.ok){const e=await r.json();throw Error(e.error||'تعذر التنزيل')}const blob=await r.blob(),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)});}
  async function diagnostics(){view.innerHTML=`<section class="card"><h2>◉ تشخيص مباشر</h2><p class="note">لقطة من عملية البوت: حالة الطوابير والذاكرة وتأخر حلقة الأحداث والاتصالات. حدّثها أثناء المشكلة وقارنها بعد دقيقة. لا تحتوي على الرسائل أو التوكنات.</p><div class="row"><button class="primary" id="diag-refresh">تحديث</button><button class="secondary" id="diag-copy">نسخ التقرير</button></div><pre class="result" id="diag-result">جارٍ القراءة…</pre></section>`;const load=async()=>{const d=await api('diagnostics');el('diag-result').textContent=JSON.stringify(d,null,2)};el('diag-refresh').onclick=e=>action(e.currentTarget,load);el('diag-copy').onclick=e=>action(e.currentTarget,async()=>{await navigator.clipboard.writeText(el('diag-result').textContent);alert('تم نسخ التقرير؛ راجعه قبل مشاركته')});try{await load()}catch(e){el('diag-result').textContent=e.message}}
 

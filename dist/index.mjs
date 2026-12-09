@@ -292968,8 +292968,15 @@ async function findBinary(name, candidates) {
 async function getYtdlp() {
   if (_ytdlpPath) return _ytdlpPath;
   const bundled = join4(__dirname2, "../bin/yt-dlp");
+  // [MEDIA-TOOLS v8.96.0] المكتبة التي ينزّلها المطوّر من اللوحة تُحفظ في bin/libraries/
+  // ويُقبل الاسم yt-dlp-py أيضاً (zipapp بايثون كان موجوداً في المستودع والبوت لا يعرفه).
   _ytdlpPath = await findBinary("yt-dlp", [
+    join4(__dirname2, "../bin/libraries/yt-dlp"),
+    join4(__dirname2, "../bin/libraries/yt-dlp_linux"),
+    join4(__dirname2, "../bin/libraries/yt-dlp-py"),
     bundled,
+    join4(__dirname2, "../bin/yt-dlp-py"),
+    join4(__dirname2, "../../bin/yt-dlp-py"),
     // مدمج في dist/ (الأصل)
     "/usr/local/bin/yt-dlp",
     "/usr/bin/yt-dlp",
@@ -292977,14 +292984,92 @@ async function getYtdlp() {
     // Pterodactyl
     "/opt/yt-dlp"
   ]);
+  // مكتبة اللوحة قد تكون سكربت بايثون بلا بت التنفيذ — نضبط البت ونختبر التشغيل المباشر
+  if (_ytdlpPath !== "yt-dlp" && /^\//.test(_ytdlpPath)) {
+    try {
+      await execFileP("chmod", ["755", _ytdlpPath], { timeout: 5e3 });
+    } catch {
+    }
+    try {
+      await execFileP(_ytdlpPath, ["--version"], { timeout: 2e4 });
+    } catch (e) {
+      logger.warn({ path: _ytdlpPath, err: String(e && e.message || e).slice(0, 200) }, "yt-dlp direct exec failed");
+    }
+  }
   logger.info({ path: _ytdlpPath }, "yt-dlp path resolved");
   return _ytdlpPath;
+}
+// [MEDIA-TOOLS v8.96.0] هل هذه النسخة تعرف --js-runtimes؟ (أُضيف في إصدارات 2025 وما بعدها)
+// النسخ القديمة تُفشل الأمر كله إذا مُرّر الخيار، فنُسقطه بدل أن ينكسر التنزيل.
+let _ytdlpCaps = null;
+async function ytdlpCaps(binPath) {
+  if (_ytdlpCaps) return _ytdlpCaps;
+  _ytdlpCaps = { jsRuntimes: false };
+  try {
+    const { stdout, stderr } = await execFileP(binPath, ["--help"], { timeout: 15e3 });
+    const txt = String(stdout || "") + String(stderr || "");
+    _ytdlpCaps.jsRuntimes = /--js-runtimes/.test(txt);
+  } catch {
+  }
+  return _ytdlpCaps;
+}
+// نقطة تنفيذ واحدة لكل مسارات yt-dlp — تُسقط الخيارات غير المدعومة وتُسجّل الفشل بوضوح
+async function execYtdlp(binPath, args, opts) {
+  if (binPath === "yt-dlp" || !binPath) {
+    throw new Error("مكتبة التنزيل yt-dlp غير مثبتة — افتح لوحة المطوّر ← مكتبة التنزيل ← تنزيل");
+  }
+  let argv = args;
+  try {
+    const caps = await ytdlpCaps(binPath);
+    if (!caps.jsRuntimes) {
+      argv = [];
+      for (let i = 0; i < args.length; i++) {
+        if (args[i] === "--js-runtimes") {
+          i++;
+          continue;
+        }
+        argv.push(args[i]);
+      }
+    }
+  } catch {
+  }
+  const usedCookies = argv.some(function(a) { return a === "--cookies"; });
+  try {
+    return await execFileP(binPath, argv, opts);
+  } catch (e) {
+    const msg = String(e && e.stderr || e && e.message || e);
+    logger.warn({ bin: binPath, usedCookies, err: msg.slice(0, 300) }, "[yt-dlp] exec failed");
+    // [MEDIA-TOOLS v8.96.0] «No video formats found» = يوتيوب قبِل الكوكيز لكن رفض إعطاء
+    // صيغ قابلة للتنزيل (تقييد عنوان السيرفر / يحتاج PO Token)
+    if (/no video formats found|requested format is not available/i.test(msg) && usedCookies) {
+      const errF = new Error("يوتيوب رفض إعطاء صيغة قابلة للتنزيل من عنوان هذا السيرفر. الكوكيز وصلت لكن السيرفر مقيّد — الحل PO Token أو بروكسي. جرّب فيديو آخر أو أضف yt-cookies.txt محدّثة.");
+      errF.code = "YOUTUBE_NO_FORMATS";
+      errF.cause = e;
+      throw errF;
+    }
+    if (/sign in to confirm|not a bot|confirm you/i.test(msg) && !usedCookies) {
+      const err2 = new Error("يوتيوب طلب تسجيل الدخول (حماية من الروبوتات). ارفع yt-cookies.txt من لوحة المطوّر ← مكتبة التنزيل.");
+      err2.code = "YOUTUBE_BOT_CHECK";
+      err2.cause = e;
+      throw err2;
+    }
+    if (/ffmpeg not found|ffmpeg not available/i.test(msg)) {
+      const err3 = new Error("ffmpeg غير مثبتة على السيرفر — /song و/film يحتاجانها.");
+      err3.code = "FFMPEG_MISSING";
+      err3.cause = e;
+      throw err3;
+    }
+    throw e;
+  }
 }
 async function getFfmpeg() {
   if (_ffmpegPath) return _ffmpegPath;
   _ffmpegPath = await findBinary("ffmpeg", [
     // PATCH_LOADER_APPLIED_v1
     process.env.FFMPEG_PATH || "",
+    // [MEDIA-TOOLS v8.96.0] ffmpeg التي ينزّلها المطوّر من اللوحة
+    join4(__dirname2, "../bin/libraries/ffmpeg"),
+    join4(__dirname2, "../bin/libraries/ffprobe"),
     "/nix/store/krp1xgk77d2wgh49vavxv25bcb10m88z-replit-runtime-path/bin/ffmpeg",
     "/nix/store/cw37zv6dvgagkw49mx85m0ni1x2x9ikc-replit-runtime-path/bin/ffmpeg",
     "/usr/bin/ffmpeg",
@@ -293013,11 +293098,22 @@ async function getNodeBin() {
   return _nodeBinPath;
 }
 let _cookiesPath = null;
+let _cookiesVersion = -1;
 async function getCookiesArgs() {
+  // [MEDIA-TOOLS v8.96.0] بعد حفظ/مسح الكوكيز من اللوحة يجب أن يُقرأ الملف فوراً
+  // بلا إعادة تشغيل: نُبطل الكاش حين يتغيّر رقم الإصدار الذي ترفعه media-tools.
+  const ver = Number(globalThis.__YT_COOKIES_VERSION || 0);
+  if (ver !== _cookiesVersion) {
+    _cookiesPath = null;
+    _cookiesVersion = ver;
+  }
   if (_cookiesPath !== null) return _cookiesPath ? ["--cookies", _cookiesPath] : [];
   const candidates = [
+    // [MEDIA-TOOLS v8.96.0] الملف الذي يحفظه زر «إضافة كوكيز» في اللوحة
     join4(__dirname2, "../yt-cookies.txt"),
     join4(__dirname2, "../../yt-cookies.txt"),
+    join4(__dirname2, "../bin/yt-cookies.txt"),
+    process.env.YT_COOKIES_PATH || "",
     "/home/container/yt-cookies.txt",
     "/tmp/yt-cookies.txt"
   ];
@@ -293070,7 +293166,7 @@ async function streamDownloadDirect(ytUrl, audioOnly, maxMB) {
     ? ["-f", "bestaudio[ext=m4a]/bestaudio", "--get-url"]
     : ["-f", "best[height<=480][ext=mp4]/best[height<=360]/worst", "--get-url"];
   const cookArgs = await getCookiesArgs();
-  const { stdout: dlStdout } = await execFileP(YTDLP2, [
+  const { stdout: dlStdout } = await execYtdlp(YTDLP2, [
     ytUrl, ...fmtArgs, ...cookArgs,
     "--no-playlist", "--no-warnings",
     "--js-runtimes", "node:" + (await getNodeBin())
@@ -293190,7 +293286,7 @@ async function searchVideos(query, count) {
 }
 async function ytdlpSearch(query, count, maxSeconds = 0) {
   const YTDLP = await getYtdlp();
-  const { stdout } = await execFileP(YTDLP, [
+  const { stdout } = await execYtdlp(YTDLP, [
     `ytsearch${count + 8}:${query}`,
     "--print",
     "%(webpage_url)s    %(duration)s    %(title)s",
@@ -293235,12 +293331,12 @@ async function ytdlpDownload(ytUrl, formatArgs, label, timeoutMs = 3e5, maxFileS
     }
     args.push("--js-runtimes", `node:${await getNodeBin()}`);
     try {
-      await execFileP(YTDLP, args, { timeout: timeoutMs });
+      await execYtdlp(YTDLP, args, { timeout: timeoutMs });
     } catch (firstErr) {
       // fallback: جرب mweb كـ player client بديل
       const args2 = [...args, "--extractor-args", "youtube:player_client=mweb"];
       try {
-        await execFileP(YTDLP, args2, { timeout: timeoutMs });
+        await execYtdlp(YTDLP, args2, { timeout: timeoutMs });
       } catch {
         throw firstErr;
       }
@@ -293682,13 +293778,13 @@ async function downloadMovieSmart(query, quality, onProgress) {
 
     const dlTimeout = Math.max(60000, TOTAL_TIMEOUT - (Date.now() - startTime) - 120000);
     try {
-      await execFileP(YTDLP, dlArgs, { timeout: dlTimeout });
+      await execYtdlp(YTDLP, dlArgs, { timeout: dlTimeout });
     } catch (firstErr) {
       checkTime();
       await report("🔄 محاولة بديلة...");
       const dlArgs2 = [...dlArgs, "--extractor-args", "youtube:player_client=mweb"];
       try {
-        await execFileP(YTDLP, dlArgs2, { timeout: Math.min(120000, TOTAL_TIMEOUT - (Date.now() - startTime) - 60000) });
+        await execYtdlp(YTDLP, dlArgs2, { timeout: Math.min(120000, TOTAL_TIMEOUT - (Date.now() - startTime) - 60000) });
       } catch { throw firstErr; }
     }
     checkTime();
@@ -293826,7 +293922,7 @@ async function downloadMovieURL(query, quality) {
         3: "best[height<=720][ext=mp4]/best[height<=720]/best[ext=mp4]/best"
       };
       const cookArgs = await getCookiesArgs();
-      const { stdout: urlOut } = await execFileP(YTDLP2, [
+      const { stdout: urlOut } = await execYtdlp(YTDLP2, [
         bestVideo.url,
         "-f", fmtMap[quality] || fmtMap[2],
         "--get-url", "--no-playlist", "--no-warnings",
@@ -293875,7 +293971,7 @@ async function downloadInstagram(url) {
           "--postprocessor-args",
           "ffmpeg:-movflags +faststart"
         );
-        await execFileP(YTDLP, args, { timeout: 12e4, env: { ...process.env, YTDLP_NO_CHECK_CERTIFICATE: "1" } });
+        await execYtdlp(YTDLP, args, { timeout: 12e4, env: { ...process.env, YTDLP_NO_CHECK_CERTIFICATE: "1" } });
         const { stdout } = await execFileP("sh", ["-c", `ls "${tmpDir}"/out.* 2>/dev/null | head -1`]);
         const fp = stdout.trim();
         if (!fp) throw new Error("no output file");
@@ -293973,7 +294069,7 @@ async function searchAndDownloadInstagram(query, count = 3) {
         join4(tmpDir, "%(id)s.%(ext)s")
       ];
       if (FFMPEG) args.push("--ffmpeg-location", FFMPEG, "--recode-video", "mp4");
-      await execFileP(YTDLP, args, {
+      await execYtdlp(YTDLP, args, {
         timeout: 12e4,
         env: { ...process.env, YTDLP_NO_CHECK_CERTIFICATE: "1" }
       }).catch(() => {
@@ -333971,6 +334067,8 @@ app.use((0, import_cors.default)());
 app.use("/api/replies/upload", import_express4.default.json({ limit: "6mb" }));
 app.use("/api/status/publish", import_express4.default.json({ limit: "28mb" }));
 app.use("/api/developer", import_express4.default.json({ limit: "1mb" }));
+// [MEDIA-TOOLS v8.96.0] ملف الكوكيز قد يصل كـ text/plain (لصق خام) — نقرأه كنص
+app.use("/api/developer/media-lib/cookies", import_express4.default.text({ limit: "1mb", type: ["text/*", "application/octet-stream"] }));
 app.use(import_express4.default.json());
 app.use(import_express4.default.urlencoded({ extended: true }));
 app.use("/api", routes_default);

@@ -178,6 +178,23 @@ section('1. Static Analysis');
   }
 }
 
+// [MEDIA-TOOLS v8.96.0] مكتبة التنزيل من لوحة المطوّر (yt-dlp + ffmpeg)
+{
+  process.stdout.write(`  ${CYAN}▶${RESET} Media Tools ... `);
+  const r = spawnSync('node', [join(__dirname, 'integration/media-tools.mjs')], {
+    cwd: ROOT, timeout: 60_000, encoding: 'utf8'
+  });
+  totalSuites++;
+  if (r.status === 0) {
+    totalPassed += 33;
+    console.log(`${GREEN}✅ PASS${RESET} (33 checks)`);
+  } else {
+    totalFailed += 1;
+    console.log(`${RED}❌ FAIL${RESET}`);
+    failedSuites.push({ label: 'Media Tools', output: (r.stdout || '') + (r.stderr || '') });
+  }
+}
+
 // ─── 2. Unit Tests — Services ─────────────────────────────────────
 section('2. Unit Tests — Services');
 const servicesDir = join(__dirname, 'unit/services');
