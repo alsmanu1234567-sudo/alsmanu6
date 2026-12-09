@@ -92,6 +92,24 @@ section('1. Static Analysis');
   }
 }
 
+// [WEBAPP-PAGE v8.95.2] سلامة صفحة الويب آب كما يراها المتصفح
+// (يكشف `\n` غير مهرّب داخل قالب الصفحة الذي يُجمّد الواجهة على «جارٍ التحميل»)
+{
+  process.stdout.write(`  ${CYAN}▶${RESET} Webapp Page JS ... `);
+  const r = spawnSync('node', [join(__dirname, 'static/webapp-page-js.mjs')], {
+    cwd: ROOT, timeout: 30_000, encoding: 'utf8'
+  });
+  totalSuites++;
+  if (r.status === 0) {
+    totalPassed += 5;
+    console.log(`${GREEN}✅ PASS${RESET} (5 checks)`);
+  } else {
+    totalFailed += 1;
+    console.log(`${RED}❌ FAIL${RESET}`);
+    failedSuites.push({ label: 'Webapp Page JS', output: (r.stdout || '') + (r.stderr || '') });
+  }
+}
+
 // ─── 2. Unit Tests — Services ─────────────────────────────────────
 section('2. Unit Tests — Services');
 const servicesDir = join(__dirname, 'unit/services');

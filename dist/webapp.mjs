@@ -2681,7 +2681,7 @@ function ensureChStyles(){
     ".chcard{border:1px solid rgba(255,255,255,.08);border-radius:14px;padding:10px;background:var(--card,#141d23)}",
     ".chcard .nm{font-weight:700;font-size:14px;line-height:1.35}",
     ".chcard .meta{font-size:12px;color:var(--mut,#8fa3ad)}"
-  ].join("\n");
+  ].join("");
   document.head.appendChild(st);
 }
 
@@ -2886,7 +2886,7 @@ function chImportPrompt(){
   if (!out) return;
   out.innerHTML =
     '<div class="meta" style="margin-bottom:6px">الصق نص JSON (تصديرنا أو قائمة روابط) ثم اضغط استرجاع — لا يحذف شيئاً، يُضيف الناقص فقط</div>' +
-    '<textarea id="chImportTxt" dir="ltr" placeholder=\'{ "channels": [ ... ] }\' style="width:100%;height:130px;font-family:monospace;font-size:11px"></textarea>' +
+    '<textarea id="chImportTxt" dir="ltr" placeholder="الصق نص JSON هنا" style="width:100%;height:130px;font-family:monospace;font-size:11px"></textarea>' +
     '<div class="row" style="gap:8px;margin-top:6px;flex-wrap:wrap">' +
       '<button class="btn btn-p" onclick="chDoImport()">📥 استرجاع</button>' +
       '<button class="btn" onclick="chPickFile()">📂 من ملف</button>' +
