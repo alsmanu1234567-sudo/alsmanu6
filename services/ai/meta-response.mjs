@@ -273,6 +273,46 @@ function eventMessages(payload, eventName) {
   return out;
 }
 
+/**
+ * [META-STREAM v8.95.1] 🐞 حالة الرسالة من داخل الحمولة نفسها.
+ * Meta AI ترسل الفقرة الأولى ثم **تُعدّل نفس الرسالة** (messageSecret / stream)
+ * حتى يكتمل الجواب. لا يكفي الاعتماد على `messages.update`:
+ * بعض النسخ تُسلِّم التعديل عبر `messages.upsert` مع `messageStubType`، وبعضها
+ * يضعه في `protocolMessage.editedMessage` — وكل ذلك كان يُقرأ كأنه **نص نهائي**.
+ */
+export function streamStateOf(msg) {
+  const stub = msg?.messageStubType;
+  const stubText = String(msg?.messageStubParameters?.[0] ?? "");
+  // 3 = MESSAGE_EDIT في بروتوكول واتساب
+  const isEdit = stub === 3 || /\bedit/i.test(stubText);
+  let edited = isEdit;
+  try {
+    for (const node of messageNodes(msg)) {
+      if (node?.protocolMessage?.editedMessage) { edited = true; break; }
+      if (node?.editedMessage) { edited = true; break; }
+    }
+  } catch { }
+  return { edited, stub: stub ?? null, stubText };
+}
+
+/** هل هذه الحمولة تحمل **إشارة** أن البوت يكتب الآن؟ (نستغلها لتمديد الانتظار) */
+/**
+ * [META-STREAM v8.95.1] هل النص يبدو **جواباً مكتملاً** أم مقطعاً وسطياً؟
+ * مقاطع Meta الأولى عادةً تنتهي بلا علامة ختام («إليك الخطوات:» أو كلمة مبتورة)،
+ * والجواب الكامل ينتهي بنقطة/استفهام/سطر جديد أو يكون طويلاً.
+ */
+export function looksCompleteText(text) {
+  const t = String(text || "").trim();
+  if (t.length >= 300) return true;
+  return /[.!?؟:؛…)\]}\n]$/.test(t);
+}
+
+export function isTypingSignal(msg) {
+  const stub = msg?.messageStubType;
+  const stubText = String(msg?.messageStubParameters?.[0] ?? "");
+  return /typing|composing|presence/i.test(stubText) || stub === 60 || stub === 61;
+}
+
 function messageKey(msg) {
   return `${String(msg?.key?.remoteJid || "")}|${String(msg?.key?.id || "")}|${String(msg?.key?.fromMe || false)}`;
 }
@@ -332,6 +372,22 @@ function releaseResponseWaiter(sock, dispatcher, waiter) {
  * attached before sendMessage, handles upsert and stream/edit updates, and only
  * resolves media requests after a real non-empty Buffer has been downloaded.
  */
+/**
+ * [META-STREAM v8.95.1] ينتظر **حتى يكتمل** رد Meta AI، لا أول بدلية نص.
+ *
+ * 🐞 العلة القديمة: `queueText` كانت تُنهي الانتظار بعد **700ms هدوء** فقط.
+ * والـ700ms دي تُحسب من وصول **أي** رسالة — فإذا وصفت Meta أول مقطع ثم
+ * أخذت 3-5 ثوانٍ لتُعدّل نفس الرسالة بالجواب الكامل، كنّا نُعيد المقطع الأول
+ * ونترك الباقي. النتيجة: البوت «يأخذ أول بدلية النص ويوقف».
+ *
+ * الآن ثلاث إشارات تُبقي الانتظار مفتوحاً:
+ *   ① `messages.update` / `protocolMessage.editedMessage` / `messageStubType=3`
+ *      ⇒ الرسالة **قيد التعديل** فلا يجوز إغلاقها.
+ *   ② النص **ينمو** بين نسختين لنفس الرسالة ⇒ ما زال يُكتب.
+ *   ③ إشارة كتابة (`composing/paused`) من البوت ⇒ ننتظر بعدها.
+ *
+ * ولا نُغلق إلا بعد: (نص مستقر لمدة `settleMs`) + (لا تعديل معلّق) + (لا كتابة).
+ */
 export function waitForMetaResponse({
   sock,
   target,
@@ -343,49 +399,114 @@ export function waitForMetaResponse({
   logger = null,
   onSent = null,
   onProgress = null,
+  settleMs = Number(process.env.META_AI_SETTLE_MS) || 1800,
+  firstWaitMs = Number(process.env.META_AI_FIRST_WAIT_MS) || 3200,
+  hardTimeoutMs = Number(process.env.META_AI_HARD_TIMEOUT_MS) || 0,
 } = {}) {
   return new Promise((resolve) => {
     let done = false;
     let timer = null;
-    let textTimer = null;
+    let settleTimer = null;
+    let extendTimer = null;
     let pendingText = null;
+    let lastTextLength = 0;
+    let sawStreamSignal = false;
+    let deadline = Date.now() + Math.max(100, Number(timeoutMs) || 25000);
+    const _base = Math.max(100, Number(timeoutMs) || 25000);
+    const _hard = Number(hardTimeoutMs) > 0 ? Number(hardTimeoutMs) : _base * 3;
+    const hardCap = Date.now() + _hard;
     const processing = new Set();
     const dispatcher = responseDispatcherFor(sock);
     const waiter = { accept: null };
-    const finish = (value) => {
+
+    const finish = (reason = "settled") => {
       if (done) return;
       done = true;
       try { clearTimeout(timer); } catch { }
-      try { clearTimeout(textTimer); } catch { }
+      try { clearTimeout(settleTimer); } catch { }
+      try { clearTimeout(extendTimer); } catch { }
       releaseResponseWaiter(sock, dispatcher, waiter);
-      resolve(value);
+      if (pendingText) {
+        try { logger?.debug?.({ target, reason, chars: pendingText.text.length }, "[META-AI] إنهاء الانتظار"); } catch { }
+      }
+      resolve(pendingText || null);
     };
-    const queueText = (value) => {
-      // Native Meta can send a short rich-response fragment and then edit the
-      // same message. Wait for a quiet window so callers receive the composed
-      // answer instead of the first fragment.
-      const oldLength = Number(pendingText?.text?.length || 0);
-      const newLength = Number(value?.text?.length || 0);
-      if (!pendingText || newLength >= oldLength || pendingText.key?.id === value?.key?.id) pendingText = value;
-      try { clearTimeout(textTimer); } catch { }
-      textTimer = setTimeout(() => finish(pendingText), 700);
-      try { textTimer.unref?.(); } catch { }
+
+    const armDeadline = () => {
+      try { clearTimeout(timer); } catch { }
+      // لا نتجاوز السقف الصارم إن حُدِّد
+      if (hardCap) deadline = Math.min(deadline, hardCap);
+      const left = Math.max(100, deadline - Date.now());
+      timer = setTimeout(() => {
+        try { logger?.warn?.({ target }, "[META-AI] لم يكتمل الرد خلال المهلة — أعيد آخر نسخة وصلت"); } catch { }
+        finish("timeout");
+      }, left);
     };
+
+    // ⏳ تمديد المهلة عندما يُظهر البوت أنه ما زال يكتب (بحد أقصى سقف صارم)
+    const extendWait = (ms = 8000) => {
+      if (done) return;
+      const next = Date.now() + ms;
+      if (hardCap && next > hardCap) return;
+      if (next > deadline) { deadline = next; armDeadline(); }
+    };
+
+    /**
+     * يُسجّل النص الأحدث ويؤجّل الإغلاق.
+     * @param {{edited:boolean}} meta — هل هذه النسخة قيد التعديل؟
+     */
+    const queueText = (value, meta = {}) => {
+      const text = String(value?.text || "");
+      const sameId = pendingText && value?.key?.id && pendingText.key?.id === value.key.id;
+      if (meta.edited) sawStreamSignal = true;
+      // التعديل القادم لنفس الرسالة هو النسخة الأدق — نأخذه حتى لو كان أقصر
+      // (نادراً ما يحدث، لكن يحدث عند إعادة صياغة Meta لردّها).
+      const grows = !sameId || text.length >= lastTextLength;
+      if (!pendingText || meta.edited || grows) {
+        pendingText = { ...value, streamed: sawStreamSignal };
+        lastTextLength = text.length;
+      } else {
+        // نسخة بلا تعديل وأقصر لنفس الرسالة = ليست تحديثاً، نتجاهلها
+        return;
+      }
+      if (text.length > 0) extendWait(8000);
+      // [META-STREAM v8.95.1] ثلاث حالات للانتظار:
+      //   • تعديل وصل            ⇒ نافذة استقرار قصيرة (التعديلات تتوالى بسرعة)
+      //   • نص يبدو مكتملاً       ⇒ نافذة استقرار قصيرة
+      //   • نص أول غير مكتمل      ⇒ **نافذة أطول** لأن Meta لم تُرسل التعديل بعد
+      const waitMs = meta.edited ? settleMs
+        : (looksCompleteText(text) ? settleMs : Math.max(settleMs, firstWaitMs));
+      try { clearTimeout(settleTimer); } catch { }
+      settleTimer = setTimeout(() => finish(meta.edited ? "settle-after-edit" : "settle"), waitMs);
+    };
+
     const isTarget = (msg) => {
       const jid = String(msg?.key?.remoteJid || "").trim();
       return jid === String(target || "").trim();
     };
+
     const accept = async (msg) => {
       if (done || !msg?.key?.id || !isTarget(msg)) return;
-      // The linked phone's own copy of a prompt is routed to the bot chat by
-      // Baileys, but it is not the bot's answer.
       if (msg.key.fromMe === true) return;
+
+      // ① إشارة كتابة ⇒ أطل المهلة ولا تفعل شيئاً آخر
+      if (isTypingSignal(msg)) {
+        if (pendingText) extendWait(10000);
+        return;
+      }
+
       const id = messageKey(msg);
-      if (processing.has(id)) return;
+      const state = streamStateOf(msg);
+      if (state.edited) sawStreamSignal = true;
+
+      // ② رسالة معروفة سابقاً لكنها **تعديل** ⇒ نعيد قراءتها ولا نتجاهلها
+      const known = processing.has(id);
+      if (known && !state.edited) return;
+
       const inspected = inspectMetaResponse(msg, { imagesOnly });
       if (!inspected.hasContent) return;
       if (!needMedia) {
-        queueText({ ...inspected, key: msg.key, raw: msg });
+        queueText({ ...inspected, key: msg.key, raw: msg }, { edited: state.edited });
         return;
       }
       if (!inspected.media) return;
@@ -395,23 +516,26 @@ export function waitForMetaResponse({
       processing.delete(id);
       if (done) return;
       if (buffer?.length) {
-        finish({ ...inspected, buffer, key: msg.key, raw: msg });
+        pendingText = { ...inspected, buffer, key: msg.key, raw: msg };
+        finish("media");
       } else {
         try { onProgress?.({ ...inspected, key: msg.key, reason: "empty-media-buffer" }); } catch { }
       }
     };
+
     waiter.accept = accept;
     if (dispatcher) dispatcher.waiters.add(waiter);
-    timer = setTimeout(() => {
-      try { logger?.warn?.({ target }, "[META-AI] لم يصل رد مفكوك خلال المهلة"); } catch { }
-      finish(null);
-    }, Math.max(100, Number(timeoutMs) || 25000));
+    armDeadline();
     Promise.resolve()
       .then(() => send?.())
       .then((sent) => { try { onSent?.(sent); } catch { } })
       .catch((err) => {
         try { logger?.warn?.({ target, err: String(err?.message || err).slice(0, 180) }, "[META-AI] فشل إرسال الطلب"); } catch { }
-        finish(null);
+        done = true;
+        try { clearTimeout(timer); } catch { }
+        try { clearTimeout(settleTimer); } catch { }
+        releaseResponseWaiter(sock, dispatcher, waiter);
+        resolve(null);
       });
   });
 }

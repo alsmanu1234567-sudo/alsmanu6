@@ -126643,7 +126643,10 @@ async function _metaAiReply(userId, prompt, senderName, incomingText, conversati
       return null;
     }
     const mod = await import("../services/ai/meta-ai-provider.mjs");
-    const _metaTimeout = Number(process.env.META_AI_TIMEOUT_MS) || 12000;
+    // [META-STREAM v8.95.1] 🐞 12 ثانية كانت تقطع الطلبات البرمجية الطويلة
+    // (المساعد يكتب الكود على مهل) ⇒ يصل مقطع ويتوقف. 25 ثانية افتراضياً،
+    // وقابلة للضبط من متغيّر البيئة أو من إعداد المستخدم metaAiTimeoutMs.
+    const _metaTimeout = Math.max(15000, Number(process.env.META_AI_TIMEOUT_MS) || 25000);
     let client = _metaAiClients.get(sock);
     if (!client || client.__timeoutMs2 !== _metaTimeout || client.__target !== target) {
       client = mod.createMetaAiClient({
@@ -126665,7 +126668,13 @@ async function _metaAiReply(userId, prompt, senderName, incomingText, conversati
       senderName,
       text: incomingText,
     });
-    const reply = await client.ask(body, { only: target });
+    // [META-STREAM v8.95.1] 🐞 كان الرد الأول/المقطع الوسيط يُعامل كأنه نهائي.
+    // الآن نبني مهلة من إعدادات المستخدم مع نافذة استقرار أكبر حتى يكتمل التعديل:
+    //   • زمن أساسي أطول (Meta قد تفكر 10-20 ثانية في الطلبات البرمجية)
+    //   • سقف صارم مضبوط حتى لا ينتظر البوت بلا نهاية
+    const _userBase = getUser(userId) || {};
+    const _askTimeout = Math.max(15000, Number(_userBase.metaAiTimeoutMs) || 25000);
+    const reply = await client.ask(body, { only: target, perChatTimeoutMs: _askTimeout });
     if (!reply) {
       st.fails = (st.fails || 0) + 1;
       if (st.fails >= 2) {
