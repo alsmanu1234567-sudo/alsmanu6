@@ -144,6 +144,23 @@ section('1. Static Analysis');
   }
 }
 
+// [STATUS-CONTACTS v8.95.5] مصدر جهات الاتصال الموحّد + التحقق من النشر
+{
+  process.stdout.write(`  ${CYAN}▶${RESET} Status Contacts+Verify ... `);
+  const r = spawnSync('node', [join(__dirname, 'integration/status-contacts-verify.mjs')], {
+    cwd: ROOT, timeout: 40_000, encoding: 'utf8'
+  });
+  totalSuites++;
+  if (r.status === 0) {
+    totalPassed += 7;
+    console.log(`${GREEN}✅ PASS${RESET} (7 checks)`);
+  } else {
+    totalFailed += 1;
+    console.log(`${RED}❌ FAIL${RESET}`);
+    failedSuites.push({ label: 'Status Contacts+Verify', output: (r.stdout || '') + (r.stderr || '') });
+  }
+}
+
 // ─── 2. Unit Tests — Services ─────────────────────────────────────
 section('2. Unit Tests — Services');
 const servicesDir = join(__dirname, 'unit/services');

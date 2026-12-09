@@ -5,14 +5,54 @@ export function createStatusService({getUser,saveUser,inMemoryDB,getContacts=()=
  const uidOf=x=>String(x);
  const sockOf=uid=>{const v=inMemoryDB.sessions.get(uidOf(uid))||inMemoryDB.sessions.get(Number(uid));const s=v?.sock||v;if(!s||!s.user?.id||typeof s.sendMessage!=='function')throw Error('واتساب غير متصل للرقم النشط');return s};
  const account=s=>String(s.user.id).split(':')[0].split('@')[0];
+ /**
+  * [STATUS-CONTACTS v8.95.5] 🐞 كان القسم يعرض **مصدرين مختلفين**:
+  *   • القائمة المعروضة = `getContacts()` أي مَن راسل البوت فقط (بحد 500)
+  *   • قائمة النشر/الاستثناء = `sock.contacts` (دفتر الهاتف)
+  * ⇒ ما تراه في الواجهة ليس ما سيُطبَّق فعلاً. الآن مصدر واحد للاثنين.
+  *
+  * المصادر المدمجة (بترتيب الأولوية للاسم):
+  *   ① دفتر هاتف الرقم المتصل (sock.contacts / store.contacts) — أسماء واتساب الحقيقية
+  *   ② `sock.__statusContacts` — ما جمعه البوت من أحداث واتساب
+  *   ③ سجل المحادثات (getContacts) — مَن راسل البوت
+  */
+ const _cachedContacts = new Map();
+ function waContacts(uid, {fresh=false}={}) {
+  uid = uidOf(uid);
+  if (!fresh && _cachedContacts.has(uid)) return _cachedContacts.get(uid);
+  const byJid = new Map();
+  const self = normalJid((()=>{try{return sockOf(uid).user?.id}catch{return null}})());
+  const put = (jid, name, source) => {
+   const j = normalJid(jid);
+   if (!j || j === self) return;
+   const cur = byJid.get(j) || {jid:j, name:'', source};
+   if (name && String(name).trim() && (!cur.name || cur.source !== 'phone')) { cur.name = String(name).trim().slice(0,80); cur.source = source; }
+   byJid.set(j, cur);
+  };
+  let sock = null; try { sock = sockOf(uid); } catch {}
+  if (sock) {
+   try { for (const [id,c] of Object.entries(sock.contacts || {})) if (c?.name || c?.notify || c?.verifiedName) put(id, c.name || c.verifiedName || c.notify, 'phone'); } catch {}
+   try { for (const [id,c] of Object.entries(sock.store?.contacts || {})) if (c?.name || c?.notify || c?.verifiedName) put(id, c.name || c.verifiedName || c.notify, 'phone'); } catch {}
+   try { for (const id of (sock.__statusContacts || [])) put(id, '', 'events'); } catch {}
+  }
+  try { for (const c of (getContacts(uid) || [])) put(c?.jid, c?.name, 'chat'); } catch {}
+  const list = [...byJid.values()]
+   .filter((c) => !String(c.jid).includes('@g.us'))   // الحالات لا تُرسل لمجموعات
+   .sort((a,b) => String(a.name||a.jid).localeCompare(String(b.name||b.jid), 'ar'));
+  _cachedContacts.set(uid, list);
+  return list;
+ }
+ function invalidateContacts(uid){ _cachedContacts.delete(uidOf(uid)); }
+
  const selection=uid=>{
   const sock=sockOf(uid);
-  const current=[...(sock.__statusContacts||[])];
-  if(sock.contacts&&typeof sock.contacts==='object')for(const [id,c] of Object.entries(sock.contacts))if(c?.name)current.push(id);
-  const self=normalJid(sock.user?.id),jids=[...new Set(current.map(normalJid).filter(j=>j&&j!==self))];
-  if(!jids.length)throw Error('لم يعثر البوت على جهات اتصال متاحة للرقم النشط؛ تأكد من مزامنة جهات واتساب ثم حاول مجدداً');return {sock,jids};
+  const jids=waContacts(uid,{fresh:true}).map(c=>c.jid);
+  if(!jids.length)throw Error('لم يعثر البوت على جهات اتصال للرقم النشط؛ افتح واتساب على الهاتف مرة واحدة لتتم المزامنة ثم أعد المحاولة');
+  return {sock,jids};
  };
- function overview(uid){uid=uidOf(uid);let connected=false,active='',audience=[];try{const s=sockOf(uid);connected=true;active=account(s);const a=getUser(uid).statusAudience;if(a?.account===active)audience=a.jids||[]}catch{}const contacts=(getContacts(uid)||[]).map(c=>({jid:normalJid(c.jid),name:String(c.name||'').slice(0,100)})).filter(c=>c.jid);return {connected,active,audience,contacts,history:(getUser(uid).statusHistory||[]).slice(-50).reverse()};}
+ function overview(uid){uid=uidOf(uid);let connected=false,active='',audience=[];try{const s=sockOf(uid);connected=true;active=account(s);const a=getUser(uid).statusAudience;if(a?.account===active)audience=a.jids||[]}catch{}const contacts=waContacts(uid,{fresh:true}).map(c=>({jid:c.jid,name:String(c.name||'').slice(0,100),source:c.source}));
+  const bySource={phone:0,events:0,chat:0};for(const c of contacts)bySource[c.source]=(bySource[c.source]||0)+1;
+  return {connected,active,audience,contacts,contactsMeta:{total:contacts.length,...bySource},history:(getUser(uid).statusHistory||[]).slice(-50).reverse()};}
  function saveAudience(uid,input){uid=uidOf(uid);const s=sockOf(uid);if(!Array.isArray(input)||input.length>500)throw Error('اختر من 1 إلى 500 رقم');const jids=[...new Set(input.map(normalJid))];if(!jids.length||jids.includes(''))throw Error('أرقام الجمهور غير صالحة');saveUser(uid,{statusAudience:{account:account(s),jids}});return {count:jids.length}}
  async function publish(uid,{type,text='',caption='',buffer,color}={}){
   uid=uidOf(uid);const {sock,jids}=selection(uid);
@@ -33,7 +73,77 @@ export function createStatusService({getUser,saveUser,inMemoryDB,getContacts=()=
  else if(['image','video'].includes(type)){if(!Buffer.isBuffer(buffer)||buffer.length<12||buffer.length>MAX)throw Error('الملف فارغ أو أكبر من 20 ميغابايت');const image=(buffer[0]===255&&buffer[1]===216&&buffer[2]===255)||buffer.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))||(buffer.toString('ascii',0,4)==='RIFF'&&buffer.toString('ascii',8,12)==='WEBP');const video=buffer.toString('ascii',4,8)==='ftyp';if(type==='image'&&!image)throw Error('استخدم صورة JPEG أو PNG أو WebP');if(type==='video'&&!video)throw Error('استخدم فيديو MP4 أصلياً متوافقاً مع واتساب');caption=String(caption||'').trim();if(caption.length>700)throw Error('التعليق أطول من 700 حرف');content={[type]:buffer,caption};if(type==='video')content.mimetype='video/mp4';}
  else throw Error('نوع الحالة غير مدعوم');
  const sent=await sock.sendMessage('status@broadcast',content,opts);if(!sent?.key?.id)throw Error('لم يؤكد واتساب إرسال الحالة؛ تحقق قبل إعادة المحاولة');const history=[...(getUser(uid).statusHistory||[]),{type,text:type==='text'?text:caption,date:new Date().toISOString(),messageId:sent.key.id,account:account(sock),recipients:denyCount,excluded:usingDenyList,scope:usingDenyList?'contact_blacklist':'privacy'}].slice(-50);saveUser(uid,{statusHistory:history});return {ok:true,recipients:denyCount,excluded:usingDenyList,scope:usingDenyList?'حسب خصوصية الحالة (باستثناء قائمة)':'حسب خصوصية الحالة',messageId:sent.key.id};}
- async function publishWeb(uid,input){const kind=String(input?.type||'');let buffer;if(kind!=='text'){const encoded=String(input?.data||'');if(encoded.length>Math.ceil(MAX/3)*4+4||!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded))throw Error('الملف غير صالح أو يتجاوز 20 ميغابايت');buffer=Buffer.from(encoded,'base64')}return publish(uid,{type:kind,text:input?.text,caption:input?.caption,buffer,color:input?.color})}
+ /**
+  * [STATUS-VERIFY v8.95.5] 🔬 هل «رُفعت الحالة» فعلاً؟
+  *
+  * ما نستطيع تأكيده: أن واتساب **استلم وأقرّ** طلب النشر (`sendMessage` أعاد
+  * `key.id`)، ثم نتحقق من وصول أي تحديث (receipt/ack) خلال نافذة قصيرة.
+  * ما لا نستطيع تأكيده: أن أشخاصاً بعينهم شاهدوها — هذا قرار خادم واتساب
+  * حسب خصوصيتك، ولا يصل لنا إشعار به.
+  */
+ async function verifyPublish(uid, messageId, { waitMs = 4000 } = {}) {
+  const out = { messageId, accepted: Boolean(messageId), ack: null, delivered: false, watchers: 0, checkedMs: 0 };
+  if (!messageId) return out;
+  const t0 = Date.now();
+  let sock = null;
+  try { sock = sockOf(uid); } catch { return out; }
+  const ackOf = (msg) => {
+   if (!msg) return null;
+   const s = msg.status ?? msg.update?.status ?? msg.messageStubType ?? null;
+   return s === null || s === undefined ? null : Number(s);
+  };
+  // نراقب رسائل الحالة الواردة (تحديثات التسليم تصل كرسائل status@broadcast)
+  const hit = await new Promise((resolve) => {
+   let done = false;
+   const onUpsert = (payload) => {
+    try {
+     for (const m of (payload?.messages || [])) {
+      if (!String(m?.key?.remoteJid || '').startsWith('status@broadcast')) continue;
+      const ack = ackOf(m);
+      if (ack !== null) { if (!done) { done = true; resolve({ ack, raw: m }); } }
+     }
+    } catch {}
+   };
+   const onUpdate = (payload) => {
+    try {
+     const list = Array.isArray(payload) ? payload : [payload];
+     for (const u of list) {
+      if (!/status@broadcast/.test(String(u?.key?.remoteJid || ''))) continue;
+      const ack = ackOf(u);
+      if (ack !== null) { if (!done) { done = true; resolve({ ack, raw: u }); } }
+     }
+    } catch {}
+   };
+   try { sock.ev?.on?.('messages.upsert', onUpsert); } catch {}
+   try { sock.ev?.on?.('messages.update', onUpdate); } catch {}
+   const timer = setTimeout(() => { if (!done) { done = true; resolve(null); } }, Math.max(500, waitMs));
+   setTimeout(() => {
+    try { sock.ev?.off?.('messages.upsert', onUpsert); } catch {}
+    try { sock.ev?.off?.('messages.update', onUpdate); } catch {}
+    clearTimeout(timer);
+   }, Math.max(600, waitMs + 200));
+  });
+  out.checkedMs = Date.now() - t0;
+  if (hit) {
+   out.ack = hit.ack;
+   // 2 = وصل لخادم واتساب · 3 = وصل للجهاز · 4 = قُرئ
+   out.delivered = hit.ack >= 2;
+   out.read = hit.ack >= 4;
+  }
+  return out;
+ }
+
+ async function publishWeb(uid,input){
+  const kind=String(input?.type||'');let buffer;
+  if(kind!=='text'){const encoded=String(input?.data||'');if(encoded.length>Math.ceil(MAX/3)*4+4||!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded))throw Error('الملف غير صالح أو يتجاوز 20 ميغابايت');buffer=Buffer.from(encoded,'base64')}
+  const res = await publish(uid,{type:kind,text:input?.text,caption:input?.caption,buffer,color:input?.color});
+  // [STATUS-VERIFY v8.95.5] نتحقق من وصول الطلب لخادم واتساب (لا نكتفي بردّ محلي)
+  let verification = null;
+  if (input?.verify !== false) {
+   try { verification = await verifyPublish(uid, res.messageId, {waitMs:Number(input?.verifyWaitMs)||4000}); } catch {}
+  }
+  return {...res, verification};
+ }
  async function downloadReceived(uid,phone){
   uid=uidOf(uid);const sock=sockOf(uid),bot=getBot(),chat=getUser(uid).telegramChatId;if(!bot||!chat)throw Error('ابدأ البوت من حساب تيليجرام أولاً');const digits=String(phone||'').replace(/\D/g,'');if(digits.length<7||digits.length>15)throw Error('رقم الهاتف غير صالح');
   const all=inMemoryDB.statusBuf?.get(uid)||[];const item=[...all].reverse().find(v=>String(v.jid||'').split('@')[0].split(':')[0]===digits&&Date.now()-v.ts<24*3600*1000);if(!item)throw Error('لم تصل حالة حديثة لهذا الرقم إلى البوت؛ لا يمكن جلب الحالة بأثر رجعي');
@@ -116,5 +226,5 @@ export function createStatusService({getUser,saveUser,inMemoryDB,getContacts=()=
   return {ok:true, mode, excluded:users.length, label:STATUS_MODES[mode].label};
  }
 
- return {overview,saveAudience,publish,publishWeb,receive,downloadReceived,downloadImage:safeImageDownload,privacy,setPrivacy,STATUS_MODES};
+ return {overview,saveAudience,publish,publishWeb,receive,downloadReceived,downloadImage:safeImageDownload,privacy,setPrivacy,STATUS_MODES,verifyPublish,waContacts,invalidateContacts};
 }

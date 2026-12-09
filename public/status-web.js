@@ -209,7 +209,10 @@
         '<input type="radio" name="stPriv" value="' + esc(m.mode) + '"' + (pv.mode === m.mode ? ' checked' : '') + '>' +
         '<span><b>' + esc(m.label) + '</b><small>' + esc(m.note) + '</small></span></label>').join('') + '</div>';
       if (pv.mode === 'contact_blacklist' || (!pv.mode && pv.excluded?.length)) {
-        html += '<div class="meta" style="margin-top:8px">المستثنون حالياً: <b>' + (pv.excluded || []).length + '</b> شخص</div>' +
+        const cm = (S.data && S.data.contactsMeta) || {};
+      html += '<div class="meta" style="margin-top:8px">المستثنون حالياً: <b>' + (pv.excluded || []).length + '</b> شخص · ' +
+        'جهات الاتصال المتاحة: <b>' + (cm.total || 0) + '</b>' +
+        (cm.total ? ' <span style="opacity:.7">(دفتر الهاتف ' + (cm.phone || 0) + ' · محادثات ' + (cm.chat || 0) + ')</span>' : '') + '</div>' +
           '<input class="st-in" id="stFilter" placeholder="ابحث باسم أو رقم لاستثنائه…" value="' + esc(S.filter) + '" style="margin-top:8px">' +
           '<div class="st-people" id="stPeople"></div>' +
           '<div class="st-row" style="margin-top:8px">' +
@@ -406,7 +409,17 @@
     if (btn) { btn.disabled = true; btn.textContent = '⏳ جارٍ النشر…'; }
     try {
       const r = await api('/api/status/publish', body);
-      toast('✅ نُشرت الحالة · ' + (r.scope || 'حسب خصوصية الحالة') + (r.excluded ? ' (' + r.recipients + ' مستثنى)' : ''));
+      const v = r.verification || null;
+      const okLine = v
+        ? (v.delivered ? '✅ واتساب استلم الحالة (ack ' + v.ack + ')' : '⚠️ أُرسلت لكن لم يصل تأكيد الاستلام خلال ' + Math.round((v.checkedMs || 0) / 1000) + 'ث')
+        : '✅ أُرسلت إلى واتساب';
+      toast(okLine + ' · ' + (r.scope || 'حسب خصوصية الحالة') + (r.excluded ? ' (' + r.recipients + ' مستثنى)' : ''));
+      if (S.data) S.verifyNote = {
+        at: new Date().toISOString(),
+        messageId: r.messageId,
+        ack: v ? v.ack : null,
+        delivered: v ? v.delivered : null,
+      };
       pickedFile = null;
       S.loaded = false;
       await load(true);
