@@ -48,3 +48,10 @@ data/forward-rules.json.bak
 # [أمر صارم من المالك v8.92.5] رفع توكن تيليجرام مع المشروع بناءً على طلبه
 data/telegram_token.json.bak
 bot-data/telegram_token.json
+
+# [REPLY-MEDIA v8.95.0] 🖼 صور الردود التلقائية + صور القنوات = بيانات المستخدم.
+# كانت غير متجاهلة ⇒ تُرفع مع المستودع، و`git clean`/إعادة السحب تحذفها بعد إعادة التشغيل.
+data/auto-reply-media/
+data/auto-reply-media
+data/channel-images/
+data/channel-images

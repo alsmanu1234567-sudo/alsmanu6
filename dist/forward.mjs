@@ -255,6 +255,15 @@ function saveChats(chats) {
   } catch {}
 })();
 
+// [CH-SEARCH v8.95.0] 🔎 بحث القنوات العامة + تخزين صورها
+import {
+  searchChannels as _chSearch,
+  getChannelPage as _chPage,
+  cacheChannelImage as _chCacheImage,
+  readChannelImage as _chReadImage,
+  ChannelSearchError as _ChSearchError,
+} from "../services/channel-search.mjs";
+
 // ─── وصول معزول لكل مستخدم ─────────────────────────────────────────
 export function userRules(uid) {
   uid = String(uid);
@@ -271,12 +280,35 @@ export function userGroups(uid, phoneNumber = null) {
     (phoneNumber == null || _samePhone(g.phoneNumber, phoneNumber) || !g.phoneNumber)
   );
 }
+/**
+ * [CH-PICTURE v8.95.0] 🐛 كانت الصورة تُحسب في webPreviewChannel ثم **تُهمَل**
+ * هنا (كان يُحفظ {id, name, phoneNumber} فقط) ⇒ كل قناة مضافة تظهر بلا صورة
+ * مهما أُعيد التشغيل. الآن نحفظ picture + subscribers + description + inviteCode.
+ */
+const _CHANNEL_KEEP = ["id", "name", "phoneNumber", "picture", "pictureFile", "subscribers", "description", "inviteCode", "slug", "followers", "channelKey"];
+function _pickChannelFields(ch, keepIdAsName) {
+  const out = {};
+  for (const k of _CHANNEL_KEEP) if (ch[k] !== undefined && ch[k] !== null) out[k] = ch[k];
+  if (keepIdAsName) out.name = ch.id;
+  return out;
+}
 function addUserChannel(uid, ch) {
   uid = String(uid);
   const chats = loadChats();
-  if (chats.channels.find((c) => c.id === ch.id && String(c.ownerUid) === uid)) return false;
-  chats.channels.push({ ...ch, ownerUid: uid });
+  const clean = _pickChannelFields(ch, !!ch.keepIdAsName);
+  const existing = chats.channels.find((c) => c.id === ch.id && String(c.ownerUid) === uid);
+  if (existing) {
+    // [CH-PICTURE v8.95.0] موجودة مسبقاً لكن بلا صورة؟ نُكمل الناقص بدل رفض الإضافة
+    let touched = false;
+    for (const k of ["picture", "subscribers", "description", "inviteCode", "slug"]) {
+      if (!existing[k] && clean[k] != null) { existing[k] = clean[k]; touched = true; }
+    }
+    if (touched) { saveChats(chats); _cacheInvalidate(); }
+    return false;
+  }
+  chats.channels.push({ ...clean, ownerUid: uid, addedAt: Date.now() });
   saveChats(chats);
+  _cacheInvalidate();
   return true;
 }
 function removeUserChannel(uid, chId) {
@@ -2095,10 +2127,30 @@ export async function webAddChannel(uid, ch) {
   // [FW-CHANNEL-NAME v8.84.0] keepIdAsName: يسمح بحفظ الصف باسم = المعرّف
   // (صفوف قديمة/مستوردة). refreshUserChannelMetadata تملأ الاسم الحقيقي لاحقاً.
   const storedName = ch?.keepIdAsName ? id : String(preview.name || ch?.name || id.split("@")[0]).trim();
+
+  // [CH-PICTURE v8.95.0] 🐛 هذه كانت العلة: الصورة تُحسب في preview ثم تُرمى هنا.
+  // نُخزّنها محلياً كملف حقيقي (data/channel-images/) حتى لا تختفي لو مات رابط الصورة.
+  const incomingPicture = String(ch?.picture || preview?.picture || "").trim();
+  let pictureFile = String(ch?.pictureFile || "").trim();
+  if (incomingPicture && !pictureFile && /^https?:\/\//i.test(incomingPicture)) {
+    try {
+      const saved = await _chCacheImage({ slug: id.split("@")[0] || storedName, imageUrl: incomingPicture });
+      if (saved) pictureFile = saved;
+    } catch { }
+  }
+
   const added = addUserChannel(uid, {
     id,
     name: storedName,
     phoneNumber: phoneNumber ? _normalizePhone(phoneNumber) : null,
+    // الصورة: نُفضّل الملف المحلي (دائم)، ونُبقي الرابط كاحتياط للعرض
+    picture: pictureFile ? `/api/fw/channel/image/${encodeURIComponent(pictureFile)}` : (incomingPicture || null),
+    pictureFile: pictureFile || null,
+    subscribers: preview?.subscribers ?? (Number(ch?.followers) || null),
+    description: preview?.description || null,
+    inviteCode: ch?.inviteCode || null,
+    slug: ch?.slug || null,
+    channelKey: ch?.channelKey || null,
   });
 
   // ④ اشتراك حقيقي حتى تصل رسائل القناة (بدونه لا تحويل)
@@ -2152,18 +2204,349 @@ export async function refreshUserChannelMetadata(uid) {
     if (!String(c.id || "").endsWith("@newsletter")) continue;
     // نُحدّث فقط ما اسمه مفقود أو مطابق للمعرّف نفسه
     const looksLikeIdOnly = !c.name || c.name === c.id || c.name === String(c.id).split("@")[0];
-    if (!looksLikeIdOnly) continue;
+    // [CH-PICTURE v8.95.0] القناة بلا صورة تحتاج إصلاحاً حتى لو اسمها سليم
+    const missingPicture = !c.picture && !c.pictureFile;
+    if (!looksLikeIdOnly && !missingPicture) continue;
     try {
       const meta = await sock.newsletterMetadata("jid", c.id);
       const real = meta?.name || meta?.thread_metadata?.name?.text || "";
-      if (real && real !== c.name) { c.name = String(real).slice(0, 120); updated++; }
+      if (looksLikeIdOnly && real && real !== c.name) { c.name = String(real).slice(0, 120); updated++; }
       if (meta?.subscribers != null && c.subscribers == null) c.subscribers = Number(meta.subscribers) || 0;
       if (meta?.description != null && !c.description) c.description = String(meta.description).slice(0, 500);
+      // الصورة: من واتساب أولاً، ثم من صفحة القناة العامة
+      if (missingPicture) {
+        let pic = meta?.preview || null;
+        if (!pic && sock?.profilePictureUrl) {
+          try { pic = await sock.profilePictureUrl(c.id, "image"); } catch { try { pic = await sock.profilePictureUrl(c.id, "preview"); } catch { } }
+        }
+        if (!pic) {
+          try {
+            const key = c.inviteCode || c.channelKey || null;
+            if (key) { const web = await _fetchChannelWebInfo(key); pic = web?.image || null; }
+          } catch { }
+        }
+        if (pic) {
+          try {
+            const file = await _chCacheImage({ slug: String(c.id).split("@")[0], imageUrl: pic });
+            if (file) { c.pictureFile = file; c.picture = `/api/fw/channel/image/${encodeURIComponent(file)}`; updated++; }
+            else { c.picture = pic; updated++; }
+          } catch { c.picture = pic; updated++; }
+        }
+      }
     } catch { }
   }
   // الصحيح هو _cacheInvalidate (كانت _cacheBustRules غير موجودة ⇒ ReferenceError)
   if (updated) { saveChats(chats); _cacheInvalidate(); }
   return { updated };
+}
+
+/**
+ * [CH-SEARCH v8.95.0] 🔎 بحث القنوات العامة عبر whatschan.com.
+ * نُعلّم القنوات المضافة مسبقاً بـ `already` حتى لا يضيفها المستخدم مرتين.
+ */
+export async function webSearchChannels(uid, query) {
+  uid = String(uid);
+  let results = [];
+  try {
+    results = await _chSearch(query);
+  } catch (e) {
+    throw new Error(e?.message || "تعذّر البحث في القنوات الآن");
+  }
+  const mine = new Set(userChannels(uid).map((c) => String(c.id).toLowerCase()));
+  const mineSlugs = new Set(userChannels(uid).map((c) => String(c.slug || "").toLowerCase()).filter(Boolean));
+  return {
+    query: String(query || "").trim(),
+    count: results.length,
+    results: results.map((r) => ({
+      ...r,
+      already: mineSlugs.has(String(r.slug || "").toLowerCase()),
+    })),
+    mineCount: mine.size,
+    numbers: getConnectedForwardNumbers(uid).map((n) => (String(n).startsWith("+") ? String(n) : "+" + String(n))),
+  };
+}
+
+/**
+ * [CH-SEARCH v8.95.0] 📄 معاينة قناة من نتيجة البحث قبل إضافتها.
+ * تحلّ صفحة whatschan → كود دعوة واتساب → ثم المعاينة الحقيقية من واتساب
+ * (الاسم/الصورة/عدد المشتركين من واتساب نفسه لأنه أدق).
+ */
+export async function webPreviewChannelFromSearch(uid, input) {
+  uid = String(uid);
+  const slug = String(input?.slug || "").trim();
+  const givenUrl = String(input?.url || "").trim();
+  let page = null;
+  if (slug || givenUrl) {
+    const target = slug || (givenUrl.match(/channel\/([^/"?]+)/)?.[1] || "");
+    if (target) {
+      try { page = await _chPage(target); } catch { page = null; }
+    }
+  }
+  // كود الدعوة ⇒ نستخدم مسار المعاينة العادي (واتساب أدق لو متصل)
+  if (page?.inviteCode) {
+    try {
+      const p = await webPreviewChannel(uid, `https://whatsapp.com/channel/${page.inviteCode}`);
+      return {
+        ...p,
+        picture: p.picture || page.imageUrl || null,
+        name: p.name || page.name,
+        subscribers: p.subscribers ?? page.followers ?? null,
+        inviteCode: page.inviteCode,
+        slug: page.slug || slug,
+        followersLabel: page.followersLabel,
+        alreadySaved: userChannels(uid).some((c) => c.inviteCode === page.inviteCode || c.slug === (page.slug || slug)),
+      };
+    } catch { }
+  }
+  if (!page) throw new Error("تعذّر قراءة بيانات هذه القناة");
+  return {
+    id: null,
+    name: page.name,
+    picture: page.imageUrl || null,
+    subscribers: page.followers ?? null,
+    description: "",
+    verified: false,
+    inviteCode: page.inviteCode || null,
+    slug: page.slug || slug,
+    followersLabel: page.followersLabel,
+    alreadySaved: false,
+    warn: page.inviteCode ? null : "لم أجد كود دعوة واتساب لهذه القناة — لن يمكن الاشتراك فيها",
+    phoneOptions: getConnectedForwardNumbers(uid).map((n) => (String(n).startsWith("+") ? String(n) : "+" + String(n))),
+  };
+}
+
+/** [CH-SEARCH v8.95.0] 🖼 يُخدِّم صورة قناة محفوظة محلياً */
+export async function webChannelImage(name) {
+  return await _chReadImage(name);
+}
+
+/** [CH-SEARCH v8.95.0] 🩹 يلتقط صورة قناة موجودة بلا صورة (محمي ضد التكرار) */
+const _imgFixRunning = new Set();
+export async function webEnsureChannelImages(uid) {
+  uid = String(uid);
+  const list = userChannels(uid).filter((c) => !c.pictureFile);
+  if (!list.length) return { fixed: 0, pending: 0 };
+  if (_imgFixRunning.has(uid)) return { fixed: 0, pending: list.length, busy: true };
+  _imgFixRunning.add(uid);
+  let fixed = 0;
+  try {
+    const sock = _sockForUser(uid);
+    for (const c of list) {
+      let pic = null;
+      if (sock?.newsletterMetadata && String(c.id).endsWith("@newsletter")) {
+        try {
+          const meta = await sock.newsletterMetadata("jid", c.id);
+          pic = meta?.preview || null;
+        } catch { }
+      }
+      if (!pic && c.inviteCode) {
+        try { pic = (await _fetchChannelWebInfo(c.inviteCode))?.image || null; } catch { }
+      }
+      if (!pic && c.picture && /^https?:\/\//i.test(String(c.picture))) pic = c.picture;
+      if (!pic) continue;
+      const file = await _chCacheImage({ slug: String(c.id).split("@")[0], imageUrl: pic });
+      const chats = loadChats();
+      const row = chats.channels.find((x) => x.id === c.id && String(x.ownerUid) === uid);
+      if (!row) continue;
+      if (file) { row.pictureFile = file; row.picture = `/api/fw/channel/image/${encodeURIComponent(file)}`; fixed++; }
+      else { row.picture = pic; fixed++; }
+      saveChats(chats);
+    }
+    if (fixed) _cacheInvalidate();
+  } finally { _imgFixRunning.delete(uid); }
+  return { fixed, pending: list.length - fixed };
+}
+
+/**
+ * [FW-BACKUP v8.95.0] 📦 تصدير كل إعدادات التحويل إلى JSON نصي.
+ * ما يُصدَّر: القنوات (بصورة/مشتركين/رابط دعوة) · المجموعات · القواعد.
+ * لا يُصدَّر أي مفتاح أو توكن — بيانات إعدادات فقط.
+ */
+export function webExportForwardConfig(uid) {
+  uid = String(uid);
+  const channels = userChannels(uid).map((c) => ({
+    kind: "channel",
+    id: c.id || null,
+    name: c.name || null,
+    whatsappLink: c.inviteCode ? `https://whatsapp.com/channel/${c.inviteCode}` : (c.channelKey ? `https://whatsapp.com/channel/${c.channelKey}` : null),
+    inviteCode: c.inviteCode || c.channelKey || null,
+    slug: c.slug || null,
+    picture: c.picture || null,
+    pictureFile: c.pictureFile || null,
+    subscribers: c.subscribers ?? null,
+    description: c.description || null,
+    phoneNumber: c.phoneNumber || null,
+  }));
+  const groups = userGroups(uid).map((g) => ({
+    kind: "group",
+    id: g.id || null,
+    name: g.name || null,
+    phoneNumber: g.phoneNumber || null,
+    link: g.inviteLink || g.link || null,
+    members: g.members ?? null,
+  }));
+  const rules = userRules(uid).map((r) => ({
+    name: r.name || null,
+    sources: Array.isArray(r.sources) ? r.sources : (r.source ? [r.source] : []),
+    destinations: Array.isArray(r.destinations) ? r.destinations : (r.destination ? [r.destination] : []),
+    sourceNumber: r.sourceNumber || null,
+    blockLinks: !!r.blockLinks,
+    blockImages: !!r.blockImages,
+    blockVideos: !!r.blockVideos,
+    blockAudios: !!r.blockAudios,
+    noForward: !!r.noForward,
+    enabled: r.enabled !== false,
+  }));
+  return {
+    app: "alsmanu6",
+    kind: "forward-config",
+    version: "8.95.0",
+    exportedAt: new Date().toISOString(),
+    counts: { channels: channels.length, groups: groups.length, rules: rules.length },
+    channels,
+    groups,
+    rules,
+  };
+}
+
+/**
+ * [FW-RESTORE v8.95.0] ♻️ استرجاع من JSON (تصديرنا أو قائمة مبسّطة).
+ * يقبل: كائن التصدير الكامل · مصفوفة روابط · نص JSON.
+ * merge=true (الافتراضي) ⇒ يُضيف الناقص فقط، ولا يحذف شيئاً.
+ */
+export async function webImportForwardConfig(uid, payload, options = {}) {
+  uid = String(uid);
+  let data = payload;
+  if (typeof data === "string") {
+    try { data = JSON.parse(data); } catch { throw new Error("النص ليس JSON صالحاً"); }
+  }
+  if (Array.isArray(data)) data = { channels: data };
+  if (!data || typeof data !== "object") throw new Error("لا توجد بيانات للاسترجاع");
+
+  const numbers = getConnectedForwardNumbers(uid);
+  const phone = options.phoneNumber || data.phoneNumber || numbers[0] || null;
+  const normPhone = phone ? _normalizePhone(phone) : null;
+
+  // نطبّع العناصر: نقبل نصاً أو كائناً
+  const rawChannels = (Array.isArray(data.channels) ? data.channels : [])
+    .map((x) => (typeof x === "string" ? { kind: "channel", whatsappLink: x, input: x } : x))
+    .filter(Boolean);
+  const rawGroups = (Array.isArray(data.groups) ? data.groups : [])
+    .map((x) => (typeof x === "string" ? { kind: "group", link: x } : x))
+    .filter(Boolean);
+  const rawRules = Array.isArray(data.rules) ? data.rules.filter(Boolean) : [];
+
+  const report = { channels: 0, groups: 0, rules: 0, skipped: [], errors: [] };
+  let sock = null;
+  try { sock = normPhone ? _sockForNumber(normPhone) : _sockForUser(uid); } catch { }
+
+  // ① القنوات — نحلّ كل مدخل إلى معرّف حقيقي
+  for (const item of rawChannels.slice(0, FW_LIMITS.maxChannels || 200)) {
+    try {
+      let id = String(item.id || "").trim();
+      let inviteCode = item.inviteCode || item.channelKey || null;
+      let name = item.name || null;
+      let picture = item.picture || null;
+      let subscribers = item.subscribers ?? null;
+
+      if (!inviteCode) {
+        const link = String(item.whatsappLink || item.input || item.url || "");
+        const m = link.match(/channel\/([A-Za-z0-9_\-]+)/);
+        if (m) inviteCode = m[1];
+      }
+
+      // معرّف مفقود ⇒ نستنتجه
+      if (!id.endsWith("@newsletter")) {
+        if (inviteCode) {
+          try {
+            const p = await webPreviewChannel(uid, `https://whatsapp.com/channel/${inviteCode}`);
+            id = p?.id || id;
+            name = name || p?.name || null;
+            picture = picture || p?.picture || null;
+            subscribers = subscribers ?? p?.subscribers ?? null;
+          } catch { }
+        }
+      }
+      // بلا معرّف ولا كود ⇒ لا يمكن استرجاعه
+      if (!id.endsWith("@newsletter")) {
+        const key = inviteCode || item.slug || null;
+        if (!key) { report.skipped.push({ kind: "channel", name: name || item.name || "؟", reason: "لا معرّف ولا رابط صالح" }); continue; }
+        try {
+          const page = await _chPage(key);
+          if (page?.inviteCode) inviteCode = page.inviteCode;
+          name = name || page?.name || null;
+          picture = picture || page?.imageUrl || null;
+          subscribers = subscribers ?? page?.followers ?? null;
+          if (page?.inviteCode) {
+            const p = await webPreviewChannel(uid, `https://whatsapp.com/channel/${page.inviteCode}`).catch(() => null);
+            if (p?.id) id = p.id;
+          }
+        } catch { }
+      }
+      if (!id.endsWith("@newsletter")) {
+        report.skipped.push({ kind: "channel", name: name || "؟", reason: "تعذّر تحويله إلى قناة واتساب" });
+        continue;
+      }
+
+      const existed = userChannels(uid).some((c) => String(c.id) === id);
+      addUserChannel(uid, {
+        id, name: name || id.split("@")[0], phoneNumber: normPhone,
+        picture: picture || null, subscribers, description: item.description || null,
+        inviteCode, slug: item.slug || null,
+      });
+      // اشتراك حقيقي (بصمت — لا نُفشل الاسترجاع بسببه)
+      if (!existed && sock) {
+        try { await sock.newsletterFollow?.(id); } catch { }
+        try { await sock.subscribeNewsletterUpdates?.(id); } catch { }
+      }
+      if (!existed) report.channels++;
+    } catch (e) {
+      report.errors.push({ kind: "channel", name: item?.name || "؟", reason: e?.message || String(e) });
+    }
+  }
+
+  // ② المجموعات — حقل واحد فقط: هل هي معرفة؟ نضيف الصف
+  if (rawGroups.length) {
+    const chats = loadChats();
+    for (const g of rawGroups.slice(0, FW_LIMITS.maxGroups || 500)) {
+      try {
+        let id = String(g.id || "").trim();
+        if (!id.endsWith("@g.us")) {
+          const m = String(g.link || g.inviteLink || g.input || id).match(/([A-Za-z0-9]{10,})/);
+          id = m ? m[1] + "@g.us" : "";
+        }
+        if (!id || !id.endsWith("@g.us")) { report.skipped.push({ kind: "group", name: g.name || "؟", reason: "لا معرّف مجموعة صالح" }); continue; }
+        const dup = chats.groups.find((x) => String(x.ownerUid) === uid && String(x.id) === id);
+        if (dup) { if (!dup.name && g.name) dup.name = g.name; continue; }
+        chats.groups.push({
+          id, name: g.name || id.split("@")[0], ownerUid: uid,
+          phoneNumber: g.phoneNumber ? _normalizePhone(g.phoneNumber) : normPhone || null,
+          members: g.members ?? null,
+        });
+        report.groups++;
+      } catch (e) { report.errors.push({ kind: "group", name: g?.name || "؟", reason: e?.message || String(e) }); }
+    }
+    if (report.groups) { saveChats(chats); _cacheInvalidate(); }
+  }
+
+  // ③ القواعد — عبر نفس دالة الإنشاء (تتحقق من الحلقات والحدود)
+  for (const r of rawRules) {
+    try {
+      if (!Array.isArray(r.sources) || !r.sources.length) { report.skipped.push({ kind: "rule", name: r.name || "؟", reason: "قاعدة بلا مصادر" }); continue; }
+      const before = userRules(uid).length;
+      webCreateRule(uid, {
+        name: r.name || null,
+        sources: r.sources,
+        destinations: r.destinations || [],
+        sourceNumber: r.sourceNumber || normPhone || null,
+        blockLinks: r.blockLinks, blockImages: r.blockImages, blockVideos: r.blockVideos,
+        blockAudios: r.blockAudios, noForward: r.noForward, enabled: r.enabled !== false,
+      });
+      if (userRules(uid).length > before) report.rules++;
+    } catch (e) { report.errors.push({ kind: "rule", name: r?.name || "؟", reason: e?.message || String(e) }); }
+  }
+
+  return { ok: true, ...report };
 }
 
 export function webDeleteChannel(uid, chId) {

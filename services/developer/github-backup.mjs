@@ -132,14 +132,29 @@ export async function listBackups({ github, repo, dir = DEFAULT_BACKUP_DIR, bran
   return { repo: fullRepo, dir: folder, files };
 }
 
-/** حذف نسخة قديمة (اختياري) */
+/**
+ * [BACKUP-DELETE v8.95.0] 🐛 كان الحذف يعتمد كلياً على `sha` القادم من الواجهة.
+ * أي إعادة رسم للقائمة (أو استدعاء من سكربت) تُرسل sha فارغاً ⇒ «معرّف الملف
+ * غير صالح» ولا يُحذف شيء أبداً. الآن: إن غاب الـsha **نجلبه من GitHub** بأنفسنا.
+ */
 export async function deleteBackup({ github, repo, path, branch, sha } = {}) {
   if (!github || typeof github.fetch !== "function") throw Error("GitHub غير متاح: أضف التوكن أولاً");
   const fullRepo = validRepo(repo);
   const target = validBackupPath(path);
+  const ref = validBranch(branch);
+  if (!/^[a-f0-9]{40}$/.test(String(sha || ""))) {
+    // ① نجلب sha الحقيقي من الـAPI بدل رفض العملية
+    try {
+      const meta = await github.fetch(`/repos/${fullRepo}/contents/${encodePath(target)}${ref ? `?ref=${encodeURIComponent(ref)}` : ""}`);
+      const found = Array.isArray(meta) ? null : meta?.sha;
+      if (/^[a-f0-9]{40}$/.test(String(found || ""))) sha = found;
+    } catch (error) {
+      if (/not found|404/i.test(String(error?.message || ""))) throw Error("الملف غير موجود في المستودع — ربما حُذف بالفعل");
+      throw error;
+    }
+  }
   if (!/^[a-f0-9]{40}$/.test(String(sha || ""))) throw Error("معرّف الملف (sha) غير صالح");
   const body = { message: `Delete old settings backup`, sha };
-  const ref = validBranch(branch);
   if (ref) body.branch = ref;
   await github.fetch(`/repos/${fullRepo}/contents/${encodePath(target)}`, {
     method: "DELETE",

@@ -94,7 +94,22 @@ export function createDeveloperWeb({developerId,github,ai,texts,stats,sites,admi
   app.get('/api/developer/sites',auth,guarded(async()=>{if(!sites)throw Error('أداة المواقع غير متاحة');return sites.overview(String(developerId))}));
   app.post('/api/developer/sites/start',auth,guarded(async req=>{if(!sites)throw Error('أداة المواقع غير متاحة');return sites.start(String(developerId),req.body||{})}));
   app.post('/api/developer/sites/stop',auth,guarded(async req=>{if(!sites)throw Error('أداة المواقع غير متاحة');return sites.stop(String(developerId),req.body?.code)}));
-  app.post('/api/developer/ai',auth,guarded(async req=>askCodeAI({apiKey:ai.key(String(developerId)),model:ai.model(String(developerId)),question:req.body?.question,context:req.body?.context,keyless:typeof ai.keyless==='function'?ai.keyless:null})));
+  // [DEV-AI-NATIVE v8.95.0] 🐛 كان يمرّر `keyless` بينما askCodeAI يقرأ `native`
+  // ⇒ المسار البديل (ذكاء ميتا) لا يُفعَّل أبداً وتظهر رسالة «أضف مفتاح NVIDIA»
+  // رغم أنه موصول. الآن نمرّر native (ونُبقي keyless كاسم بديل للتوافق).
+  app.post('/api/developer/ai',auth,guarded(async req=>{
+    const nativeFn = typeof ai.native==='function' ? ai.native
+      : (typeof ai.keyless==='function' ? ai.keyless : null);
+    const out = await askCodeAI({
+      apiKey: ai.key(String(developerId)),
+      model: ai.model(String(developerId)),
+      question: req.body?.question,
+      context: req.body?.context,
+      native: nativeFn,
+      keyless: nativeFn,
+    });
+    return { ...out, engine: out.via==='native-bot' ? 'ذكاء ميتا (بلا مفتاح)' : (out.model||'NVIDIA') };
+  }));
  }
  return {issue,revoke,register};
 }

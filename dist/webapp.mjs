@@ -27,6 +27,12 @@ import {
   webPreviewChannel,
   webAddChannel,
   webDeleteChannel,
+  webSearchChannels,
+  webPreviewChannelFromSearch,
+  webChannelImage,
+  webEnsureChannelImages,
+  webExportForwardConfig,
+  webImportForwardConfig,
   webRefreshGroups,
   webResolveGroupSocket,
   webSendGroupMessage,
@@ -693,6 +699,38 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
 
   app.post("/api/fw/channel/delete", parseJson, guard(async (uid, req) => {
     return webDeleteChannel(uid, req.body?.id);
+  }));
+
+  // [CH-SEARCH v8.95.0] 🔎 بحث قنوات واتساب العامة (whatschan.com) + صورها المحلية
+  app.post("/api/fw/channels/search", parseJson, guard(async (uid, req) => {
+    return await webSearchChannels(uid, req.body?.q || req.body?.query || "");
+  }));
+
+  app.post("/api/fw/channels/preview", parseJson, guard(async (uid, req) => {
+    return await webPreviewChannelFromSearch(uid, req.body || {});
+  }));
+
+  app.get("/api/fw/channel/image/:name", async (req, res) => {
+    try {
+      const img = await webChannelImage(req.params?.name);
+      if (!img) return res.status(404).send("no-image");
+      res.setHeader("content-type", img.mime);
+      res.setHeader("cache-control", "public, max-age=604800, immutable");
+      res.send(img.buffer);
+    } catch { res.status(404).send("no-image"); }
+  });
+
+  app.post("/api/fw/channels/repair-images", parseJson, guard(async (uid) => {
+    return await webEnsureChannelImages(uid);
+  }));
+
+  // [FW-BACKUP v8.95.0] 📦 تصدير/استرجاع كل إعدادات التحويل
+  app.get("/api/fw/config/export", guard(async (uid) => {
+    return webExportForwardConfig(uid);
+  }));
+
+  app.post("/api/fw/config/import", parseJson, guard(async (uid, req) => {
+    return await webImportForwardConfig(uid, req.body?.data, { phoneNumber: req.body?.phoneNumber || null });
   }));
 
   app.post("/api/fw/groups/refresh", parseJson, guard(async (uid, req) => {
@@ -2364,12 +2402,12 @@ async function previewChannel(input){
     const subs = p.subscribers ? Number(p.subscribers).toLocaleString("ar") + " مشترك" : "";
     box.innerHTML =
       '<div class="card prev"><div class="row">' +
-      '<div class="avatar">' + (p.picture ? '<img src="'+esc(p.picture)+'" alt="">' : "📺") + '</div>' +
+      '<div class="avatar">' + (p.picture ? '<img src="'+esc(linkWithToken(p.picture))+'" alt="" onerror="this.remove()">' : "📺") + '</div>' +
       '<div class="grow"><div class="nm">' + esc(p.name) + (p.verified ? " ✅" : "") + '</div>' +
       '<div class="meta">' + esc(subs) + (p.description ? " · " + esc(p.description.slice(0,60)) : "") + '</div></div>' +
       (p.alreadySaved
         ? '<span class="badge on">محفوظة ✓</span>'
-        : '<button class="btn btn-p btn-ic" onclick="addChannel(&quot;' + esc(JSON.stringify({id:p.id,name:p.name})).replace(/"/g,'&quot;') + '&quot;)">+</button>') +
+        : '<button class="btn btn-p btn-ic" title="إضافة ومتابعة" onclick="addChannel(&quot;' + esc(JSON.stringify({id:p.id,name:p.name,picture:p.picture||null,subscribers:p.subscribers||null,inviteCode:p.inviteCode||null,slug:p.slug||null})).replace(/"/g,'&quot;') + '&quot;)">+</button>') +
       '</div></div>';
   } catch(e){
     box.innerHTML = '<div class="card prev"><div class="meta">❌ ' + esc(e.message) + '</div></div>';
@@ -2389,7 +2427,7 @@ async function previewChannelUrl(){
     const subs = p.subscribers ? Number(p.subscribers).toLocaleString("ar") + " مشترك" : "";
     box.innerHTML =
       '<div class="card prev"><div class="row">' +
-      '<div class="avatar">' + (p.picture ? '<img src="'+esc(p.picture)+'" alt="">' : "📺") + '</div>' +
+      '<div class="avatar">' + (p.picture ? '<img src="'+esc(linkWithToken(p.picture))+'" alt="" onerror="this.remove()">' : "📺") + '</div>' +
       '<div class="grow"><div class="nm">' + esc(p.name) + (p.verified ? " ✅" : "") + '</div>' +
       '<div class="meta">' + esc(subs) + (p.description ? " · " + esc(String(p.description).slice(0,60)) : "") + '</div></div>' +
       (p.alreadySaved
@@ -2397,6 +2435,7 @@ async function previewChannelUrl(){
         : '<button class="btn btn-p" onclick="addChannelNow()">➕ إضافة</button>') +
       '</div></div>';
     window.__chPending = input;
+    window.__chPreview = { input, id: p.id, name: p.name, picture: p.picture || null, subscribers: p.subscribers || null, inviteCode: p.inviteCode || null, slug: p.slug || null };
   } catch(e){
     box.innerHTML = '<div class="card prev"><div class="meta">❌ ' + esc(e.message) + '</div></div>';
   }
@@ -2405,7 +2444,10 @@ async function addChannelNow(){
   const input = window.__chPending || (document.getElementById("chUrl")?.value || "").trim();
   if (!input) return toast("⚠️ لا يوجد رابط");
   try {
-    const r = await api("/api/fw/channel/add", { input });
+    const pic = (window.__chPreview && window.__chPreview.input === input) ? window.__chPreview : null;
+    const r = await api("/api/fw/channel/add", pic
+      ? { id: pic.id, name: pic.name, picture: pic.picture || null, subscribers: pic.subscribers || null, inviteCode: pic.inviteCode || null, slug: pic.slug || null }
+      : { input });
     toast(r.already ? "ℹ️ القناة محفوظة بالفعل" : "✅ تمت إضافة القناة: " + (r.name || ""));
     const el = document.getElementById("chUrl"); if (el) el.value = "";
     const pv = document.getElementById("chPreview"); if (pv) pv.classList.add("hide");
@@ -2595,35 +2637,297 @@ async function toggleRule(id, on){
 }
 
 // ─── القنوات ────────────────────────────────────────────────────
+// يُضيف توكن الواجهة لروابط الصور المحلية
+function linkWithToken(u){
+  const v=String(u||"");
+  if(!v) return "";
+  if(v.startsWith("/api/")) return v + (v.includes("?") ? "&" : "?") + "token=" + encodeURIComponent(TOKEN);
+  return v;
+}
+
+// [CH-SEARCH v8.95.0] 🔎 قسم القنوات: بحث في نت + قائمة بصور + متابعة + تصدير/استرجاع
+let CHSR = { q: "", loading: false, results: null, error: "", busy: null, showSaved: true };
+
+// رابط صورة القناة المحفوظة (يعمل مع توكن الواجهة)
+function chImg(c){
+  const f = c && c.pictureFile;
+  if (f) return "/api/fw/channel/image/" + encodeURIComponent(f) + "?token=" + encodeURIComponent(TOKEN);
+  const p = c && c.picture ? String(c.picture) : "";
+  if (!p) return "";
+  if (p.startsWith("/api/fw/channel/image/")) return p + (p.includes("?") ? "&" : "?") + "token=" + encodeURIComponent(TOKEN);
+  return p;
+}
+function chAvatar(src, size){
+  const px = size || 44;
+  if (!src) return '<div class="chava" style="width:'+px+'px;height:'+px+'px;font-size:'+Math.round(px/2)+'px">📺</div>';
+  return '<img class="chava" src="'+esc(src)+'" alt="" loading="lazy" style="width:'+px+'px;height:'+px+'px" onerror="this.replaceWith(Object.assign(document.createElement(&quot;div&quot;),{className:&quot;chava&quot;,textContent:&quot;📺&quot;,style:&quot;width:'+px+'px;height:'+px+'px;font-size:'+Math.round(px/2)+'px&quot;}))">';
+}
+function fmtFol(n){
+  const v = Number(n);
+  if (!Number.isFinite(v) || v <= 0) return "";
+  if (v >= 1e6) return (v/1e6).toFixed(v%1e6?1:0)+"M مشترك";
+  if (v >= 1e3) return (v/1e3).toFixed(v%1e3?1:0)+"K مشترك";
+  return v.toLocaleString("ar")+" مشترك";
+}
+
+function ensureChStyles(){
+  if (document.getElementById("chStyles")) return;
+  const st = document.createElement("style");
+  st.id = "chStyles";
+  st.textContent = [
+    ".chava{border-radius:50%;object-fit:cover;background:#1e2b33;display:flex;align-items:center;justify-content:center;flex:0 0 auto}",
+    ".chrow{display:flex;gap:10px;align-items:center}",
+    ".chres{display:flex;flex-direction:column;gap:8px}",
+    ".chcard{border:1px solid rgba(255,255,255,.08);border-radius:14px;padding:10px;background:var(--card,#141d23)}",
+    ".chcard .nm{font-weight:700;font-size:14px;line-height:1.35}",
+    ".chcard .meta{font-size:12px;color:var(--mut,#8fa3ad)}"
+  ].join("\n");
+  document.head.appendChild(st);
+}
+
 function renderChannels(v){
-  const items = filt(ST.channels);
-  // [FORWARD-V2 v8.81.0] ➕ إضافة قناة بالرابط — صندوق دائم في الأعلى
-  let html =
+  ensureChStyles();
+  const saved = filt(ST.channels || []);
+  const total = (ST.channels || []).length;
+  const noPic = (ST.channels || []).filter(c => !c.pictureFile && !c.picture).length;
+  let html = "";
+
+  // ───── ① صندوق البحث في النت ─────
+  html +=
     '<div class="card addbox">' +
-      '<div class="nm" style="margin-bottom:8px">➕ إضافة قناة برابطها</div>' +
-      '<div class="meta" style="margin-bottom:10px">الصق رابط القناة من واتساب — أتحقق منها وأشترك بها فوراً</div>' +
+      '<div class="nm" style="margin-bottom:4px">🔎 ابحث عن قنوات واتساب في النت</div>' +
+      '<div class="meta" style="margin-bottom:10px">اكتب اسم القناة — أجيب لك قائمة بصورها وعدد متابعيها، وبزر إضافة يتابعها فعلياً</div>' +
       '<div style="display:flex;gap:8px">' +
-        '<input type="text" id="chUrl" placeholder="https://whatsapp.com/channel/0029Va..." ' +
-          'style="flex:1" onkeydown="if(event.key===&quot;Enter&quot;)previewChannelUrl()">' +
-        '<button class="btn btn-p" onclick="previewChannelUrl()">🔍 فحص</button>' +
+        '<input type="text" id="chSearchIn" placeholder="مثال: مقهى الأدب العربي" value="'+esc(CHSR.q)+'" style="flex:1" onkeydown="if(event.key===&quot;Enter&quot;)chSearch()">' +
+        '<button class="btn btn-p" onclick="chSearch()">بحث</button>' +
       '</div>' +
+      '<div id="chSearchOut" style="margin-top:10px"></div>' +
+      (CHSR.q ? '' : '<div class="meta" style="margin-top:8px">أو الصق رابط قناة واتساب مباشرة:</div>' +
+        (!CHSR.q ? '<div style="display:flex;gap:8px;margin-top:6px">' +
+          '<input type="text" id="chUrl" placeholder="https://whatsapp.com/channel/0029Va..." style="flex:1" onkeydown="if(event.key===&quot;Enter&quot;)previewChannelUrl()">' +
+          '<button class="btn" onclick="previewChannelUrl()">🔍 فحص</button></div>' : '')) +
       '<div id="chPreview" class="hide" style="margin-top:10px"></div>' +
-    '</div>' +
-    '<div class="sechead"><span class="t">القنوات المحفوظة (' + ST.channels.length + ')</span></div>';
-  if (!items.length) {
-    html += '<div class="empty"><div class="big">📺</div>لا توجد قنوات' + (Q?' مطابقة للبحث':'') + '<br>الصق رابط قناة واتساب في البحث بالأعلى لإضافتها</div>';
+    '</div>';
+
+  // ───── ② أدوات: تصدير/استرجاع/إصلاح صور ─────
+  html +=
+    '<div class="card" style="margin-top:10px">' +
+      '<div class="row" style="gap:8px;flex-wrap:wrap">' +
+        '<button class="btn" onclick="chExport()">📤 تصدير JSON</button>' +
+        '<button class="btn" onclick="chImportPrompt()">📥 استرجاع JSON</button>' +
+        (noPic ? '<button class="btn" onclick="chRepair()">🖼 إصلاح صور ('+noPic+')</button>' : '') +
+      '</div>' +
+      '<div id="chBackupOut" style="margin-top:10px"></div>' +
+    '</div>';
+
+  // ───── ③ القنوات المحفوظة ─────
+  html += '<div class="sechead"><span class="t">القنوات المحفوظة (' + total + ')</span></div>';
+  if (!saved.length) {
+    html += '<div class="empty"><div class="big">📺</div>لا توجد قنوات' + (Q?' مطابقة للبحث':'') +
+      '<br>ابحث بالأعلى أو الصق رابط قناة واتساب لإضافتها</div>';
   } else {
-    html += items.map(c =>
-      '<div class="card"><div class="row">' +
-      '<div class="avatar" data-jid="'+esc(c.id)+'">📺</div>' +
-      '<div class="grow"><div class="nm">' + esc(c.name) + '</div>' +
-      '<div class="meta">📺 قناة واتساب</div></div>' +
-      '<button class="btn btn-d btn-ic" onclick="delChannel(&quot;'+esc(c.id)+'&quot;)">🗑</button>' +
-      '</div></div>'
-    ).join("");
+    html += '<div class="chres">' + saved.map(c => {
+      const pic = chImg(c);
+      const fol = fmtFol(c.subscribers);
+      return '<div class="chcard"><div class="chrow">' +
+        chAvatar(pic, 46) +
+        '<div class="grow" style="min-width:0">' +
+          '<div class="nm">' + esc(c.name || String(c.id).split("@")[0]) + '</div>' +
+          '<div class="meta">' + (fol ? esc(fol) : 'قناة واتساب') +
+            (c.inviteCode ? ' · <a href="https://whatsapp.com/channel/'+esc(c.inviteCode)+'" target="_blank" rel="noopener">فتح في واتساب</a>' : '') +
+          '</div>' +
+        '</div>' +
+        '<button class="btn btn-d btn-ic" onclick="delChannel(&quot;'+esc(c.id)+'&quot;)">🗑</button>' +
+      '</div></div>';
+    }).join("") + '</div>';
   }
+
   v.innerHTML = html;
-  lazyPics();
+  if (CHSR.loading) chRenderSearchBox();
+  else if (CHSR.error) chRenderSearchBox();
+  else if (CHSR.results) chRenderSearchBox();
+}
+
+// يرسم نتيجة البحث (قائمة بصور + زر إضافة)
+function chRenderSearchBox(){
+  const out = document.getElementById("chSearchOut");
+  if (!out) return;
+  if (CHSR.loading) {
+    out.innerHTML = '<div class="card prev"><div class="row"><span class="spin"></span>' +
+      '<span style="color:var(--mut);font-size:14px">جبنا لك القنوات… لحظة</span></div></div>';
+    return;
+  }
+  if (CHSR.error) {
+    out.innerHTML = '<div class="card prev"><div class="meta">❌ ' + esc(CHSR.error) + '</div></div>';
+    return;
+  }
+  const list = Array.isArray(CHSR.results) ? CHSR.results : [];
+  if (!list.length) {
+    out.innerHTML = '<div class="card prev"><div class="meta">لا نتائج لهذا الاسم — جرّب كلمة أقصر أو بالإنجليزية</div></div>';
+    return;
+  }
+  out.innerHTML =
+    '<div class="meta" style="margin-bottom:8px">' + list.length + ' نتيجة لـ «' + esc(CHSR.q) + '»</div>' +
+    '<div class="chres">' + list.map((r, i) => {
+      const busy = CHSR.busy === i;
+      const btn = r.already || r.done
+        ? '<span class="badge on">مضافة ✓</span>'
+        : '<button class="btn btn-p" ' + (busy ? 'disabled' : '') + ' onclick="chAddFromSearch(' + i + ')">' +
+            (busy ? '…' : '➕ إضافة') + '</button>';
+      return '<div class="chcard"><div class="chrow">' +
+        chAvatar(r.imageUrl, 48) +
+        '<div class="grow" style="min-width:0">' +
+          '<div class="nm">' + esc(r.name) + '</div>' +
+          '<div class="meta">' + esc(fmtFol(r.followers) || fmtFol(r.subscribers) || 'عدد المتابعين غير معروف') + '</div>' +
+        '</div>' + btn +
+      '</div></div>';
+    }).join("") + '</div>';
+}
+
+async function chSearch(){
+  const el = document.getElementById("chSearchIn");
+  const q = (el?.value || "").trim();
+  if (q.length < 2) return toast("⚠️ اكتب حرفين على الأقل");
+  CHSR.q = q; CHSR.loading = true; CHSR.error = ""; CHSR.results = null;
+  chRenderSearchBox();
+  try {
+    const r = await api("/api/fw/channels/search", { q });
+    CHSR.results = r.results || [];
+    CHSR.loading = false;
+    chRenderSearchBox();
+  } catch(e){
+    CHSR.loading = false; CHSR.error = e.message || "تعذّر البحث"; chRenderSearchBox();
+  }
+}
+
+// ➕ إضافة نتيجة بحث: نحلّ صفحة القناة ⇒ كود الدعوة ⇒ متابعة حقيقية
+async function chAddFromSearch(i){
+  const r = (CHSR.results || [])[i];
+  if (!r) return;
+  CHSR.busy = i; chRenderSearchBox();
+  try {
+    let id = null, name = r.name, picture = r.imageUrl, inviteCode = null, subs = r.followers;
+    // ① معاينة من صفحة whatschan (تجلب كود الدعوة وبيانات واتساب الأدق)
+    try {
+      const p = await api("/api/fw/channels/preview", { slug: r.slug, url: r.pageUrl });
+      id = p.id || null; name = p.name || name; picture = p.picture || picture;
+      inviteCode = p.inviteCode || null; subs = p.subscribers ?? subs;
+      if (p.warn) toast("⚠️ " + p.warn);
+    } catch(e){ /* نكمل بالرابط */ }
+    // ② الإضافة (تمسك الصورة وتتابع القناة)
+    const payload = id
+      ? { id, name, picture, subscribers: subs, inviteCode, slug: r.slug }
+      : { input: "https://whatsapp.com/channel/" + (inviteCode || ""), name, slug: r.slug, picture };
+    const res = await api("/api/fw/channel/add", payload);
+    r.done = true;
+    if (res.warn) toast("⚠️ " + res.warn);
+    else toast(res.already ? "ℹ️ القناة مضافة بالفعل" : "✅ تمت إضافة القناة والاشتراك فيها");
+    await load();
+    chRenderSearchBox();
+  } catch(e){
+    toast("❌ " + e.message);
+  } finally {
+    CHSR.busy = null;
+    if (document.getElementById("chSearchOut")) chRenderSearchBox();
+  }
+}
+
+// 🖼 إصلاح صور القنوات القديمة
+async function chRepair(){
+  try {
+    const r = await api("/api/fw/channels/repair-images", {});
+    toast(r.fixed ? "✅ أُصلحت صور " + r.fixed + " قناة" : "ℹ️ لم أجد صوراً جديدة");
+    await load();
+  } catch(e){ toast("❌ " + e.message); }
+}
+
+// 📤 تصدير كل الإعدادات كنص JSON
+async function chExport(){
+  const out = document.getElementById("chBackupOut");
+  try {
+    const data = await api("/api/fw/config/export");
+    const txt = JSON.stringify(data, null, 2);
+    if (out) {
+      out.innerHTML =
+        '<div class="meta" style="margin-bottom:6px">' + data.counts.channels + ' قناة · ' +
+        data.counts.groups + ' مجموعة · ' + data.counts.rules + ' قاعدة</div>' +
+        '<textarea id="chBackupTxt" readonly style="width:100%;height:150px;font-family:monospace;font-size:11px;direction:ltr">' + esc(txt) + '</textarea>' +
+        '<div class="row" style="gap:8px;margin-top:6px;flex-wrap:wrap">' +
+          '<button class="btn btn-p" onclick="chCopyBackup()">📋 نسخ الكل</button>' +
+          '<button class="btn" onclick="chDownloadBackup()">💾 تنزيل ملف</button>' +
+        '</div>';
+      window.__chBackupTxt = txt;
+    }
+  } catch(e){ toast("❌ " + e.message); }
+}
+function chCopyBackup(){
+  const txt = window.__chBackupTxt || "";
+  if (!txt) return;
+  const ta = document.getElementById("chBackupTxt");
+  try { ta.select(); ta.setSelectionRange(0, txt.length); } catch {}
+  const done = () => toast("📋 نُسخ JSON — احفظه عندك");
+  if (navigator.clipboard?.writeText) navigator.clipboard.writeText(txt).then(done).catch(()=>{ document.execCommand("copy"); done(); });
+  else { document.execCommand("copy"); done(); }
+}
+function chDownloadBackup(){
+  try {
+    const blob = new Blob([window.__chBackupTxt || ""], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "forward-config-" + new Date().toISOString().slice(0,10) + ".json";
+    a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href), 4000);
+  } catch(e){ toast("❌ " + e.message); }
+}
+
+// 📥 استرجاع
+function chImportPrompt(){
+  const out = document.getElementById("chBackupOut");
+  if (!out) return;
+  out.innerHTML =
+    '<div class="meta" style="margin-bottom:6px">الصق نص JSON (تصديرنا أو قائمة روابط) ثم اضغط استرجاع — لا يحذف شيئاً، يُضيف الناقص فقط</div>' +
+    '<textarea id="chImportTxt" dir="ltr" placeholder=\'{ "channels": [ ... ] }\' style="width:100%;height:130px;font-family:monospace;font-size:11px"></textarea>' +
+    '<div class="row" style="gap:8px;margin-top:6px;flex-wrap:wrap">' +
+      '<button class="btn btn-p" onclick="chDoImport()">📥 استرجاع</button>' +
+      '<button class="btn" onclick="chPickFile()">📂 من ملف</button>' +
+      '<input type="file" id="chImportFile" accept=".json,application/json,text/plain" class="hide" onchange="chReadFile(this)">' +
+    '</div>' +
+    '<div id="chImportOut" style="margin-top:8px"></div>';
+}
+function chPickFile(){ document.getElementById("chImportFile")?.click(); }
+function chReadFile(inp){
+  const f = inp?.files?.[0];
+  if (!f) return;
+  const fr = new FileReader();
+  fr.onload = () => { const ta = document.getElementById("chImportTxt"); if (ta) ta.value = String(fr.result || ""); toast("📂 تم تحميل الملف — اضغط استرجاع"); };
+  fr.readAsText(f);
+}
+async function chDoImport(){
+  const ta = document.getElementById("chImportTxt");
+  const txt = (ta?.value || "").trim();
+  const out = document.getElementById("chImportOut");
+  if (!txt) return toast("⚠️ الصق نص JSON أولاً");
+  let data;
+  try { data = JSON.parse(txt); } catch { return toast("❌ النص ليس JSON صالحاً"); }
+  if (out) out.innerHTML = '<div class="meta">⏳ جارٍ الاسترجاع…</div>';
+  try {
+    const r = await api("/api/fw/config/import", { data });
+    if (out) {
+      const skipped = (r.skipped || []).map(x => "• " + (x.name||"؟") + " — " + x.reason).join("<br>");
+      const errs = (r.errors || []).map(x => "• " + (x.name||"؟") + " — " + x.reason).join("<br>");
+      out.innerHTML =
+        '<div class="card prev"><div class="nm">♻️ نتيجة الاسترجاع</div>' +
+        '<div class="meta">قنوات: ' + r.channels + ' · مجموعات: ' + r.groups + ' · قواعد: ' + r.rules + '</div>' +
+        (skipped ? '<div class="meta" style="margin-top:6px">تُخطّي:<br>' + skipped + '</div>' : '') +
+        (errs ? '<div class="meta" style="margin-top:6px">أخطاء:<br>' + errs + '</div>' : '') +
+        '</div>';
+    }
+    toast("✅ اكتمل الاسترجاع");
+    await load();
+  } catch(e){
+    if (out) out.innerHTML = '<div class="meta">❌ ' + esc(e.message) + '</div>';
+    toast("❌ " + e.message);
+  }
 }
 
 async function delChannel(id){
