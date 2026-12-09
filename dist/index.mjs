@@ -125112,6 +125112,43 @@ function savePersonSettings(userId, jid, data) {
   const map = inMemoryDB.personSettings.get(userId);
   map.set(jid, { ...map.get(jid) || {}, ...data });
 }
+/**
+ * [PHONE-DIGITS v8.95.6] 🐞 استخراج الرقم من JID كان يستخدم
+ * `split("@")[0].replace(/\D/g,"")` — وهذا **يحذف النقطتين ولا يحذف رقم الجهاز**:
+ *   "249912345678:12@s.whatsapp.net" → "24991234567812"  ❌ (صفرة/أرقام زائدة)
+ *   "0912345678@s.whatsapp.net"      → "0912345678"       ❌ (صفر محلي في المقدمة)
+ * ⇒ تروكولر يبحث عن رقم غير موجود فيرجع بلا اسم.
+ * الترتيب الصحيح: نقطتان أولاً، ثم @، ثم الأرقام فقط (والصفر المحلي يُسقَط).
+ */
+function phoneDigits(jid) {
+  if (jid == null) return "";
+  const raw = typeof jid === "object"
+    ? (jid.jid ?? jid.id ?? jid.participant ?? jid.phone ?? jid.number ?? "")
+    : jid;
+  const s = String(raw).trim();
+  if (!s) return "";
+  const bare = s.split("@")[0].split(":")[0];          // احذف النطاق ثم لاحقة الجهاز
+  let digits = bare.replace(/\D/g, "");
+  if (!digits) return "";
+  if (digits.startsWith("00")) return digits.slice(2);   // 00249… → 249…
+  // صفر محلي واحد يُسقَط فقط إن كان الباقي طويلاً بما يكفي (وإلا نُبقيه
+  // ليضيفه normalizePhone برمز الدولة الصحيح)
+  if (/^0+[1-9]/.test(digits)) {
+    const withoutZero = digits.replace(/^0+/, "");
+    return withoutZero.length >= 10 ? withoutZero : digits;
+  }
+  return digits;
+}
+/** رقم JID صالح للبحث (7–15 رقماً) أو "" */
+function phoneDigitsOrEmpty(jid) {
+  const d = phoneDigits(jid);
+  return d.length >= 7 && d.length <= 15 ? d : "";
+}
+/** يبني JID صحيحاً من رقم بأي صيغة (يحذف الصفر و+ و00) */
+function jidFromDigits(value, domain = "s.whatsapp.net") {
+  const d = phoneDigits(value);
+  return d ? `${d}@${domain}` : "";
+}
 function getContacts(userId) {
   return inMemoryDB.contacts.get(userId) || [];
 }
@@ -299256,19 +299293,19 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
               if (!_targetJid && _ctx.quotedMessage) _targetJid = jid;
               if (!_targetJid && _ctx.quotedMessage) _targetJid = String(jid || "").split("@")[0] + "@s.whatsapp.net";
               if (_targetJid && String(_targetJid).includes("@s.whatsapp.net")) {
-                _niFromReply = String(_targetJid).split("@")[0].replace(/\D/g, "");
+                _niFromReply = phoneDigits(_targetJid);
               } else if (_targetJid && String(_targetJid).includes("@lid")) {
                 // [v8.79.1] 🔑 معرّفات LID: واتساب يخفي الرقم ويرسل معرّفاً داخلياً.
                 // ① من السياق المرفق (participantAlt/senderPn)
                 const _alt = _ctx.participantAlt || _ctx.senderPn || msg.key?.participantAlt
                   || msg.key?.senderPn || msg.key?.remoteJidAlt || _ctx.remoteJidAlt || "";
-                if (_alt) _niFromReply = String(_alt).split("@")[0].replace(/\D/g, "");
+                if (_alt) _niFromReply = phoneDigits(_alt);
                 // ② ثم من مخزن خرائط واتساب نفسه (LID ⇄ رقم حقيقي)
                 if (!_niFromReply) {
                   try {
                     const _lidMap = activeSock?.signalRepository?.lidMapping || sock?.signalRepository?.lidMapping;
                     const _pn = _lidMap?.getPNForLID ? await _lidMap.getPNForLID(String(_targetJid)) : null;
-                    if (_pn) _niFromReply = String(_pn).split("@")[0].replace(/\D/g, "");
+                    if (_pn) _niFromReply = phoneDigits(_pn);
                   } catch { }
                 }
                 // ③ أخيراً: الشخص قد يكون في جهات اتصالك (الاسم محفوظ ⇒ الرقم عندك)
@@ -299279,7 +299316,7 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
                       const _cjid = String(c?.jid || c?.id || "");
                       return _cjid.split("@")[0] === _lidOnly && _cjid.includes("@s.whatsapp.net");
                     });
-                    if (_hit) _niFromReply = String(_hit.jid || _hit.id).split("@")[0].replace(/\D/g, "");
+                    if (_hit) _niFromReply = phoneDigits(_hit.jid || _hit.id);
                   } catch { }
                 }
                 if (_niFromReply && String(_niFromReply).length >= 7) {
@@ -334122,7 +334159,7 @@ try {
           return { ok: true, state: "starting", phone, sessKey: key };
         }
         if (current.cancelled) return { ok: false, state: "cancelled", phone, sessKey: key };
-        const livePhone = String(current.sock?.user?.id || "").split(":")[0].split("@")[0].replace(/\D/g, "");
+        const livePhone = phoneDigits(current.sock?.user?.id);
         if (current.state === "connected" || current.connState === "open") {
           _webPairStarts.delete(key);
           return { ok: true, state: "connected", platform: "android", phone: livePhone ? `+${livePhone}` : phone, sessKey: key };

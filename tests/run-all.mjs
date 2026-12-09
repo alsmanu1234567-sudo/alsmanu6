@@ -161,6 +161,23 @@ section('1. Static Analysis');
   }
 }
 
+// [PHONE-DIGITS v8.95.6] استخراج الرقم من JID (لا صفر ولا رقم جهاز)
+{
+  process.stdout.write(`  ${CYAN}▶${RESET} Phone Digits ... `);
+  const r = spawnSync('node', [join(__dirname, 'integration/phone-digits.mjs')], {
+    cwd: ROOT, timeout: 30_000, encoding: 'utf8'
+  });
+  totalSuites++;
+  if (r.status === 0) {
+    totalPassed += 7;
+    console.log(`${GREEN}✅ PASS${RESET} (7 checks)`);
+  } else {
+    totalFailed += 1;
+    console.log(`${RED}❌ FAIL${RESET}`);
+    failedSuites.push({ label: 'Phone Digits', output: (r.stdout || '') + (r.stderr || '') });
+  }
+}
+
 // ─── 2. Unit Tests — Services ─────────────────────────────────────
 section('2. Unit Tests — Services');
 const servicesDir = join(__dirname, 'unit/services');

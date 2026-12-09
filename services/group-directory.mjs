@@ -20,7 +20,7 @@ export function normalizeJid(value) {
 export function phoneDigits(jid) {
   const normalized = normalizeJid(jid);
   if (!PN_SUFFIX.test(normalized)) return '';
-  const digits = normalized.split('@')[0].replace(/\D/gu, '');
+  const digits = normalized.split('@')[0].split(':')[0].replace(/\D/gu, '').replace(/^0+/, '');
   return digits.length >= 7 && digits.length <= 15 ? digits : '';
 }
 
@@ -28,7 +28,7 @@ export function phoneDigits(jid) {
 export function lidDigits(jid) {
   const normalized = normalizeJid(jid);
   if (!LID_SUFFIX.test(normalized)) return '';
-  return normalized.split('@')[0].replace(/\D/gu, '');
+  return normalized.split('@')[0].split(':')[0].replace(/\D/gu, '').replace(/^0+/, '');
 }
 
 export function formatPhone(digits) {

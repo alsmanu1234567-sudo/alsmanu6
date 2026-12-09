@@ -22,6 +22,7 @@ import {
   cacheGet,
   cacheSet,
   normalizeDigits,
+  digitsFromJid,
 } from "./number-intel.mjs";
 import { truecallerSearch, truecallerStatus } from "./truecaller-client.mjs";
 
@@ -93,7 +94,7 @@ function contactsName(contacts, digits) {
   for (const c of contacts) {
     const candidates = [c?.jid, c?.id, c?.number, c?.phone];
     for (const cand of candidates) {
-      const d = String(cand || "").split("@")[0].replace(/\D/g, "");
+      const d = digitsFromJid(cand);
       if (d && d === digits && c?.name && String(c.name).replace(/\D/g, "") !== digits) return String(c.name).slice(0, 80);
     }
   }

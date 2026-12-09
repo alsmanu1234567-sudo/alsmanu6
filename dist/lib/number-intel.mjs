@@ -25,6 +25,32 @@ export function normalizeDigits(input) {
  * غير قابلة للكسر (U+00A0) أو رقيقة (U+2009) أو عربية (U+066C) ⇒ الفحص القديم
  * كان يرفض رقماً صحيحاً ويطبع رسالة المساعدة.
  */
+/**
+ * [PHONE-DIGITS v8.95.6] 🐞 استخراج أرقام JID كان يقع في فخّين:
+ *   "249912345678:12@s.whatsapp.net" → "24991234567812"  (رقم الجهاز يُلحق)
+ *   "0912345678@s.whatsapp.net"      → "0912345678"       (صفر محلي)
+ * كلاهما يُفسد بحث تروكولر وواتساب. هذه الدالة هي المرجع الوحيد.
+ */
+export function digitsFromJid(value) {
+  if (value == null) return "";
+  const raw = typeof value === "object"
+    ? (value.jid ?? value.id ?? value.participant ?? value.phone ?? value.number ?? "")
+    : value;
+  const s = String(raw).trim();
+  if (!s) return "";
+  const bare = s.split("@")[0].split(":")[0];
+  let digits = normalizeDigits(bare).replace(/\D/g, "");
+  if (!digits) return "";
+  if (digits.startsWith("00")) return digits.slice(2);      // 00249… → 249…
+  // صفر محلي واحد فقط في المقدمة يُسقَط **إن كان الرقم بعده يبدأ برمز دولة معروف**؛
+  // وإلا نُبقيه ليضيف normalizePhone رمز الدولة الافتراضي بدل إنتاج رقم ناقص.
+  if (/^0+[1-9]/.test(digits)) {
+    const withoutZero = digits.replace(/^0+/, "");
+    return withoutZero.length >= 10 ? withoutZero : digits;
+  }
+  return digits;
+}
+
 export function cleanPhoneInput(raw) {
   const digits = normalizeDigits(String(raw ?? ""))
     .replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, "") // علامات خفية/اتجاه

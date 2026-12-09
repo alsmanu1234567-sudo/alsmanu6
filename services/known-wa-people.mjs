@@ -52,7 +52,7 @@ export function isPrivateWaJid(value) {
 
 function numberKey(value) {
   const jid = normalizeWaJid(value);
-  return jid.split('@')[0].replace(/\D/g, '') || jid;
+  return jid.split('@')[0].split(':')[0].replace(/\D/g, '').replace(/^0+/, '') || jid;
 }
 
 function add(map, item, source) {

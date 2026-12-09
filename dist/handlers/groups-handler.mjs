@@ -1158,7 +1158,7 @@ export async function adjustGroupWorldSlotForWeb(userId, groupId, phoneNumber, s
     const canonical = String(value || "").split(":")[0].toLowerCase();
     return {
       canonical,
-      digits: canonical.split("@")[0].replace(/\D/g, ""),
+      digits: canonical.split("@")[0].split(":")[0].replace(/\D/g, ""),
     };
   };
   const targetKey = comparableId(target.memberId);
@@ -1480,7 +1480,7 @@ function ensureModerationListener(userId, sock = findSocket(userId)) {
 
 function maskedGroupMember(participant) {
   const raw = participant?.id || participant?.jid || participant?.phoneNumber || "";
-  const digits = String(raw).split(":")[0].split("@")[0].replace(/\D/g, "");
+  const digits = String(raw).split("@")[0].split(":")[0].replace(/\D/g, "").replace(/^0+/, "");
   const role = participant?.admin === "superadmin"
     ? "المؤسس"
     : participant?.admin === "admin" || participant?.isAdmin === true

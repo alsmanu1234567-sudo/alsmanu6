@@ -22,7 +22,7 @@ export function _resetMemberCard() {
   picCache.clear();
 }
 
-const norm = (j) => String(j || "").split(":")[0].split("@")[0].replace(/\D/g, "");
+const norm = (j) => String(j || "").split("@")[0].split(":")[0].replace(/\D/g, "").replace(/^0+/, "");
 const sameJid = (a, b) => norm(a) && norm(a) === norm(b);
 
 function selfJidOf(sock) {
