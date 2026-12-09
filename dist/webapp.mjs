@@ -164,19 +164,38 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   app.get("/xo-ultra", (_req, res) => { res.setHeader("Content-Type", "text/html; charset=utf-8"); res.setHeader("Cache-Control", "no-store"); res.end(readFileSync(fileURLToPath(new URL("../public/xo-ultra.html", import.meta.url)))); });
 
   const siteWeb = () => {if(!siteGenService)throw Error('الأداة غير جاهزة');return siteGenService;};
-  app.get('/sitegen-web.js',(_req,res)=>{res.setHeader('Content-Type','application/javascript; charset=utf-8');res.setHeader('Cache-Control','no-store');res.end(readFileSync(fileURLToPath(new URL('../public/sitegen-web.js',import.meta.url))));});
+  app.get('/sitegen-web.js',(_req,res)=>{ servePublicJs(res, 'sitegen-web.js'); });
   app.get('/api/sitegen/overview',guard(async uid=>siteWeb().overview(uid)));
   app.post('/api/sitegen/start',parseJson,guard(async(uid,req)=>siteWeb().start(uid,req.body||{})));
   app.post('/api/sitegen/stop',parseJson,guard(async(uid,req)=>siteWeb().stop(uid,req.body?.code)));
 
+  // [WEBAPP-ASSETS v8.95.3] 🐞 قراءة ملف واجهة بلا حماية تُغلق الطلب بلا استجابة
+  // إذا فُقد الملف (وهو ما حدث فعلاً مع status-web.js) ⇒ الصفحة تعلق للأبد.
+  // هذا الغلاف يُسجّل الخطأ ويُرجع 404 واضحاً بدل استثناء مفتوح.
+  const servePublicJs = (res, name) => {
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const full = fileURLToPath(new URL('../public/' + name, import.meta.url));
+      const body = readFileSync(full);
+      if (!body || !body.length) throw Error('ملف فارغ');
+      res.end(body);
+    } catch (e) {
+      try { console.error('[WEBAPP-ASSETS] تعذّر تقديم ' + name + ':', e?.message || e); } catch { }
+      res.status(404);
+      res.end('/* interface asset missing: ' + name + ' */');
+    }
+  };
   const statusWeb=()=>{if(!statusService)throw Error('قسم الحالات غير جاهز');return statusService;};
-  app.get('/status-web.js',(_req,res)=>{res.setHeader('Content-Type','application/javascript; charset=utf-8');res.setHeader('Cache-Control','no-store');res.end(readFileSync(fileURLToPath(new URL('../public/status-web.js',import.meta.url))));});
+  // [STATUS-UI v8.95.3] 🐞 كان الملف نفسه مفقوداً من المستودع ⇒ readFileSync يرمي
+  // داخل المعالج ⇒ 404/بلا استجابة ⇒ window.StatusUI غير معرّف ⇒ «جارٍ تحميل الحالات…» للأبد.
+  app.get('/status-web.js',(_req,res)=>{ servePublicJs(res, 'status-web.js'); });
   app.get('/api/status/overview',guard(async uid=>statusWeb().overview(uid)));
   app.post('/api/status/audience',parseJson,guard(async(uid,req)=>statusWeb().saveAudience(uid,req.body?.jids)));
   app.post('/api/status/publish',parseJson,guard(async(uid,req)=>statusWeb().publishWeb(uid,req.body)));
 
   const membersWeb=()=>{if(!memberService)throw Error('مركز الأعضاء غير جاهز');return memberService;};
-  app.get('/member-manager.js',(_req,res)=>{res.setHeader('Content-Type','application/javascript; charset=utf-8');res.setHeader('Cache-Control','no-store');res.end(readFileSync(fileURLToPath(new URL('../public/member-manager.js',import.meta.url))));});
+  app.get('/member-manager.js',(_req,res)=>{ servePublicJs(res, 'member-manager.js'); });
   app.get('/api/member-manager/overview',guard(async uid=>membersWeb().overview(uid)));
   app.get('/api/member-manager/groups',guard(async uid=>({groups:await membersWeb().groups(uid)})));
   app.get('/api/member-manager/members',guard(async(uid,req)=>membersWeb().members(uid,req.query?.id,req.query?.q)));
@@ -199,7 +218,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     const { cards: _drop, ...rest } = config;
     return { ...rest, cards, cardVersion: Date.now() };
   };
-  app.get('/groups-guard-web.js', (_req, res) => { res.setHeader('Content-Type', 'application/javascript; charset=utf-8'); res.setHeader('Cache-Control', 'no-store'); res.end(readFileSync(fileURLToPath(new URL("../public/groups-guard-web.js", import.meta.url)))); });
+  app.get('/groups-guard-web.js',(_req,res)=>{ servePublicJs(res, 'groups-guard-web.js'); });
   // ═══ [PRESENCE v8.66.0] «متصل دائماً» — إعداد الحساب (ليس المجموعة) ═══
   const presenceSock = (uid) => {
     try {
@@ -297,14 +316,14 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   }));
   // ═══ [AI-CARD] كرت ردود الذكاء الاصطناعي ═══
   // ═══ [COMMANDS-WINDOW v8.29.0] نافذة أوامر مستقلة (بحث/أقسام/نسخ) ═══
-  app.get('/commands-web.js', (_req, res) => { res.setHeader('Content-Type', 'application/javascript; charset=utf-8'); res.setHeader('Cache-Control', 'no-store'); res.end(readFileSync(fileURLToPath(new URL("../public/commands-web.js", import.meta.url)))); });
+  app.get('/commands-web.js',(_req,res)=>{ servePublicJs(res, 'commands-web.js'); });
   app.get('/api/fw/commands', guard(async (uid) => {
     const hc = await import("./help-center.mjs");
     const isDev = String(uid) === String(process.env.DEVELOPER_ID || process.env.OWNER_ID || "");
     const data = await hc.catalogForWeb(isDev);
     return { ...data, isDev };
   }));
-  app.get('/ai-card-web.js', (_req, res) => { res.setHeader('Content-Type', 'application/javascript; charset=utf-8'); res.setHeader('Cache-Control', 'no-store'); res.end(readFileSync(fileURLToPath(new URL("../public/ai-card-web.js", import.meta.url)))); });
+  app.get('/ai-card-web.js',(_req,res)=>{ servePublicJs(res, 'ai-card-web.js'); });
   app.get('/api/ai/card', guard(async () => {
     const config = aiCard.getAiCardConfig();
     return { enabled: config.enabled, custom: config.custom, exists: config.exists, version: config.version };
@@ -567,7 +586,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   }));
 
   const messagesWeb = () => {if(!messagesService)throw Error('قسم الرسائل غير جاهز');return messagesService;};
-  app.get('/messages-web.js',(_req,res)=>{res.setHeader('Content-Type','application/javascript; charset=utf-8');res.setHeader('Cache-Control','no-store');res.end(readFileSync(fileURLToPath(new URL('../public/messages-web.js',import.meta.url))));});
+  app.get('/messages-web.js',(_req,res)=>{ servePublicJs(res, 'messages-web.js'); });
   app.get('/api/messages/overview',guard(async uid=>messagesWeb().overview(uid)));
   app.post('/api/messages/settings',parseJson,guard(async(uid,req)=>messagesWeb().save(uid,req.body?.settings)));
   app.post('/api/messages/list',parseJson,guard(async(uid,req)=>messagesWeb().list(uid,req.body?.type,req.body?.items)));
@@ -575,7 +594,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   app.post('/api/messages/broadcast/send',parseJson,guard(async(uid,req)=>messagesWeb().send(uid,req.body?.id)));
 
   const myMsgsWeb = () => {if(!myMsgsService)throw Error('قسم رسائلي غير جاهز');return myMsgsService;};
-  app.get('/my-msgs-web.js',(_req,res)=>{res.setHeader('Content-Type','application/javascript; charset=utf-8');res.setHeader('Cache-Control','no-store');res.end(readFileSync(fileURLToPath(new URL('../public/my-msgs-web.js',import.meta.url))));});
+  app.get('/my-msgs-web.js',(_req,res)=>{ servePublicJs(res, 'my-msgs-web.js'); });
   app.get('/api/my-msgs/overview',guard(async(uid,req)=>myMsgsWeb().overview(uid,req.query?.phone)));
   // [RC-PICKER v8.21.2] قائمة مجموعات حقيقية لاختيار المصدر/الهدف من لوحة الويب
   app.get('/api/my-msgs/groups',guard(async(uid,req)=>myMsgsWeb().groups(uid,req.query?.phone)));
@@ -587,7 +606,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   // [RC-DIAG v8.22.1] تشخيص: لماذا لا تُنسخ التفاعلات
   app.get('/api/my-msgs/react-copy/diag',guard(async(uid,req)=>myMsgsWeb().reactCopyDiag(uid,req.query?.phone)));
   // ═══ [NUMBER-INFO v8.67.0] معلومات الرقم + حساب تروكولر ═══
-  app.get('/number-info-web.js',(_req,res)=>{res.setHeader('Content-Type','application/javascript; charset=utf-8');res.setHeader('Cache-Control','no-store');res.end(readFileSync(fileURLToPath(new URL('../public/number-info-web.js',import.meta.url))));});
+  app.get('/number-info-web.js',(_req,res)=>{ servePublicJs(res, 'number-info-web.js'); });
   app.get('/api/my-msgs/number-info',guard(async(uid,req)=>myMsgsWeb().numberInfo(uid,req.query?.phone,{number:req.query?.number,defaultCountry:req.query?.cc})));
   app.get('/api/my-msgs/number-info/text',guard(async(uid,req)=>myMsgsWeb().numberInfoText(uid,req.query?.phone,{number:req.query?.number,defaultCountry:req.query?.cc})));
   app.get('/api/my-msgs/truecaller',guard(async(uid)=>myMsgsWeb().truecallerOverview(uid)));
@@ -604,7 +623,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   app.post('/api/my-msgs/ai-image',parseJson,guard(async(uid,req)=>myMsgsWeb().aiImage(uid,req.body?.phone,req.body||{})));
 
   const aiWeb = () => { if (!aiService) throw Error("خدمة الذكاء غير جاهزة"); return aiService; };
-  app.get('/ai-web.js', (_req,res)=>{res.setHeader('Content-Type','application/javascript; charset=utf-8');res.setHeader('Cache-Control','no-store');res.end(readFileSync(fileURLToPath(new URL('../public/ai-web.js',import.meta.url))));});
+  app.get('/ai-web.js',(_req,res)=>{ servePublicJs(res, 'ai-web.js'); });
   app.get('/api/ai/overview',guard(async uid=>aiWeb().overview(uid)));
   app.get('/api/ai/models',guard(async (uid,req)=>aiWeb().models(uid,{refresh:req.query?.refresh==='1'})));
   app.get('/api/ai/scan-status',guard(async uid=>aiWeb().scanStatus(uid)));
@@ -620,7 +639,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   app.post('/api/ai/meta/test',parseJson,guard(async uid=>aiWeb().metaAiTest(uid)));
 
   const reply = () => { if (!replyService) throw new Error('خدمة الردود غير جاهزة'); return replyService; };
-  app.get('/auto-replies.js', (_req, res) => { res.setHeader('Content-Type','application/javascript; charset=utf-8'); res.setHeader('Cache-Control','no-store'); res.end(readFileSync(fileURLToPath(new URL('../public/auto-replies.js', import.meta.url)))); });
+  app.get('/auto-replies.js',(_req,res)=>{ servePublicJs(res, 'auto-replies.js'); });
   app.get('/auto-replies.css', (_req, res) => { res.setHeader('Content-Type','text/css; charset=utf-8'); res.setHeader('Cache-Control','no-store'); res.end(readFileSync(fileURLToPath(new URL('../public/auto-replies.css', import.meta.url)))); });
   app.get('/api/replies/list', guard(async uid => ({replies:reply().list(uid), numbers:reply().numbers(uid)})));
   app.post('/api/replies/save', parseJson, guard(async (uid, req) => reply().save(uid, req.body || {})));
