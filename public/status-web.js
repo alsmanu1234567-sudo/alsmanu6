@@ -16,7 +16,7 @@
 
   let root = null;
   let busy = false;
-  const S = { loaded: false, loading: false, error: '', data: null, mode: 'text', audience: new Set(), filter: '', showHistory: true };
+  const S = { loaded: false, loading: false, error: '', data: null, mode: 'text', audience: new Set(), filter: '', showHistory: true, privacy: null, privBusy: false };
 
   // x-webapp-token إلزامي لـ guard()
   function tokenOf() {
@@ -82,7 +82,13 @@
       '.st-prev .cap{padding:10px 12px;font-size:13px;line-height:1.8;word-break:break-word}',
       '.st-prev img,.st-prev video{width:100%;max-height:280px;object-fit:contain;display:block;background:#000}',
       '.st-color{width:34px;height:34px;border-radius:50%;border:2px solid transparent;cursor:pointer;padding:0}',
-      '.st-color.act{border-color:#25d366}'
+      '.st-color.act{border-color:#25d366}',
+      '.st-mode{display:flex;gap:8px;align-items:flex-start;border:1px solid rgba(255,255,255,.09);border-radius:11px;padding:9px 11px;margin-bottom:7px;cursor:pointer}',
+      '.st-mode.act{border-color:#25d366;background:rgba(37,211,102,.08)}',
+      '.st-mode input{margin-top:3px;accent-color:#25d366}',
+      '.st-mode b{font-size:12.5px;display:block}',
+      '.st-mode small{font-size:11px;color:var(--mut,#8fa3ad);line-height:1.6}',
+      '.st-note{background:#12222b;border:1px solid #1d4457;color:#9fdcf5;border-radius:11px;padding:9px 11px;font-size:11.5px;line-height:1.8;margin-top:8px}'
     ].join('');
     document.head.appendChild(st);
   }
@@ -92,6 +98,39 @@
   function iconOf(type) { return type === 'image' ? '🖼' : type === 'video' ? '🎬' : '📝'; }
   function fmtDate(iso) {
     try { return new Date(iso).toLocaleString('ar'); } catch { return String(iso || ''); }
+  }
+
+  function pvLabel(pv) {
+    if (!pv) return '…';
+    if (!pv.connected) return 'غير متصل';
+    const m = (pv.modes || []).find((x) => x.mode === pv.mode);
+    return m ? m.label : 'غير معروف';
+  }
+
+  async function loadPrivacy() {
+    try {
+      S.privacy = await api('/api/status/privacy');
+    } catch (e) {
+      S.privacy = { connected: false, error: e.message || 'تعذّر قراءة الخصوصية', modes: [], mode: '' };
+    }
+    return S.privacy;
+  }
+
+  async function applyPrivacy(mode) {
+    const btn = q('#stSavePriv');
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ جارٍ التطبيق…'; }
+    try {
+      const body = { mode };
+      if (mode === 'contact_blacklist') body.excludeJids = [...S.audience];
+      const r = await api('/api/status/privacy', body);
+      S.privacy = Object.assign({}, S.privacy, { mode: r.mode, label: r.label });
+      toast('✅ خصوصية الحالة: ' + (r.label || r.mode) + (r.excluded ? ' · ' + r.excluded + ' مستثنى' : ''));
+      await loadPrivacy();
+      render();
+    } catch (e) {
+      toast('❌ ' + e.message);
+      if (btn) { btn.disabled = false; btn.textContent = '💾 تطبيق الخصوصية'; }
+    }
   }
 
   function loadingShell() {
@@ -116,8 +155,8 @@
       '</div>' +
       '<div class="st-stats">' +
         '<div class="st-stat"><b>' + hist.length + '</b><span>حالة مرسلة</span></div>' +
-        '<div class="st-stat"><b>' + audience.length + '</b><span>في الجمهور</span></div>' +
-        '<div class="st-stat"><b>' + contacts.length + '</b><span>جهة متاحة</span></div>' +
+        '<div class="st-stat"><b>' + audience.length + '</b><span>مستثنى</span></div>' +
+        '<div class="st-stat"><b>' + esc(pvLabel(S.privacy)) + '</b><span>خصوصية الحالة</span></div>' +
       '</div>' +
       (connected ? '' : '<div class="st-warn">⚠️ واتساب غير متصل — لا يمكن النشر الآن. اربط الرقم من البوت أولاً.</div>') +
     '</div>';
@@ -150,20 +189,39 @@
     // ─── زر النشر ───
     html += '<div class="st-row" style="margin-bottom:12px">' +
       '<button class="st-btn p" id="stPublish" ' + (connected ? '' : 'disabled') + '>🚀 نشر الحالة</button>' +
-      '<button class="st-btn" id="stAudience">👥 اختيار الجمهور (' + (audience.length || contacts.length) + ')</button>' +
+      '<button class="st-btn" id="stAudience">🌍 خصوصية الحالة</button>' +
       '<button class="st-btn" id="stReload">↻ تحديث</button>' +
     '</div>';
 
-    // ─── الجمهور ───
-    html += '<div class="st-card"><div class="nm">👥 من يرى الحالة</div>' +
-      '<div class="meta">' + (audience.length ? esc(audience.length + ' رقم محفوظ كجمهور') : 'لم تحفظ جمهوراً — سيُستخدم كل جهات الاتصال المتاحة') + '</div>' +
-      '<input class="st-in" id="stFilter" placeholder="ابحث باسم أو رقم…" value="' + esc(S.filter) + '" style="margin-top:8px">' +
-      '<div class="st-people" id="stPeople"></div>' +
-      '<div class="st-row" style="margin-top:8px">' +
-        '<button class="st-btn" id="stAll">تحديد الكل</button>' +
-        '<button class="st-btn" id="stNone">إلغاء التحديد</button>' +
-        '<button class="st-btn p" id="stSaveAudience">💾 حفظ الجمهور</button>' +
-      '</div></div>';
+    // ─── خصوصية الحالة (هذا ما يحدد من يراها فعلاً) ───
+    const pv = S.privacy || {};
+    const modes = Array.isArray(pv.modes) ? pv.modes : [];
+    html += '<div class="st-card"><div class="nm">🌍 من يرى حالاتك؟</div>' +
+      '<div class="meta">واتساب لا يسمح باختيار أشخاص لكل حالة — الحالتان تُنشران حسب ' +
+      '<b>خصوصية الحالة</b> في حسابك. اختر الوضع هنا وسيُطبَّق على واتساب فعلياً.</div>';
+    if (!pv.connected) {
+      html += '<div class="st-warn">⚠️ واتساب غير متصل — لا يمكن قراءة الخصوصية الآن.</div>';
+    } else if (!modes.length) {
+      html += '<div class="st-warn">تعذّر قراءة إعداد الخصوصية' + (pv.error ? ': ' + esc(pv.error) : '') + '</div>';
+    } else {
+      html += '<div style="margin-top:9px">' + modes.map((m) =>
+        '<label class="st-mode ' + (pv.mode === m.mode ? 'act' : '') + '">' +
+        '<input type="radio" name="stPriv" value="' + esc(m.mode) + '"' + (pv.mode === m.mode ? ' checked' : '') + '>' +
+        '<span><b>' + esc(m.label) + '</b><small>' + esc(m.note) + '</small></span></label>').join('') + '</div>';
+      if (pv.mode === 'contact_blacklist' || (!pv.mode && pv.excluded?.length)) {
+        html += '<div class="meta" style="margin-top:8px">المستثنون حالياً: <b>' + (pv.excluded || []).length + '</b> شخص</div>' +
+          '<input class="st-in" id="stFilter" placeholder="ابحث باسم أو رقم لاستثنائه…" value="' + esc(S.filter) + '" style="margin-top:8px">' +
+          '<div class="st-people" id="stPeople"></div>' +
+          '<div class="st-row" style="margin-top:8px">' +
+            '<button class="st-btn" id="stAll">استثناء الكل</button>' +
+            '<button class="st-btn" id="stNone">إلغاء الاستثناءات</button>' +
+          '</div>';
+      }
+      html += '<div class="row" style="margin-top:9px"><button class="st-btn p" id="stSavePriv">💾 تطبيق الخصوصية</button></div>';
+      html += '<div class="st-note">🔒 هذه هي الطريقة الوحيدة في واتساب. لو أردت «نشراً لشخص واحد»، ' +
+        'اختر <b>جهات الاتصال ما عدا…</b> ثم استثنِ الكل. تبقى الحالة في سجلك أنت.</div>';
+    }
+    html += '</div>';
 
     // ─── السجل ───
     if (S.showHistory) {
@@ -185,13 +243,15 @@
     return html;
   }
 
+  // [STATUS-PRIVACY v8.95.4] القائمة هنا = **مستثنون** لا «جمهور»،
+  // لأن واتساب لا يسمح بتوجيه حالة إلى أفراد.
   function drawPeople() {
     const box = q('#stPeople');
     if (!box) return;
     const contacts = (S.data?.contacts || []).filter(Boolean);
     const audience = (S.data?.audience || []).map(String);
-    // إن لم يحفظ المستخدم جمهوراً بعد، نعرض الكل محدَّداً (هذا ما سيُرسل فعلاً)
-    if (!S.audience.size && !audience.length) contacts.forEach((c) => S.audience.add(String(c.jid)));
+    // [STATUS-PRIVACY v8.95.4] لا نُحدّد أحداً افتراضياً: هذه قائمة **استثناء**،
+    // وتحديد الكل = لا أحد يرى الحالة (عكس ما يتوقعه المستخدم).
     const f = String(S.filter || '').trim().toLowerCase();
     const list = contacts.filter((c) => !f
       || String(c.name || '').toLowerCase().includes(f)
@@ -224,6 +284,8 @@
     try {
       const data = await api('/api/status/overview');
       S.data = data || {};
+      // الخصوصية إلزامية للعرض — ولا تُفشل الصفحة إن تعذّرت
+      await loadPrivacy();
       S.loaded = true;
       S.audience = new Set((S.data.audience || []).map(String));
       S.loading = false;
@@ -269,7 +331,7 @@
     const file = q('#stFile');
     if (file) file.onchange = () => previewFile(file.files?.[0]);
 
-    // الجمهور
+    // الخصوصية (تحديد الأفراد = استثناء فقط)
     drawPeople();
     const filter = q('#stFilter');
     if (filter) filter.oninput = () => { S.filter = filter.value; drawPeople(); };
@@ -278,8 +340,17 @@
       drawPeople();
     });
     q('#stNone')?.addEventListener('click', () => { S.audience.clear(); drawPeople(); });
-    q('#stSaveAudience')?.addEventListener('click', saveAudience);
-    q('#stAudience')?.addEventListener('click', () => q('#stFilter')?.focus());
+    root.querySelectorAll('input[name="stPriv"]').forEach((r) => {
+      r.onchange = () => {
+        S.pendingMode = r.value;
+        // إعادة الرسم لإظهار قائمة الاستثناءات عند اختيار «ما عدا…»
+        const pv = Object.assign({}, S.privacy, { mode: r.value });
+        S.privacy = pv;
+        render();
+      };
+    });
+    q('#stSavePriv')?.addEventListener('click', () => applyPrivacy(S.pendingMode || S.privacy?.mode || 'contacts'));
+    q('#stAudience')?.addEventListener('click', () => q('input[name="stPriv"]')?.focus());
     q('#stReload')?.addEventListener('click', () => { S.loaded = false; load(true); });
     q('#stPublish')?.addEventListener('click', publish);
   }
@@ -302,19 +373,6 @@
       ? '<video src="' + url + '" controls muted></video>'
       : '<img src="' + url + '" alt="">') +
       '<div class="cap">' + esc(f.name) + ' · ' + (f.size / 1024 / 1024).toFixed(2) + ' م.ب</div>';
-  }
-
-  async function saveAudience() {
-    const btn = q('#stSaveAudience');
-    const jids = [...S.audience];
-    if (!jids.length) return toast('⚠️ حدّد شخصاً واحداً على الأقل');
-    if (btn) btn.disabled = true;
-    try {
-      const r = await api('/api/status/audience', { jids });
-      toast('✅ حُفظ الجمهور: ' + (r.count || jids.length) + ' رقم');
-      if (S.data) S.data.audience = jids;
-    } catch (e) { toast('❌ ' + e.message); }
-    finally { if (btn) btn.disabled = false; }
   }
 
   function readAsBase64(file) {
@@ -348,7 +406,7 @@
     if (btn) { btn.disabled = true; btn.textContent = '⏳ جارٍ النشر…'; }
     try {
       const r = await api('/api/status/publish', body);
-      toast('✅ نُشرت الحالة إلى ' + (r.recipients || 0) + ' مستلم');
+      toast('✅ نُشرت الحالة · ' + (r.scope || 'حسب خصوصية الحالة') + (r.excluded ? ' (' + r.recipients + ' مستثنى)' : ''));
       pickedFile = null;
       S.loaded = false;
       await load(true);

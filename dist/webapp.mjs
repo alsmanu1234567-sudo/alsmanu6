@@ -191,6 +191,14 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
   // داخل المعالج ⇒ 404/بلا استجابة ⇒ window.StatusUI غير معرّف ⇒ «جارٍ تحميل الحالات…» للأبد.
   app.get('/status-web.js',(_req,res)=>{ servePublicJs(res, 'status-web.js'); });
   app.get('/api/status/overview',guard(async uid=>statusWeb().overview(uid)));
+  // [STATUS-PRIVACY v8.95.4] 🌍 واتساب لا يسمح باختيار أفراد لكل حالة — المتغيّر هو
+  // خصوصية الحالة في الحساب. نقرأها ونغيّرها من هنا بدل واجهة «جمهور» وهمية.
+  app.get('/api/status/privacy',guard(async uid=>statusWeb().privacy(uid)));
+  app.post('/api/status/privacy',parseJson,guard(async(uid,req)=>{
+    const svc = statusWeb();
+    if (typeof svc.setPrivacy !== 'function') throw Error('قسم الحالات لا يدعم تغيير الخصوصية في هذه النسخة');
+    return svc.setPrivacy(uid, { mode: req.body?.mode, excludeJids: req.body?.excludeJids });
+  }));
   app.post('/api/status/audience',parseJson,guard(async(uid,req)=>statusWeb().saveAudience(uid,req.body?.jids)));
   app.post('/api/status/publish',parseJson,guard(async(uid,req)=>statusWeb().publishWeb(uid,req.body)));
 
