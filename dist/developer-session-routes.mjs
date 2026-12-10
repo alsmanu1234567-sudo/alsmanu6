@@ -26,6 +26,9 @@ export function createSessionRoutes({
   getUserSessions,          // (uid) => [{ key, dir, phone }]
   reconnect,                // async (uid, phone) => void
   quarantineSession,        // async (uid, sessionKey) => void  (اختياري)
+  // [v8.98.5] 📤 الإرسال إلى تلجرام — «أعمل تصدير فيصدرها ويبعتها للمستخدم في تلجرام»
+  // بدون هذه الدالة يعيد المسار base64 للمتصفح فقط، ولا يصل شيء لتلجرام إطلاقاً.
+  sendToTelegram,           // async (chatId, zipBuffer, filename) => { ok, error }
   clock = Date.now,
 } = {}) {
   const backupsDir = join(backupsRoot, "sessions");
@@ -96,6 +99,24 @@ export function createSessionRoutes({
       if (keepOnDisk) {
         onDisk = Vault.saveBackupToDisk(backupsRoot, built.zip, { sessionKey: target.key, phone: built.inspect.phone });
       }
+
+      // ── [v8.98.5] 📤 أرسل الملف إلى تلجرام فوراً ──────────────────────────
+      // الطلب: «في الويب آب في قسم الربط عاوز لم اعمل تصدير يصدرها ويبعتها
+      // للمستخدم في تلجرام». قبل هذا السطر كان الملف يبقى base64 في المتصفح
+      // ولا يصل تلجرام أبداً — عطل صامت آخر.
+      const filename = `wa-${built.inspect.phone || "session"}-${safeName(new Date(clock()).toISOString().slice(0, 19))}.zip`;
+      let telegram = { attempted: false, ok: false, error: null };
+      if (req.body?.sendToTelegram !== false) {
+        const chatId = String(req.body?.chatId || uid || "");
+        if (!chatId) {
+          telegram = { attempted: true, ok: false, error: "لا معرّف تلجرام (chatId/uid) — لم يُرسل الملف" };
+        } else if (typeof sendToTelegram !== "function") {
+          telegram = { attempted: true, ok: false, error: "قناة تلجرام غير موصولة في هذا الإصدار" };
+        } else {
+          telegram = { attempted: true, ...(await sendToTelegram(chatId, built.zip, filename)) };
+        }
+      }
+
       return {
         ok: true,
         phone: built.inspect.phone,
@@ -110,8 +131,13 @@ export function createSessionRoutes({
           problems: built.inspect.problems,
         },
         savedOnDisk: onDisk ? { file: onDisk.file.split("/").pop(), dir: onDisk.dir, valid: onDisk.ok, problems: onDisk.problems } : null,
-        // البيانات للتDownload في المتصفح
-        filename: `wa-${built.inspect.phone || "session"}-${safeName(new Date(clock()).toISOString().slice(0, 19))}.zip`,
+        // [v8.98.5] نتيجة الإرسال إلى تلجرام — لا صمت: نجاح أو سبب صريح
+        telegram,
+        telegramNotice: telegram.attempted
+          ? (telegram.ok ? `✅ أُرسل الملف إلى تلجرام (${filename})` : `⚠️ لم يُرسل إلى تلجرام: ${telegram.error}`)
+          : "تم تخطّي الإرسال إلى تلجرام بناءً على الطلب.",
+        // البيانات للتنزيل في المتصفح
+        filename,
         dataBase64: built.zip.toString("base64"),
         /** نسخه يدوياً إلى مجلد `bin/libraries` أو أي مكان خارج البوت */
         copyHint: `cp '${onDisk?.file || ""}' <مجلد-خارجي>/`,

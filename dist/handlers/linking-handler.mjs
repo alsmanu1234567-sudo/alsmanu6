@@ -41,7 +41,28 @@ export async function handleCallback(bot, query) {
   const userId = String(query.from.id);
 
   // [FIX-NUMPICK] numsel_/numpage_ أزرار قائمة الأرقام في /start لم تكن موجّهة لأي معالج
-  if (data === 'menu_connect' || data.startsWith('connect_') || data.startsWith('disconnect_') || data.startsWith('numsel_') || data.startsWith('numpage_')) {
+  // ── [v8.98.5] 🔴 سبب «أضغط تصدير الجلسة فلا يحدث شي» — العطل الرابع والأخير ──
+  //
+  // الشرط هنا كان: menu_connect | connect_* | disconnect_* | numsel_* | numpage_*
+  // و`session_export` / `session_import` **ليست في أيٍّ منها**.
+  //
+  // والنتيجة: تُرجع الدالة false ⇒ يستمر registry.dispatchCallback إلى المعالجات
+  // التالية (security, developer, numbers, …) وكلها تُرجع false ⇒ ينتهي التوجيه
+  // بلا أن يستدعي `handleLinkingCallback` إطلاقاً ⇒ **لا رسالة، لا ملف، لا خطأ**.
+  // وهذا يفسّر بدقة ما يراه المستخدم: نقرة تُحدث وميضاً ثم صمتاً تاماً.
+  //
+  // الإصلاح: أدرج أزرار الجلسة في نفس الشرط، فتُوجَّه للدالة التي تعالجها فعلاً
+  // (`session_export` ⇒ exportSessionFile، `session_import` ⇒ awaiting_session_import).
+  const _LINK_CB = [
+    'menu_connect', 'connect_', 'disconnect_', 'numsel_', 'numpage_',
+    'session_export', 'session_import',   // [v8.98.5]
+    'connect_clean_restart', 'connect_clean_schedule', 'connect_pause_msgs',
+  ];
+  if (
+    data === 'menu_connect' ||
+    data === 'session_export' || data === 'session_import' ||
+    _LINK_CB.slice(1).some((p) => data.startsWith(p))
+  ) {
     await _deps.handleLinkingCallback(bot, chatId, userId, data);
     return true;
   }

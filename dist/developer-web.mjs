@@ -224,6 +224,8 @@ export function createDeveloperWeb({developerId,github,ai,texts,stats,sites,admi
       .map(d=>{const m=String(d).match(/(\d{8,})$/);return {key:d,dir:_joinSess(root,d),phone:m?m[1]:''}});
     },
     reconnect:sessionVault.reconnect,
+    // [v8.98.5] 📤 جسر تلجرام — التصدير من الويب يجب أن يُرسل الملف للمستخدم
+    sendToTelegram:sessionVault.sendToTelegram,
    });
    routes.register(app,{auth,guarded});
   }catch(e){try{console.error('[SESSION-VAULT] تعذّر تسجيل المسارات:',e?.message||e)}catch{}}
