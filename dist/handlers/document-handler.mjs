@@ -22,25 +22,70 @@ export async function handleDocument(bot2, msg2) {
   const { getState: _gsD, clearState: _clr } = await Promise.resolve().then(_getState);
   const _dst = _gsD(_uid);
 
-  // [SESSION-FILE] أي ملف ZIP يُرسل للبوت يُفحص كجلسة واتساب ويُستورد إن احتوى creds.json
+  // [SESSION-FILE v8.98.3] 🔴 سبب «أرفع ملف الجلسة فلا يحدث شيء»:
+  //   الشرط كان `\.zip$` فقط على اسم الملف. وتلجرام:
+  //     • قد يرسل المستند بلا `file_name` أصلاً
+  //     • أو يسمّي الملف بامتداد آخر (.session / .bin / بلا امتداد)
+  //     • أو يعطي اسماً بحروف كبيرة (.ZIP)
+  //   فكان الملف يُتجاهل **بصمت تام** — الكود يمرّ إلى معالجات أخرى ولا شيء.
+  //
+  //   الآن: نفحص المحتوى لا الاسم. كل مستند يُجرَّب كأرشيف جلسة، وإن لم يكن
+  //   أرشيفاً صالحاً نُبلّغ بوضوح بدل الصمت.
   const _fileName = String(msg2.document?.file_name || "");
-  if (/\.zip$/i.test(_fileName) && typeof _deps?._sessionImport === "function") {
-    if ((msg2.document.file_size || 0) > 24 * 1024 * 1024) {
-      await bot2.sendMessage(msg2.chat.id, "❌ حجم الملف يتجاوز 24 ميغابايت.");
-      return;
-    }
+  const _mime = String(msg2.document?.mime_type || "");
+  const _size = Number(msg2.document?.file_size || 0);
+  const _looksLikeZipName = /\.(zip|session|bin|dat)$/i.test(_fileName);
+  const _looksLikeZipMime = /zip|octet-stream|x-zip/i.test(_mime);
+  const _canImport = typeof _deps?._sessionImport === "function";
+  // حالة انتظار استيراد صريحة من زر «استيراد جلسة»
+  const _awaitingImport = _dst.state === "awaiting_session_import";
+  const _maybeSession = _canImport && (_awaitingImport || _looksLikeZipName || _looksLikeZipMime || !_fileName);
+
+  if (_maybeSession && _size <= 24 * 1024 * 1024) {
+    let buffer = null;
     try {
       const url = await bot2.getFileLink(msg2.document.file_id);
       const response = await fetch(url, { signal: AbortSignal.timeout(60000) });
-      if (!response.ok) throw Error("تعذر تحميل الملف");
-      const buffer = Buffer.from(await response.arrayBuffer());
-      if (buffer.length > 24 * 1024 * 1024) throw Error("الملف أكبر من الحد");
-      await _deps._sessionImport(bot2, msg2, buffer);
-      return;
+      if (!response.ok) throw Error("تعذر تحميل الملف من تلجرام");
+      buffer = Buffer.from(await response.arrayBuffer());
+      if (buffer.length > 24 * 1024 * 1024) throw Error("الملف أكبر من 24 ميغابايت");
     } catch (error) {
-      await bot2.sendMessage(msg2.chat.id, "❌ تعذر استيراد الجلسة: " + String(error?.message || error).slice(0, 160));
+      // فشل التنزيل وحده — نُبلّغ فقط إن كان الملف مرشّحاً واضحاً
+      if (_awaitingImport || _looksLikeZipName || _looksLikeZipMime) {
+        await bot2.sendMessage(msg2.chat.id, "❌ تعذر تحميل الملف: " + String(error?.message || error).slice(0, 160));
+        return;
+      }
+      buffer = null;
+    }
+
+    if (buffer && buffer.length >= 4) {
+      // توقيع ZIP: PK\x03\x04 (أو PK\x05\x06 لملف فارغ)
+      const _isZipMagic = buffer[0] === 0x50 && buffer[1] === 0x4b;
+      if (_isZipMagic) {
+        try {
+          await _deps._sessionImport(bot2, msg2, buffer);
+          return;
+        } catch (error) {
+          await bot2.sendMessage(msg2.chat.id, "❌ تعذر استيراد الجلسة: " + String(error?.message || error).slice(0, 160));
+          return;
+        }
+      }
+      // ليس ZIP — إن كنا ننتظر استيراداً صريحاً، أخبره بوضوح
+      if (_awaitingImport) {
+        await bot2.sendMessage(
+          msg2.chat.id,
+          "❌ هذا الملف ليس أرشيف جلسة.\n\nالمطلوب ملف ZIP الذي صدّره البوت (يبدأ بحرفَي PK).\nأرسله كـ«ملف» لا كصورة.",
+        );
+        return;
+      }
+    }
+    if (_awaitingImport) {
+      await bot2.sendMessage(msg2.chat.id, "❌ لم أستطع قراءة الملف. أرسله كـ«ملف» (.zip) الذي صدّره البوت.").catch(() => { });
       return;
     }
+  } else if (_awaitingImport && _size > 24 * 1024 * 1024) {
+    await bot2.sendMessage(msg2.chat.id, "❌ حجم الملف يتجاوز 24 ميغابايت.");
+    return;
   }
 
   if (_dst.state === 'awaiting_god_exec') {

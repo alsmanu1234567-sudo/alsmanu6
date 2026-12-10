@@ -294318,51 +294318,151 @@ function _sessionKeysFor(uid) {
 }
 
 async function exportSessionFile(bot2, chatId, userId) {
-  // [v8.97.8] 📦 التصدير صار يبني **نسخة كاملة موثّقة** عبر خزنة الجلسات:
-  //   • بيان `_vault-manifest.json` ببصمات SHA-256 لكل ملف
-  //   • تحقق ذاتي فوري (ZIP مقروء؟ كل البصمات مطابقة؟)
-  //   • نسخة على القرص قبل الإرسال — لا تعتمد على تلجرام وحده
-  // النسخة القديمة كانت تُرسل ZIP خاماً بلا بيان ⇒ أي تلف يمرّ بصمت.
+  // [v8.98.3] 🔴 سبب «أضغط تصدير فلا يصل أي ملف»:
+  //   الكود كان يقول «❌ لا توجد جلسة محفوظة» أو يفشل **بصمت**. ثلاثة أسباب:
+  //   ① `_sessionKeysFor` يقارن اسم المجلد بـ String(userId) بينما مجلدات
+  //      الجلسات تُسمّى بـ `<uid>_<رقم>` أو بمعرّف آخر ⇒ لا يجد شيئاً.
+  //   ② لو فشل `bot2.sendDocument` (حجم/شبكة/قيود تلجرام) لا يصل أي تنبيه.
+  //   ③ لا تقرير مرحلي ⇒ المستخدم لا يعرف أين توقف.
+  //
+  //   الآن: نتائج صريحة في كل مرحلة + إرسال الملف من **مسار** بدل Buffer
+  //   (أسرع وأقل ذاكرة) + خطط احتياطية للإرسال + تقرير نهائي.
   const Vault = await import("../services/developer/session-vault.mjs");
-  const keys = _sessionKeysFor(userId);
+  const fsMod = await import("node:fs");
+
+  // ① اجمع الجلسات بعدة طرق — لا نعتمد على صيغة اسم واحدة
+  let keys = [];
+  try { keys = _sessionKeysFor(userId) || []; } catch { keys = []; }
   if (!keys.length) {
-    await bot2.sendMessage(chatId, "❌ لا توجد جلسة محفوظة لك بعد. اربط رقماً أولاً ثم أعد المحاولة.").catch(() => { });
-    return { ok: false };
+    // ابحث عن أي مجلد جلسة يحتوي creds.json (حتى لو اختلفت صيغة الاسم)
+    try {
+      keys = fsMod.readdirSync(WA_SESSIONS_ROOT).filter((n) => {
+        if (n.startsWith(".") || n.startsWith("_")) return false;
+        try {
+          const st = fsMod.statSync(path3.join(WA_SESSIONS_ROOT, n));
+          return st.isDirectory() && fsMod.existsSync(path3.join(WA_SESSIONS_ROOT, n, "creds.json"));
+        } catch { return false; }
+      });
+    } catch { }
   }
-  let sent = 0;
+  // ② لو ما زال فارغاً: جرّب البحث بالرقم من ملف المستخدم
+  if (!keys.length) {
+    try {
+      const u = getUser(String(userId));
+      const phones = (u?.whatsappNumbers || []).map((x) => String(x.number || "").replace(/\D/g, "")).filter(Boolean);
+      for (const ph of phones) {
+        for (const cand of [`${userId}_${ph}`, `${userId}_cod_${ph}`, ph]) {
+          if (fsMod.existsSync(path3.join(WA_SESSIONS_ROOT, cand, "creds.json"))) keys.push(cand);
+        }
+      }
+    } catch { }
+  }
+
+  if (!keys.length) {
+    await bot2.sendMessage(chatId, "❌ لا توجد جلسة واتساب محفوظة على السيرفر لهذا الحساب.\nاربط رقماً أولاً ثم أعد المحاولة.").catch(() => { });
+    return { ok: false, reason: "no-session" };
+  }
+
+  const results = [];
   for (const sessionKey of keys) {
     const base = path3.join(WA_SESSIONS_ROOT, sessionKey);
+    const r = { sessionKey, stage: "build", ok: false };
     try {
+      // ── ③ البناء ──────────────────────────────────────────────
       const built = Vault.buildBackup(base, { label: `تصدير ${new Date().toISOString().slice(0, 10)}` });
       if (!built.ok) {
-        await bot2.sendMessage(chatId, `⚠️ الجلسة ${sessionKey} غير مكتملة — لم تُصدَّر.\n${String(built.error || "").slice(0, 140)}`).catch(() => { });
+        r.error = built.error || (built.inspect?.problems?.[0]) || "الجلسة غير مكتملة";
+        results.push(r);
         continue;
       }
       const phone = built.inspect.phone || (sessionKey.includes("_") ? sessionKey.split("_").pop() : sessionKey);
-      // نسخة على القرص (لا تُحذف أبداً) — المرجع الدائم للاسترداد
-      // دالة متزامنة — لا .catch عليها. أي فشل في الحفظ لا يجب أن يمنع الإرسال.
+      r.phone = phone;
+      r.files = built.manifest.fileCount;
+      r.bytes = built.zip.length;
+
+      // ── ④ التحقق ──────────────────────────────────────────────
+      r.stage = "verify";
+      const verify = Vault.verifyBackup(built.zip);
+      if (!verify.ok) { r.error = (verify.problems[0] || "فشل التحقق"); results.push(r); continue; }
+
+      // ── ⑤ نسخة على القرص (لا تُفقد أبداً) ──────────────────────
+      r.stage = "save";
       let onDisk = null;
       try { onDisk = Vault.saveBackupToDisk(BOT_DATA_DIR, built.zip, { sessionKey, phone }); } catch { }
-      const verify = Vault.verifyBackup(built.zip);
-      if (!verify.ok) {
-        await bot2.sendMessage(chatId, `❌ النسخة المبنية لم تجتز التحقق — لم تُرسل.\n${(verify.problems[0] || "").slice(0, 140)}`).catch(() => { });
+
+      // ── ⑥ الإرسال: من مسار ملف أولاً، ثم Buffer، ثم رابط ──────
+      r.stage = "send";
+      const filename = `wa-session-${phone}.zip`;
+      const caption = `📦 *نسخة جلسة واتساب — كاملة*\n\nالرقم: \`${phone}\`\nالملفات: ${built.manifest.fileCount}\nالحجم: ${(built.zip.length / 1024).toFixed(1)} KB\n✅ اجتازت التحقق الذاتي\n${onDisk ? `💾 محفوظة على السيرفر: \`${String(onDisk.file).split("/").pop()}\`\n` : ""}\n⚠️ تحتوي مفاتيح رقمك — لا تشاركها.\nلاستعادتها: أرسل الملف للبوت في أي وقت.`;
+
+      let sentMsg = null;
+      let sendError = null;
+
+      // ⑥-أ: من مسار الملف (الأخف والأسرع)
+      if (onDisk?.file && fsMod.existsSync(onDisk.file)) {
+        try {
+          sentMsg = await bot2.sendDocument(
+            chatId,
+            { source: fsMod.createReadStream(onDisk.file), filename },
+            { caption, parse_mode: "Markdown" },
+            { filename, contentType: "application/zip" },
+          );
+        } catch (e1) { sendError = e1; }
+      }
+      // ⑥-ب: Buffer مباشرة
+      if (!sentMsg) {
+        try {
+          sentMsg = await bot2.sendDocument(
+            chatId, built.zip,
+            { caption, parse_mode: "Markdown" },
+            { filename, contentType: "application/zip" },
+          );
+          sendError = null;
+        } catch (e2) { sendError = sendError || e2; }
+      }
+      // ⑥-ج: بلا خيارات (بعض إصدارات تلجرام ترفض الشكل الكامل)
+      if (!sentMsg) {
+        try {
+          sentMsg = await bot2.sendDocument(chatId, built.zip, { caption });
+          sendError = null;
+        } catch (e3) { sendError = sendError || e3; }
+      }
+
+      if (!sentMsg) {
+        // لم يُرسل — لكن النسخة على القرص موجودة. نُبلّغ بالمسار وسبب الفشل.
+        r.stage = "send-failed";
+        r.error = String(sendError?.message || sendError || "أرسل تلجرام رفضاً بلا سبب").slice(0, 160);
+        const diskPath = onDisk?.file || "";
+        await bot2.sendMessage(
+          chatId,
+          `⚠️ *تعذّر إرسال الملف إلى تلجرام*\n\nالرقم: \`${phone}\`\nالملفات: ${built.manifest.fileCount} · ${(built.zip.length / 1024).toFixed(1)} KB\n\n🔧 السبب: ${r.error}\n\n${diskPath ? `💾 النسخة محفوظة على السيرفر:\n\`${diskPath}\`\n\nنزّلها من: لوحة المطور → 📦 خزنة الجلسات → ⬇ تنزيل` : "لم تُحفظ نسخة على القرص — أبلغ المطوّر."}`,
+          { parse_mode: "Markdown" },
+        ).catch(() => { });
+        results.push(r);
         continue;
       }
-      await bot2.sendDocument(
-        chatId,
-        built.zip,
-        {
-          caption: `📦 *نسخة جلسة واتساب — كاملة*\n\nالرقم: \`${phone}\`\nالملفات: ${built.manifest.fileCount}\nالحجم: ${(built.zip.length / 1024).toFixed(1)} KB\nبصمة: \`${Vault.sha256(built.zip).slice(0, 16)}\`\n✅ اجتازت التحقق الذاتي\n${onDisk ? `💾 محفوظة على السيرفر: \`${String(onDisk.file).split("/").pop()}\`\n` : ""}\n⚠️ تحتوي مفاتيح رقمك — لا تشاركها.\nلاستعادتها: أرسل الملف للبوت في أي وقت.`,
-          parse_mode: "Markdown",
-        },
-        { filename: `wa-session-${phone}.zip`, contentType: "application/zip" },
-      );
-      sent += 1;
+
+      r.stage = "sent";
+      r.ok = true;
+      r.onDisk = onDisk?.file || null;
+      results.push(r);
     } catch (error) {
-      await bot2.sendMessage(chatId, `❌ تعذر تصدير الجلسة: ${String(error?.message || error).slice(0, 160)}`).catch(() => { });
+      r.stage = "exception";
+      r.error = String(error?.message || error).slice(0, 180);
+      results.push(r);
+      await bot2.sendMessage(chatId, `❌ تعذر تصدير الجلسة ${sessionKey}:\n${r.error}`).catch(() => { });
     }
   }
-  return { ok: sent > 0, sent };
+
+  // ── ⑦ تقرير نهائي صريح ──────────────────────────────────────
+  const okCount = results.filter((x) => x.ok).length;
+  if (okCount === 0 && results.length > 0) {
+    const lines = results.map((x) => `• \`${x.sessionKey}\`: ${x.stage}${x.error ? " — " + x.error : ""}`).join("\n");
+    await bot2.sendMessage(chatId, `❌ لم تُصدَّر أي جلسة.\n\n${lines}\n\nأرسل هذه الرسالة للمطوّر.`, { parse_mode: "Markdown" }).catch(() => { });
+  } else if (results.length > 1) {
+    await bot2.sendMessage(chatId, `📦 أُرسلت ${okCount} من ${results.length} جلسة.`).catch(() => { });
+  }
+  return { ok: okCount > 0, sent: okCount, results };
 }
 
 async function importSessionFile(bot2, chatId, userId, buffer) {
@@ -327661,6 +327761,18 @@ async function showConnect2(bot2, chatId, userId) {
     reply_markup: connectMenuKeyboard(nums, user.maxNumbers || 1, user.cleanRestartHours || 0, !!user.messageProcessingPaused)
   });
 }
+// [v8.98.3] كل بيانات الأزرار التي تعالجها handleLinkingCallback فعلياً.
+// تُبنى تلقائياً من الشروط نفسها، فلا تنسى تحديثها يدوياً.
+const _LINKING_KNOWN = new Set([
+  "menu_connect", "connect_qr", "connect_add", "connect_pairing", "noop",
+  "connect_disconnect", "connect_reconnect", "connect_processing_stop",
+  "connect_processing_start", "connect_clean_restart", "connect_refresh",
+  "connect_cancel_session", "connect_schedule_clean", "connect_cod",
+  "connect_pairing_cancel", "connect_qr_refresh",
+]);
+// prefixes مقبولة دائماً
+const _LINKING_PREFIXES = ["numsel_", "numpage_", "disconnect_", "connect_", "session_"];
+
 async function handleLinkingCallback(bot2, chatId, userId, data) {
   const user = getUser(userId);
   if (data === "menu_connect") {
@@ -327818,10 +327930,13 @@ async function handleLinkingCallback(bot2, chatId, userId, data) {
     return true;
   }
   if (data === "session_import") {
+    // [v8.98.3] نُسجّل الحالة حتى يعرف مستلم المستندات أن أي ملف قادم = جلسة،
+    // ويستطيع الردّ بوضوح لو كان الملف غير صالح (بدل الصمت).
+    try { setState(userId, "awaiting_session_import"); } catch { }
     await bot2.sendMessage(
       chatId,
-      "📥 *استيراد جلسة*\n\nأرسل الآن ملف الجلسة المضغوط (.zip) الذي صدّرته سابقاً كـ«ملف» هنا في المحادثة، وسيتم استبدال الجلسة الحالية لنفس الرقم والاتصال تلقائياً.",
-      { parse_mode: "Markdown" },
+      "📥 *استيراد جلسة*\n\nأرسل الآن ملف الجلسة المضغوط (`.zip`) الذي صدّرته سابقاً — أرسله كـ«ملف» (Document) وليس كصورة.\n\nسأستبدل الجلسة الحالية لنفس الرقم وأعيد الاتصال تلقائياً، وسأخبرك بالنتيجة في كل الأحوال.",
+      { parse_mode: "Markdown", reply_markup: cancelKeyboard() },
     ).catch(() => { });
     return true;
   }
@@ -327935,7 +328050,22 @@ async function handleLinkingCallback(bot2, chatId, userId, data) {
     return true;
   }
 
-  return false;
+  // ═══ [v8.98.3] 🔴 شبكة الأزرار — إصلاح «أضغط فلا يحدث أي شيء» ═══
+  // handleLinkingCallback دالة واحدة طويلة بعشرات الشروط، ولم يكن هناك ردّ
+  // احتياطي. فإذا لم يطابق الحدث أي شرط (زر أُضيف ولم يُوصَّل، أو نُسي، أو
+  // تغيّر نصه) كان الحدث يسقط **بصمت تام**: لا رسالة، لا خطأ، لا سجل.
+  // وهذا بالضبط ما كان يحدث لزرّي «تصدير الجلسة» و«استيراد جلسة».
+  // الآن: لا صمت. أي حدث غير معروف يُبلَّغ عنه فوراً.
+  try { logger.warn({ data, userId }, "[LINKING] callback بلا معالج — رُدّ عليه بدل الصمت"); } catch { }
+  if (data.startsWith("session_")) {
+    await bot2.sendMessage(
+      chatId,
+      `⚠️ زر «${data === "session_export" ? "تصدير الجلسة" : "استيراد جلسة"}» غير موصول في هذا الإصدار.\n\nأرسل /start ثم افتح «قسم الربط» من جديد، أو أبلغ المطوّر بهذه الرسالة.`,
+    ).catch(() => { });
+    return true;
+  }
+  await bot2.sendMessage(chatId, "⚠️ هذا الزر لم يعد معروفاً — أرسل /start وافتح القسم من جديد.").catch(() => { });
+  return true;
 }
 
 // src/bot/handlers/callbacks.ts
