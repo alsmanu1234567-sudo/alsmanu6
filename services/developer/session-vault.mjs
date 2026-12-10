@@ -131,14 +131,52 @@ export function buildBackup(dir, { label = "" } = {}) {
   if (!inspect.hasCreds) {
     return { ok: false, error: inspect.problems[0] || "ليست جلسة واتساب", inspect };
   }
-  const files = listSessionFiles(dir, { skipStaging: true });
+  // [v8.98.4] 🔴 سبب «أضغط تصدير فلا يصلني ملف»: سباق مع البوت الحيّ.
+  //
+  // الجلسة التي تُصدَّر هي جلسة **قيد الاستخدام**. وBaileys يحذف ملفات
+  // `pre-key-*.json` المستهلكة باستمرار. فبين `listSessionFiles` (يقرأ الأسماء)
+  // و`readFileSync` بضعة أسطر لاحقاً، يكون الملف قد اختفى ⇒ ENOENT ⇒
+  // buildBackup كله يفشل ⇒ **لا ملف إطلاقاً**. قياس حقيقي على السيرفر:
+  // 15,489 ملفاً، وفشل عند `pre-key-60.json` بعد 5.1 ثانية.
+  //
+  // الإصلاح: الملف الذي يختفي **بين الفحص والقراءة** لا يُسقِط النسخة.
+  // - جولة أولى: نقرأ كل ما هو موجود الآن
+  // - جولة ثانية: نُعيد المحاولة للملفات التي اختفت (قد تكون أُعيد توليدها)
+  // - وأي ملف يبقى مفقوداً: يُسجَّل في `skipped`، ويُذكر في البيان
+  // النتيجة: نفس الملفات التي يحتاجها واتساب فعلاً، وبلا فشل كاذب.
+  const listed = listSessionFiles(dir, { skipStaging: true });
+  const readOk = new Map();   // rel → Buffer
+  const skipped = [];
+  let pending = listed;
+
+  for (let round = 0; round < 2 && pending.length; round++) {
+    const again = [];
+    for (const f of pending) {
+      let data;
+      try { data = readFileSync(f.full); } catch (e) {
+        if (e?.code === "ENOENT") { again.push(f); continue; }
+        // خطأ حقيقي (صلاحيات/قرص) — هذا يستحق الإبلاغ لا التجاهل
+        return { ok: false, error: `تعذّر قراءة ${f.rel}: ${e?.message || e}`, inspect };
+      }
+      readOk.set(f.rel, data);
+    }
+    if (!again.length) { pending = []; break; }
+    pending = again;
+    if (round === 0) {
+      // انتظار قصير جداً: ملفات pre-key تُكتب ذرّياً، فقد تعود في اللحظة التالية
+      try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 120); } catch { }
+      // أعِد قراءة الأسماء — قد تكون الملفات أُعيد إنشاؤها
+      pending = pending.filter((f) => existsSync(f.full));
+    }
+  }
+  for (const f of pending) skipped.push(f.rel);
+
+  const files = listed;
   const entries = [];
   const manifestFiles = [];
   for (const f of files) {
-    let data;
-    try { data = readFileSync(f.full); } catch (e) {
-      return { ok: false, error: `تعذّر قراءة ${f.rel}: ${e?.message || e}`, inspect };
-    }
+    const data = readOk.get(f.rel);
+    if (!data) continue;
     entries.push({ name: f.rel, data });
     manifestFiles.push({ name: f.rel, size: data.length, sha256: sha256(data) });
   }
@@ -153,6 +191,7 @@ export function buildBackup(dir, { label = "" } = {}) {
     inspect: { counts: inspect.counts, problems: inspect.problems },
     files: manifestFiles,
   };
+  if (skipped.length) manifest.skipped = skipped;   // ملفات اختفت أثناء البناء (لا تُبطل النسخة)
   entries.push({ name: MANIFEST_NAME, data: Buffer.from(JSON.stringify(manifest, null, 2), "utf8") });
   const zip = createZip(entries);
 
