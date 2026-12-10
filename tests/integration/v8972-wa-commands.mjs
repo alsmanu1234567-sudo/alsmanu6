@@ -63,10 +63,12 @@ test("⑦ لا تُقطع الجلسة تلقائياً بسبب الصمت (ق�
   assert.doesNotMatch(block, /onSocketSilent\(\)/, "يقطع الجلسة عند الصمت — خطر");
 });
 
-test("⑧ حرس المجموعات يقبل notify فقط (لا append)", () => {
-  // كان يعالج دفعات append الضخمة (24 حدثاً/ثانية) بلا فائدة
+test("⑧ حرس المجموعات يصفي append لكن لا يرفضه كلياً", () => {
+  // التصحيح (v8.97.7): الرفض الكامل لـ append كان يُعطّل أوامر المالك.
+  // القاعدة الصحيحة: notify = الكل · append = fromMe فقط
   assert.match(guard, /const _evType = event\?\.type \|\| "notify";/);
-  assert.match(guard, /if \(_evType !== "notify"\) return;/);
+  assert.match(guard, /_hasOwn = _msgs\.some/);
+  assert.doesNotMatch(guard, /if \(_evType !== "notify"\) return;/, "رفض كلي => خطأ");
 });
 
 test("⑨ أمر .فحص للتشخيص الذاتي من داخل واتساب", () => {
@@ -100,4 +102,19 @@ test("⑫ رسالة المالك بوسم append تُنفَّذ (الجذر ا�
 test("⑬ append من شخص آخر لا يُنفَّذ (حماية)", () => {
   // يجب ألا يُقبل كل append — فقط fromMe
   assert.match(pipe, /m\?\.key\?\.fromMe === true/, "الشرط لا يقيّد on fromMe");
+});
+
+test("⑭ group-guard يقبل append من المالك (تصحيح خطأ v8.97.3)", () => {
+  // كنت كتبت «أوامر المالك دائماً notify» — غير صحيح
+  assert.doesNotMatch(guard, /if \(_evType !== "notify"\) return;/,
+    "ما زال يرفض كل append — سيُعطّل أوامر المالك");
+  assert.match(guard, /_hasOwn = _msgs\.some/);
+  assert.match(guard, /if \(_evType !== "notify" && !_hasOwn\) return;/);
+  assert.match(guard, /message\?\.key\?\.fromMe !== true\) continue;/);
+});
+
+test("⑮ منع تنفيذ الأمر مرتين عند إعادة إرسال الحدث", () => {
+  // commands تجاوزت received بـ131% ⇒ واتساب يعيد الأحداث после إعادة الربط
+  assert.match(guard, /_recentCommands/);
+  assert.match(guard, /10 \* 60 \* 1000/);
 });

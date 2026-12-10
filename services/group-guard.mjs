@@ -2444,6 +2444,9 @@ async function runDailyReports() {
 const attached = new WeakMap();
 const guardListeners = new WeakMap(); // sock -> Map(userId -> [[event, listener]])
 
+/** [v8.97.7] ذاكرة أوامر نُفِّذت حديثاً — منع التكرار عند إعادة إرسال الأحداث */
+const _recentCommands = new Map();
+
 export function attachGroupGuard({ userId, sock, logger }) {
   if (!sock?.ev?.on) return;
   const existing = attached.get(sock) || new Set();
@@ -2460,15 +2463,22 @@ export function attachGroupGuard({ userId, sock, logger }) {
   byUser.set(String(userId), listeners);
   guardListeners.set(sock, byUser);
 
-  // [v8.97.3] 🎯 حرس المجموعات كان يستقبل **كل** أحداث upsert بلا تصفية النوع،
-  // ومنها دفعات `append` الضخمة (مزامنة التاريخ: 24 حدثاً في ثانية واحدة هنا).
-  // النتيجة: معالجة ثقيلة بلا فائدة (استخراج نص/تفاعل/إشراف) على رسائل **قديمة**،
-  // بينما الأوامر الحقيقية تأتي في `notify`. وفوق ذلك، رسائل append بلا message
-  // تُشغل مسارات لا معنى لها. نقبل notify فقط — أوامر المالك دائماً notify.
+  // [v8.97.7] ⚠️ تصحيح مهم — كنتُ مخطئاً في v8.97.3:
+  // كتبت هنا «أوامر المالك دائماً notify» ورفضت كل `append`. هذا غير صحيح:
+  // واتساب يوسم رسائل المالك الجديدة (خصوصاً بعد إعادة الربط أو من الجهاز
+  // المرتبط) بـ `append` أيضاً. والنتيجة كانت **أسوأ** من الأصل:
+  //   • msg-pipeline (بعد v8.97.6) صار يوجّه أوامر المالك (commands=71 ✅)
+  //   • group-guard هنا يرفضها (`append`) ⇒ لا ردّ ولا تنفيذ ⇒ «البوت يرسل ولا يستلم»
+  // القاعدة الصحيحة: `notify` (كل الرسائل) + `append` **بشرط fromMe** فقط.
+  // هذا يمنع المعالجة الثقيلة لتاريخ المحادثات القديم، ويُبقي أوامرك تعمل.
   on("messages.upsert", (event) => {
     const _evType = event?.type || "notify";
-    if (_evType !== "notify") return;
-    for (const message of event?.messages || []) {
+    const _msgs = event?.messages || [];
+    const _hasOwn = _msgs.some((m) => m?.key?.fromMe === true);
+    if (_evType !== "notify" && !_hasOwn) return;
+    for (const message of _msgs) {
+      // في دفعات append نقبل ما صدر من حساب البوت فقط
+      if (_evType !== "notify" && message?.key?.fromMe !== true) continue;
       const groupJid = message?.key?.remoteJid;
       if (!groupJid?.endsWith("@g.us")) continue;
       const msg = message.message || {};
@@ -2495,6 +2505,21 @@ export function attachGroupGuard({ userId, sock, logger }) {
             return;
           }
           if (message.key?.fromMe && text.startsWith(".")) {
+            // [v8.97.7] 🛡️ منع التنفيذ المزدوج: واتساب يعيد إرسال نفس الحدث بعد
+            // إعادة الربط (رأينا commands تتجاوز received بـ 131%). بلا حماية
+            // يُنفَّذ الأمر مرتين ⇒ حذف مضاعف/طرد مكرر. مفتاح = معرّف الرسالة.
+            const _cmdKey = `${userId}|${groupJid}|${message.key?.id || ""}`;
+            const _now = Date.now();
+            const _seen = _recentCommands.get(_cmdKey);
+            if (_seen && _now - _seen < 10 * 60 * 1000) {
+              return; // نُفِّذ خلال آخر 10 دقائق — تجاهل التكرار
+            }
+            _recentCommands.set(_cmdKey, _now);
+            if (_recentCommands.size > 500) {
+              const _cut = _now - 10 * 60 * 1000;
+              for (const [k, t] of _recentCommands) if (t < _cut) _recentCommands.delete(k);
+              if (_recentCommands.size > 800) _recentCommands.clear();
+            }
             await handleCommand({ userId, sock, message, text });
             return;
           }
