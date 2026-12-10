@@ -305238,6 +305238,36 @@ function createDevDiagService() {
     if (op === "refresh-groups") return action(uid, op, payload);
     if (op === "prune-temp") return { ok: true, result: await _devMediaStore.prune(), stats: await _devMediaStore.stats() };
     if (op === "clear-temp") { const count = await _devMediaStore.clear(uid); return { ok: true, count, stats: await _devMediaStore.stats() }; }
+    // [v8.97.5] 🎯 السبب الأرجح لـ«صفر رسائل من مجموعة معيّنة»: البوت ليس عضواً
+    // فيها أو أُزيل. القائمة تأتي من مزامنة التاريخ فلا تكفي — نقرأ الأعضاء فعلياً.
+    if (op === "check-group") {
+      const gjid = String(payload?.jid || "").trim();
+      if (!gjid.endsWith("@g.us")) return { ok: false, message: "أرسل jid مجموعة ينتهي بـ @g.us" };
+      const _r = sockResolve(uid);
+      if (!_r.sock || typeof _r.sock.groupMetadata !== "function") {
+        return { ok: false, message: "لا سوكت جاهز — أعد الربط أولاً" };
+      }
+      try {
+        const meta = await _r.sock.groupMetadata(gjid);
+        const meNum = String(_r.sock.user?.id || "").split(":")[0].split("@")[0].replace(/\D/g, "");
+        const parts = meta?.participants || [];
+        const mine = parts.find((p) => String(p?.id || "").split("@")[0].split(":")[0].replace(/\D/g, "") === meNum);
+        return {
+          ok: true,
+          found: true,
+          subject: meta?.subject || null,
+          members: parts.length,
+          botIsMember: Boolean(mine),
+          botIsAdmin: Boolean(mine && (mine.admin === "admin" || mine.admin === "superadmin")),
+          botRole: mine?.admin || (mine ? "member" : null),
+          message: mine
+            ? `البوت عضو (${mine.admin || "عضو عادي"}) — ${parts.length} عضواً`
+            : `⛔ البوت ليس عضواً في هذه المجموعة — لهذا لا تصل رسائلها إطلاقاً`,
+        };
+      } catch (e) {
+        return { ok: false, found: false, message: `تعذّر قراءة المجموعة: ${String(e?.message || e).slice(0, 160)}` };
+      }
+    }
     const jid = String(payload.jid || "").trim();
     if (!jid || !/@(?:g\.us|s\.whatsapp\.net)$/.test(jid)) throw Error("اختر محادثة WhatsApp صالحة (JID)");
     const sock = _chatLogMod.sockFor(uid, jid) || sockOf(uid);
