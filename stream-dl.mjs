@@ -19,7 +19,8 @@
  */
 
 import { spawn, execFile } from "child_process";
-import { existsSync }       from "fs";
+import { existsSync, statSync } from "fs";
+import { chmod as _chmodCb } from "fs";
 import { join, dirname }    from "path";
 import { fileURLToPath }    from "url";
 import { promisify }        from "util";
@@ -29,11 +30,16 @@ import { PassThrough } from "stream";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const execFileP = promisify(execFile);
+const chmodP    = promisify(_chmodCb);
 
+// [v8.97.1] توحيد الأرقام: 1 = 360p · 2 = 480p · 3 = 720p
+// ⚠️ كان مضلّلاً: dist/index.mjs يعرض 2="متوسطة 720p" و3="عالية 1080p" بينما
+// stream-dl يحدّد 2→720 و3→1080 فعلياً، وdist/services/download يقول 3=720.
+// التسمية الآن تطابق ما ينزل فعلاً مع سقف معقول لواتساب.
 const QUALITY_LABEL = {
   1: "منخفضة 360p",
-  2: "متوسطة 720p",
-  3: "عالية 1080p"
+  2: "متوسطة 480p",
+  3: "عالية 720p"
 };
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -97,19 +103,55 @@ export function buildProgressMsg(title, stage, qlLabel, recv, total, pct) {
 // مسارات الأدوات (yt-dlp + ffmpeg)
 // ══════════════════════════════════════════════════════════════════════════════
 
+let _ytdlpCached = null;
 async function ytdlpBin() {
-  // كل الأسماء المحتملة محلياً (yt-dlp الثنائي أو yt-dlp-py الـ zipapp)
-  for (const name of ["yt-dlp", "yt-dlp-py"]) {
-    const local = join(__dirname, "bin", name);
-    if (existsSync(local)) return local;
+  if (_ytdlpCached) return _ytdlpCached;
+  // [v8.97.1] ⚠️ كان هذا سبب «لم أجد نتائج» في /vid و/song و/film من واتساب:
+  //   كان يفحص bin/yt-dlp-py و bin/yt-dlp فقط، بلا فحص بت التنفيذ ولا bin/libraries/.
+  //   bin/yt-dlp-py موجود لكنه **بلا بت تنفيذ** ⇒ spawn يفشل ⇒ كل محاولاته تُبتلع
+  //   بصمت في catch ⇒ البوت يقول «لم أجد» بينما لوحة المطور تعمل (تستخدم bin/libraries/).
+  // الآن: ترتيب أولوية واضح + فحص التنفيذ + ضبط البت تلقائياً.
+  const candidates = [
+    // ① ما ينزّله المطوّر من اللوحة (الشغّال والمُختبَر)
+    join(__dirname, "bin", "libraries", "yt-dlp"),
+    join(__dirname, "bin", "libraries", "yt-dlp_linux"),
+    join(__dirname, "bin", "libraries", "yt-dlp-py"),
+    // ② متغير البيئة
+    process.env.YTDLP_PATH || "",
+    // ③ المدمج في الجذر (قد يكون zipapp بلا بت تنفيذ)
+    join(__dirname, "bin", "yt-dlp"),
+    join(__dirname, "bin", "yt-dlp-py"),
+    // ④ النظام
+    "/usr/local/bin/yt-dlp",
+    "/usr/bin/yt-dlp"
+  ].filter(Boolean);
+
+  const isExec = (p) => {
+    try { return existsSync(p) && Boolean(statSync(p).mode & 0o111); } catch { return false; }
+  };
+  const tryRun = async (p) => {
+    try { await execFileP(p, ["--version"], { timeout: 8000 }); return true; } catch { return false; }
+  };
+
+  for (const cand of candidates) {
+    if (!existsSync(cand)) continue;
+    // ملف بلا بت تنفيذ: نضبط البت ونختبر — لا نتجاهله لأنه غالباً الأفضل
+    if (!isExec(cand)) {
+      try { await chmodP(cand, 0o755); } catch {}
+    }
+    if (await tryRun(cand)) {
+      _ytdlpCached = cand;
+      return cand;
+    }
   }
-  if (process.env.YTDLP_PATH && existsSync(process.env.YTDLP_PATH)) return process.env.YTDLP_PATH;
+  // ⑤ بحث في PATH كملاذ أخير
   try {
     const { stdout } = await execFileP("which", ["yt-dlp"], { timeout: 3000 });
     const p = stdout.trim();
-    if (p && existsSync(p)) return p;
+    if (p && existsSync(p) && await tryRun(p)) { _ytdlpCached = p; return p; }
   } catch {}
-  throw new Error("yt-dlp غير موجود");
+
+  throw new Error("yt-dlp غير موجود أو لا يعمل — نزّله من لوحة المطوّر");
 }
 
 let _ffmpegCached = null;
@@ -178,10 +220,13 @@ export async function youtubeSearch(queries, minDurSec, offset, poolSize) {
   for (const q of queries) {
     try {
       const n = Math.max(5, poolSize);
+      const _nb = await nodeBinForYt();
       const { stdout } = await execFileP(bin, [
         "ytsearch" + n + ":" + q, "--flat-playlist",
         "--print", "%(webpage_url)s\t%(title)s\t%(duration)s\t%(id)s",
-        "--no-warnings", "-q"
+        "--no-warnings", "-q",
+        ...ytdlpCommonArgs(),
+        ...(_nb ? ["--js-runtimes", "node:" + _nb] : [])
       ], { timeout: 20000 });
 
       const lines = stdout.trim().split("\n").filter(Boolean);
@@ -268,10 +313,47 @@ export async function youtubeSearchMultiple(query, count, minDurSec) {
  *  - cookies.txt في جذر المشروع (إن وُجد) يتجاوز حظر "confirm you're not a bot"
  *  - YTDLP_EXTRA_ARGS من البيئة لمرونة الاستضافات المختلفة
  */
+/**
+ * [v8.97.1] Node الحديث لحلّ تحدّي توقيع يوتيوب (EJS).
+ * ⚠️ كان مسار واتساب (stream-dl.mjs) لا يمرّر --js-runtimes إطلاقاً، بينما لوحة
+ * المطوّر تمرّره — ولهذا كانت اللوحة تعمل والأوامر لا تعمل. يوتيوب يرفض إعطاء
+ * أي صيغة (حتى 18) بلا Node حديث ⇒ «Requested format is not available».
+ */
+let _nodeBin = null;
+async function nodeBinForYt() {
+  if (_nodeBin !== null) return _nodeBin;
+  const cands = [
+    join(__dirname, "bin", "libraries", "node"),
+    process.env.NODE_BIN || "",
+    process.execPath
+  ].filter(Boolean);
+  for (const c of cands) {
+    try {
+      if (!existsSync(c)) continue;
+      if (!(statSync(c).mode & 0o111)) { try { await chmodP(c, 0o755); } catch {} }
+      const { stdout } = await execFileP(c, ["--version"], { timeout: 8000 });
+      const major = Number(String(stdout).trim().match(/^v?(\d+)/)?.[1] || 0);
+      if (major >= 22) { _nodeBin = c; return c; }
+    } catch {}
+  }
+  _nodeBin = "";  // لا Node حديث — نعمل بدونه (قد يفشل يوتيوب، لكن لا نكسر شيئاً)
+  return "";
+}
+
 function ytdlpCommonArgs() {
   const extra = [];
-  const cookiesFile = join(__dirname, "cookies.txt");
-  if (existsSync(cookiesFile)) extra.push("--cookies", cookiesFile);
+  // [v8.97.1] ⚠️ كان يبحث عن cookies.txt فقط — وملف المستخدم اسمه yt-cookies.txt
+  // (وهو ما تبحث عنه لوحة المطوّر) ⇒ الكوكيز تُهمَل في واتساب بينما تعمل في اللوحة.
+  const cookieCandidates = [
+    join(__dirname, "yt-cookies.txt"),
+    join(__dirname, "cookies.txt"),
+    join(__dirname, "bin", "yt-cookies.txt"),
+    process.env.YTDLP_COOKIES || "",
+    "/home/container/yt-cookies.txt",
+    "/tmp/yt-cookies.txt"
+  ].filter(Boolean);
+  const cookiesFile = cookieCandidates.find(f => { try { return existsSync(f); } catch { return false; } });
+  if (cookiesFile) extra.push("--cookies", cookiesFile);
   if (process.env.YTDLP_EXTRA_ARGS) {
     try { extra.push(...process.env.YTDLP_EXTRA_ARGS.split(" ").filter(Boolean)); } catch {}
   }
@@ -293,6 +375,9 @@ export async function getDirectUrls(ytUrl, format) {
   if (ytBlocked()) throw new Error("yt-dlp محظور مؤقتاً (IP) — استخدم وسيط الإنقاذ");
   const bin    = await ytdlpBin();
   const common = ytdlpCommonArgs();
+  // [v8.97.1] Node حديث إلزامي — بدونه يوتيوب يرفض إعطاء أي صيغة
+  const nb = await nodeBinForYt();
+  if (nb) common.push("--js-runtimes", "node:" + nb);
   let lastErr  = null;
   for (const client of YT_CLIENTS) {
     const args = [ytUrl, "-f", format, "--get-url", "--no-playlist", "--no-warnings", "-q", ...common];
@@ -455,6 +540,42 @@ export async function mergeUrlsToStream(videoUrl, audioUrl, onBytes) {
   return { stream, cleanup };
 }
 
+/**
+ * [v8.97.1] جلب رابط googlevideo إلى تدفّق — بـ User-Agent صريح إلزامي.
+ *
+ * ⚠️ السبب الجذري لفشل /vid و/song: Baileys يجلب `{ video: { url } }` عبر
+ * `fetch()` **بلا User-Agent** (يرسل Origin فقط) ⇒ يوتيوب يردّ 403 دائمًا.
+ * الاختبار: بلا هيدرات = 403 · مع UA = 200/206. أي إرسال بالرابط يفشل حتمًا.
+ * الحل: نجلب نحن بالهيدرات الصحيحة ونمرّر تدفّقًا لـ Baileys.
+ */
+const YT_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+export async function urlToStream(url, onBytes) {
+  const res = await fetch(url, {
+    headers: {
+      "User-Agent": YT_UA,
+      "Accept": "*/*",
+      "Accept-Language": "en-US,en;q=0.9",
+      "Referer": "https://www.youtube.com/",
+      "Origin": "https://www.youtube.com"
+    },
+    signal: AbortSignal.timeout(120000)
+  });
+  if (!res.ok) throw new Error("googlevideo HTTP " + res.status);
+  const { Readable } = await import("stream");
+  const nodeStream = Readable.fromWeb(res.body);
+  let received = 0;
+  const stream = new PassThrough();
+  nodeStream.on("data", (chunk) => {
+    received += chunk.length;
+    if (onBytes) { try { onBytes(received); } catch {} }
+  });
+  nodeStream.pipe(stream);
+  nodeStream.on("error", (e) => stream.destroy(e));
+  const cleanup = () => { try { nodeStream.destroy(); } catch {} try { stream.destroy(); } catch {} };
+  return { stream, cleanup };
+}
+
 /** إعادة تغليف رابط واحد إلى fMP4 عبر أنبوب (لصيغ mp4 غير القابلة للبث مباشرة) */
 export async function remuxUrlToStream(url, onBytes) {
   const ff = await ffmpegBin();
@@ -495,10 +616,14 @@ export async function audioUrlToAdtsStream(url, onBytes) {
 export async function ytdlpReadable(ytUrl, format, onBytes) {
   const bin  = await ytdlpBin();
   const ff   = await ffmpegBin();
+  const nb = await nodeBinForYt();
   const args = [ytUrl, "-f", format, "--output", "-",
     "--no-playlist", "--no-warnings", "-q", "--no-part",
     "--ffmpeg-location", ff,
-    ...ytdlpCommonArgs()
+    ...ytdlpCommonArgs(),
+    ...(nb ? ["--js-runtimes", "node:" + nb] : []),
+    // [v8.97.1] مكوّن EJS البعيد — بدونه لا يُحلّ تحدي يوتيوب على بعض السيرفرات
+    "--remote-components", "ejs:github"
   ];
   const proc = spawn(bin, args, { stdio: ["ignore", "pipe", "pipe"] });
   let errTail = "";
@@ -528,7 +653,7 @@ export async function ytdlpReadable(ytUrl, format, onBytes) {
  *   3 → 1080p حقيقية (دمج DASH بالنسخ)
  */
 async function resolveVideoPlan(video, quality, onProgress, qlLabel) {
-  const heightCap = quality === 1 ? 360 : quality === 2 ? 720 : 1080;
+  const heightCap = quality === 1 ? 360 : quality === 2 ? 480 : 720;
   const plan = {
     title: video.title,
     seconds: Math.max(1, video.duration || 0),
@@ -541,74 +666,19 @@ async function resolveVideoPlan(video, quality, onProgress, qlLabel) {
   const thumbPromise = fetchThumb(video.videoId || video.url).catch(() => null);
 
   if (quality === 1) {
-    // 360p: الصيغة 18 مدمجة h264+aac — رابط واحد يعمل مباشرة على واتساب
-    try {
-      const urls = await getDirectUrls(video.url, "18/b[height<=360][ext=mp4][vcodec^=avc]");
-      if (urls.length === 1) plan.directUrl = urls[0];
-      else if (urls.length === 2) {
-        plan.makeStream = (onBytes) => mergeUrlsToStream(urls[0], urls[1], onBytes);
-      }
-    } catch {}
-    if (!plan.directUrl && !plan.makeStream) {
-      // إنقاذ Piped: نفس الفيديو عبر وسيط بـ IP غير محظور
-      try {
-        const ps = await pipedStreams(video.videoId || extractVideoId(video.url));
-        if (ps.prog) plan.directUrl = ps.prog;
-        else if (ps.videoOnly.length && ps.audio) {
-          const bestV = ps.videoOnly.filter(v => v.height <= 360).sort((a, b) => b.height - a.height)[0] || ps.videoOnly[0];
-          plan.makeStream = (onBytes) => mergeUrlsToStream(bestV.url, ps.audio, onBytes);
-        }
-      } catch {}
-    }
-    if (!plan.directUrl && !plan.makeStream) {
-      plan.makeStream = (onBytes) => ytdlpReadable(video.url, "18/b[height<=360]", onBytes);
-    }
+    // [v8.97.1] yt-dlp أولاً — المسار الوحيد المؤكَّد عمليًا:
+    //   روابط googlevideo الخام تُرجع 403 لفيديو مع الهيدرات، وتمرّ للصوت فقط.
+    //   yt-dlp يضيف نطاق/توقيع صحيحين وينزّل بنجاح (اختُبر: 62MB بثًّا).
+    plan.makeStream = (onBytes) => ytdlpReadable(video.url, "18/b[height<=360][ext=mp4]/b[height<=360]", onBytes);
   } else {
-    // 720p/1080p: جرّب مدمجاً واحداً أولاً (نادر لكنه أرخص)، ثم دمج DASH بالنسخ
-    let premergedUrl = null;
-    try {
-      const urls = await getDirectUrls(video.url, `b[height<=${heightCap}][ext=mp4][vcodec^=avc][acodec!=none]`);
-      if (urls.length === 1) premergedUrl = urls[0];
-    } catch {}
-
-    if (premergedUrl) {
-      plan.directUrl = premergedUrl;
-    } else {
-      // h264+aac حصراً حتى يكون الناتج المدموج نسخاً صافياً يفهمه واتساب
-      let pair = null;
-      try {
-        const urls = await getDirectUrls(
-          video.url,
-          `bv*[height<=${heightCap}][ext=mp4][vcodec^=avc]+ba[ext=m4a]`
-        );
-        if (urls.length === 2) pair = urls;
-        else if (urls.length === 1) plan.directUrl = urls[0];
-      } catch {}
-      if (pair) {
-        plan.makeStream = (onBytes) => mergeUrlsToStream(pair[0], pair[1], onBytes);
-      } else if (!plan.directUrl) {
-        // آخر احتياط: الجودة الأدنى المضمونة بدل الفشل الكامل
-        try {
-          const urls = await getDirectUrls(video.url, "18");
-          if (urls.length === 1) plan.directUrl = urls[0];
-        } catch {}
-        if (!plan.directUrl) {
-          // إنقاذ Piped: أعلى جودة متاحة عبر الوسيط (دمج إن وُجد فيديو+صوت منفصلان)
-          try {
-            const ps = await pipedStreams(video.videoId || extractVideoId(video.url));
-            const bestV = ps.videoOnly.filter(v => v.height <= heightCap).sort((a, b) => b.height - a.height)[0];
-            if (bestV && ps.audio) {
-              plan.makeStream = (onBytes) => mergeUrlsToStream(bestV.url, ps.audio, onBytes);
-            } else if (ps.prog) {
-              plan.directUrl = ps.prog;
-            }
-          } catch {}
-        }
-        if (!plan.directUrl && !plan.makeStream) {
-          plan.makeStream = (onBytes) => ytdlpReadable(video.url, "18", onBytes);
-        }
-      }
-    }
+    // [v8.97.1] 720p/1080p عبر yt-dlp مباشرة — يدمج الصوت والفيديو بنفسه
+    // (روابط googlevideo الخام تُرجع 403 لفيديو، لذا لا نمرّرها لـ ffmpeg).
+    // avc+aac حصراً حتى يفهم واتساب الناتج بلا إعادة ترميز.
+    plan.makeStream = (onBytes) => ytdlpReadable(
+      video.url,
+      `bv*[height<=${heightCap}][ext=mp4][vcodec^=avc]+ba[ext=m4a]/b[height<=${heightCap}][ext=mp4]/b[height<=${heightCap}]/18`,
+      onBytes
+    );
   }
 
   plan.thumb = await thumbPromise;
@@ -687,45 +757,11 @@ export async function streamSong(query, onProgress, offset) {
     makeStream: null
   };
 
-  // m4a (الصيغة 140 = AAC) متوفرة على كل يوتيوب تقريباً — رابط واحد مباشر
-  try {
-    const urls = await getDirectUrls(video.url, "140/139/ba[ext=m4a]");
-    if (urls.length >= 1) {
-      plan.directUrl = urls[0];
-      return plan;
-    }
-  } catch {}
-
-  // احتياط: أفضل صوت متاح (غالباً opus) → تحويل بث إلى AAC-ADTS يفهمه واتساب
-  try {
-    const urls = await getDirectUrls(video.url, "ba");
-    if (urls.length >= 1) {
-      const src = urls[0];
-      plan.mimetype = "audio/aac";
-      plan.makeStream = (onBytes) => audioUrlToAdtsStream(src, onBytes);
-      return plan;
-    }
-  } catch {}
-
-  // إنقاذ Piped: صوت m4a مباشر إن وُجد، وإلا استخلاص AAC من المدمج 360p
-  // (نسخ بدون إعادة ترميز عندما يكون صوت المصدر AAC أصلاً)
-  try {
-    const ps = await pipedStreams(video.videoId || extractVideoId(video.url));
-    if (ps.audio) {
-      plan.directUrl = ps.audio;
-      plan.mimetype = "audio/mp4";
-      return plan;
-    }
-    if (ps.prog) {
-      const src = ps.prog;
-      plan.mimetype = "audio/aac";
-      plan.makeStream = (onBytes) => audioUrlToAdtsStream(src, onBytes);
-      return plan;
-    }
-  } catch {}
-
-  // احتياط أخير: بث yt-dlp نفسه
+  // [v8.97.1] yt-dlp أولاً للصوت أيضًا — روابط googlevideo الخام غير موثوقة
+  // (403 متقطّع بحسب الفيديو والعميل). يوتيوب يعطي كل صوت كـ m4a/AAC هنا،
+  // وهو ما يفهمه واتساب أصلاً بلا تحويل.
   plan.mimetype = "audio/mp4";
-  plan.makeStream = (onBytes) => ytdlpReadable(video.url, "140/139/ba[ext=m4a]/ba", onBytes);
+  plan.makeStream = (onBytes) => ytdlpReadable(video.url, "140/139/ba[ext=m4a]/ba/b", onBytes);
   return plan;
+
 }

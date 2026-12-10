@@ -298676,7 +298676,7 @@ ${fullText}${warnSuffix}` }, { quoted: msg });
         if (myS.vidEnabled && trimmed.startsWith(myS.vidCmd + " ")) {
           const rest = trimmed.slice(myS.vidCmd.length).trim();
           const { quality, count, query, hashtags } = parseMediaCmd2(rest);
-          const qualityLabel = quality === 1 ? "\u0645\u0646\u062E\u0641\u0636\u0629 360p" : quality === 2 ? "\u0645\u062A\u0648\u0633\u0637\u0629 720p" : "\u0639\u0627\u0644\u064A\u0629 1080p";
+          const qualityLabel = quality === 1 ? "\u0645\u0646\u062E\u0641\u0636\u0629 360p" : quality === 2 ? "\u0645\u062A\u0648\u0633\u0637\u0629 480p" : "\u0639\u0627\u0644\u064A\u0629 720p";
           if (!query) {
             try {
               await activeSock.sendMessage(jid, { text: `\u26A0\uFE0F \u0645\u062B\u0627\u0644:
@@ -298696,7 +298696,7 @@ ${myS.vidCmd} 3 2 \u0642\u0637\u0629 \u0643\u064A\u0648\u062A #cats
               {
                 const _sdlV = await import(new URL("../stream-dl.mjs", import.meta.url).href);
                 const _bpmV = _sdlV.buildProgressMsg;
-                const _qlLabelsV = { 1: "منخفضة 360p", 2: "متوسطة 720p", 3: "عالية 1080p" };
+                const _qlLabelsV = { 1: "منخفضة 360p", 2: "متوسطة 480p", 3: "عالية 720p" };
                 const _qlLblV = _qlLabelsV[quality] || "متوسطة 720p";
                 let _vPK = null;
                 const _vUpd = async (txt) => {
@@ -299090,7 +299090,7 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
               {
                 const _sdl = await import(new URL("../stream-dl.mjs", import.meta.url).href);
                 const _bpm = _sdl.buildProgressMsg;
-                const _qlLabels = { 1: "منخفضة 360p", 2: "متوسطة 720p", 3: "عالية 1080p" };
+                const _qlLabels = { 1: "منخفضة 360p", 2: "متوسطة 480p", 3: "عالية 720p" };
                 const _qlLbl = _qlLabels[_fmQv] || "متوسطة 720p";
                 await _fPrgSend(_bpm(_fmQ, "search", _qlLbl, 0, 0, 0));
                 const _filmRes = await _sdl.streamFilm(_fmQ, _fmQv, async (stage, title, ql, recv, tot, pct) => {

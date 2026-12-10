@@ -178,6 +178,23 @@ section('1. Static Analysis');
   }
 }
 
+// [v8.97.1] تنزيل واتساب: /vid /song /film — الأسباب الخمسة التي أخفتها اللوحة
+{
+  process.stdout.write(`  ${CYAN}▶${RESET} v8.97.1 WA Download ... `);
+  const r = spawnSync('node', [join(__dirname, 'integration/v8971-wa-download.mjs')], {
+    cwd: ROOT, timeout: 60_000, encoding: 'utf8'
+  });
+  totalSuites++;
+  if (r.status === 0) {
+    totalPassed += 10;
+    console.log(`${GREEN}✅ PASS${RESET} (10 checks)`);
+  } else {
+    totalFailed += 1;
+    console.log(`${RED}❌ FAIL${RESET}`);
+    failedSuites.push({ label: 'v8.97.1 WA Download', output: (r.stdout || '') + (r.stderr || '') });
+  }
+}
+
 // [v8.97.0] إيقاف الردود · !sp الفوري · دليل الأوامر والنواب · .حزف 100+ · حدّ الأعضاء
 {
   process.stdout.write(`  ${CYAN}▶${RESET} v8.97 Features ... `);
