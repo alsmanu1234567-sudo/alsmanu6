@@ -73,11 +73,17 @@ test("⑧ تسمية الجودات موحّدة بين stream-dl و dist/index"
   assert.match(src, /quality === 2 \? 480 : 720/, "سقف الارتفاع غير موحّد");
 });
 
-test("⑨ التسجيل يستخدم stream-dl (لا المعالج القديم)", () => {
+test("⑨ التسجيل يستخدم stream-dl + مسار التنزيل الكامل (لا البث)", () => {
   assert.match(idx, /stream-dl\.mjs/, "dist/index لا يستورد stream-dl");
-  assert.match(idx, /_sdlV\.streamVideo/, "/vid لا يستخدم streamVideo");
-  assert.match(idx, /_sdlS\.streamSong/, "/song لا يستخدم streamSong");
-  assert.match(idx, /_sdl\.streamFilm/, "/film لا يستخدم streamFilm");
+  // [v8.98.0] تغيّرت القاعدة: لا بثّ مجزّأ — بل نزّل كاملاً ثم أرسل ثم احذف.
+  // البث كان ينتج moov في النهاية ⇒ «هذا الفيديو غير متاح لوجود خلل ما في ملف الفيديو».
+  assert.match(idx, /videoSourceUrls/, "/vid لا يستخدم videoSourceUrls");
+  assert.match(idx, /songSource/, "/song لا يستخدم songSource");
+  assert.match(idx, /filmSourceUrls/, "/film لا يستخدم filmSourceUrls");
+  assert.match(idx, /file-send\.mjs/, "لا يستورد وحدة التنزيل/الإرسال/الحذف");
+  assert.match(idx, /downloadSendDelete/, "لا يستخدم downloadSendDelete");
+  // ولا يبقى أي مسار بث مجزّأ نشط
+  assert.doesNotMatch(idx, /PATCH_STREAM_DL_V3_APPLIED/, "بقيت كتلة البث القديم");
 });
 
 test("⑩ لا مسار صامت: الأخطاء تُسجَّل لا تُبتلع", () => {

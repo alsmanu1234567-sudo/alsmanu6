@@ -801,6 +801,102 @@ async function resolveVideoPlan(video, quality, onProgress, qlLabel) {
  *   makeStream → const {stream, cleanup} = await makeStream(onBytes)
  *                sendMessage({ video: { stream } })                  — بث صافٍ
  */
+/**
+ * [v8.98.0] ⬇️ يُعيد **روابط التنزيل الكاملة** لفيديو، بلا بث.
+ * يستخدمه مسار «نزّل كاملاً → أرسل → احذف».
+ * الترتيب يحاكي makeStream لكن النتيجة روابط لا ستريم.
+ */
+export async function videoSourceUrls(query, quality, onProgress, offset) {
+  quality = Math.min(3, Math.max(1, parseInt(quality) || 2));
+  offset  = Math.max(0, parseInt(offset) || 0);
+  const qlLabel = QUALITY_LABEL[quality];
+  if (onProgress) await onProgress("search", query, qlLabel, 0, 0, 0).catch(() => { });
+
+  const video = await youtubeSearch([query, query + " youtube", query + " فيديو"], 0, offset, offset + 5);
+  if (!video) throw new Error('لم أجد "' + query + '"');
+
+  if (onProgress) await onProgress("found", video.title, qlLabel, 0, 0, 0).catch(() => { });
+  const thumb = await fetchThumb(video.videoId || video.url).catch(() => null);
+  const heightCap = quality === 1 ? 360 : quality === 2 ? 480 : 720;
+
+  // ① yt-dlp: روابط منفصلة (فيديو+صوت) — الأنقى والأسرع عند توفر الكوكيز
+  const bin = await ytdlpBin();
+  const nb  = await nodeBinForYt();
+  const vFmt = `bv*[height<=${heightCap}][ext=mp4][vcodec^=avc]/b[height<=${heightCap}][ext=mp4]`;
+  const aFmt = "ba[ext=m4a]/ba";
+  const common = ytdlpCommonArgs();
+  if (nb) common.push("--js-runtimes", "node:" + nb);
+  const getUrl = async (fmt) => {
+    const { stdout } = await execFileP(bin, [video.url, "-f", fmt, "-g", "--no-playlist", "--no-warnings", "-q", ...common], { timeout: 45000 });
+    const u = stdout.trim().split("\n").filter((x) => x.startsWith("http"));
+    return u[0] || null;
+  };
+  try {
+    const [vUrl, aUrl] = await Promise.all([getUrl(vFmt), getUrl(aFmt)]);
+    if (vUrl) {
+      return {
+        title: video.title, seconds: Math.max(1, video.duration || 0), thumb,
+        videoUrl: vUrl, audioUrl: aUrl || null, via: "ytdlp", videoId: video.videoId || null,
+      };
+    }
+  } catch { /* ننتقل للبديل */ }
+
+  // ② Piped: مستقل عن كوكيز هذا السيرفر
+  const vid = video.videoId || extractVideoId(video.url);
+  const st = await pipedStreams(vid);
+  const pool = (st.videoOnly || []).filter((x) => !x.height || x.height <= heightCap).sort((a, b) => b.height - a.height);
+  const vOnly = pool[0] || (st.videoOnly || [])[0];
+  if (vOnly || st.prog) {
+    return {
+      title: video.title, seconds: Math.max(1, video.duration || 0), thumb,
+      videoUrl: (vOnly && vOnly.url) || st.prog, audioUrl: st.audio || null, via: "piped", videoId: vid,
+    };
+  }
+  throw new Error("لم أجد مصدراً قابلاً للتنزيل — جرّب اسماً آخر أو جودة أقل");
+}
+
+/**
+ * [v8.98.0] مصدر صوت كامل (رابط m4a/cdn) لمسار «نزّل → أرسل → احذف».
+ */
+export async function songSource({ query, offset = 0, minDurSec = 0, onProgress = null }) {
+  onProgress = onProgress || (() => { });
+  const v = await youtubeSearch(
+    [query + " audio", query + " أغنية", query + " music", query],
+    minDurSec || 0, offset, offset + 5,
+  );
+  if (!v) throw new Error('لم أجد "' + query + '"');
+  await onProgress("found", v.title).catch(() => { });
+
+  const bin = await ytdlpBin();
+  const nb  = await nodeBinForYt();
+  const common = ytdlpCommonArgs();
+  if (nb) common.push("--js-runtimes", "node:" + nb);
+  const getUrl = async (fmt) => {
+    const { stdout } = await execFileP(bin, [v.url, "-f", fmt, "-g", "--no-playlist", "--no-warnings", "-q", ...common], { timeout: 40000 });
+    return stdout.trim().split("\n").filter((x) => x.startsWith("http"))[0] || null;
+  };
+  try {
+    const u = await getUrl("ba[ext=m4a]/ba/b");
+    if (u) return { title: v.title, seconds: Math.max(1, v.duration || 0), audioUrl: u, videoId: v.videoId || null, via: "ytdlp" };
+  } catch { }
+  // بديل Piped
+  const st = await pipedStreams(v.videoId || extractVideoId(v.url));
+  if (st.audio || st.prog) {
+    return { title: v.title, seconds: Math.max(1, v.duration || 0), audioUrl: st.audio || st.prog, videoId: v.videoId || null, via: "piped" };
+  }
+  throw new Error("لم أجد مصدراً صوتياً — جرّب اسماً آخر");
+}
+
+/** [v8.98.0] مصدر فيلم كامل (روابط) لمسار «نزّل → أرسل → احذف». */
+export async function filmSourceUrls(query, quality, onProgress) {
+  quality = Math.min(3, Math.max(1, parseInt(quality) || 2));
+  const queries = [query + " full movie", query + " فيلم كامل", query + " movie", query + " film", query];
+  const video = await youtubeSearch(queries, 300, 0, 5);
+  if (!video) throw new Error('لم أجد "' + query + '" — جرّب اسماً آخر أو بالإنجليزية');
+  if (onProgress) await onProgress("found", video.title, "", 0, 0, 0).catch(() => { });
+  return videoSourceUrls(video.title + " " + (video.videoId || ""), quality, onProgress, 0);
+}
+
 export async function streamVideo(query, quality, onProgress, offset) {
   quality = Math.min(3, Math.max(1, parseInt(quality) || 2));
   offset  = Math.max(0, parseInt(offset) || 0);

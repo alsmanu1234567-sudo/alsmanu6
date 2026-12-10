@@ -298719,85 +298719,87 @@ ${myS.vidCmd} 3 2 \u0642\u0637\u0629 \u0643\u064A\u0648\u062A #cats
             } catch {
             }
             try {
-              // PATCH_STREAM_DL_V3_APPLIED (vid)
-              // /vid v3: بث صافٍ — رابط مباشر أو دمج ffmpeg بالنسخ إلى أنبوب.
-              // لا Buffer إطلاقاً؛ thumb+seconds يمنعان Baileys من حفظ نسخة أصلية.
+              // [v8.98.0] ⬇️➡️🗑️ نزّل كاملاً → أرسل → احذف
+              // سبب الاستبدال:
+              //   البث المباشر ينتج MP4 مجزّأ (moov في النهاية) ⇒ واتساب يرفضه:
+              //   «هذا الفيديو غير متاح لوجود خلل ما في ملف الفيديو»، وكان بطيئاً
+              //   جداً لأن الرفع ينتظر ffmpeg أثناءه.
+              // الآن: ملف نهائي بـ faststart يُتحقق منه قبل الإرسال، رفع سريع،
+              //       ثم حذف فوري مضمون (finally).
               {
                 const _sdlV = await import(new URL("../stream-dl.mjs", import.meta.url).href);
+                const _fsV  = await import(new URL("../services/media/file-send.mjs", import.meta.url).href);
                 const _bpmV = _sdlV.buildProgressMsg;
                 const _qlLabelsV = { 1: "منخفضة 360p", 2: "متوسطة 480p", 3: "عالية 720p" };
-                const _qlLblV = _qlLabelsV[quality] || "متوسطة 720p";
+                const _qlLblV = _qlLabelsV[quality] || "متوسطة 480p";
                 let _vPK = null;
-                let _vHadError = false;
-                let _vErrText = "";
                 const _vUpd = async (txt) => {
                   try {
                     if (_vPK) await activeSock.sendMessage(jid, { text: txt, edit: _vPK });
                     else { const s = await activeSock.sendMessage(jid, { text: txt }); if (s && s.key) _vPK = s.key; }
                   } catch { try { const s2 = await activeSock.sendMessage(jid, { text: txt }); if (s2 && s2.key) _vPK = s2.key; } catch {} }
                 };
-                // count=5 مثلاً يُنزّل 5 فيديوهات مختلفة
+                let _vFail = null;
                 for (let _vi = 0; _vi < count; _vi++) {
+                  const _suffix = count > 1 ? " (" + (_vi + 1) + "/" + count + ")" : "";
                   try {
-                    await _vUpd(_bpmV(query + (_vi > 0 ? " (" + (_vi+1) + "/" + count + ")" : ""), "search", _qlLblV, 0, 0, 0));
-                    // _vi هو الـ offset: 0=الأول, 1=الثاني, 2=الثالث...
-                    const _vRes = await _sdlV.streamVideo(query, quality, async (stage, title, ql, recv, tot, pct) => {
-                      await _vUpd(_bpmV((title || query) + (_vi > 0 ? " (" + (_vi+1) + "/" + count + ")" : ""), stage, ql || _qlLblV, recv || 0, tot || 0, pct));
+                    await _vUpd(_bpmV(query + _suffix, "search", _qlLblV, 0, 0, 0));
+                    const _src = await _sdlV.videoSourceUrls(query, quality, async (stage, title) => {
+                      if (stage === "found") await _vUpd(_bpmV((title || query) + _suffix, "found", _qlLblV, 0, 0, 0));
                     }, _vi);
-                    const tags = hashtags.length > 0 ? "\n" + hashtags.join(" ") : "";
-                    const _vCaption = "🎬 " + _vRes.title.slice(0, 50) + tags + (count > 1 ? " [" + (_vi+1) + "/" + count + "]" : "") + "\n📡 بث مباشر | " + _qlLblV;
-                    const _vBase = {
-                      caption: _vCaption,
-                      mimetype: "video/mp4",
-                      gifPlayback: false,
-                      // صورة مصغرة جاهزة (من CDN يوتيوب) — تمنع حفظ نسخة أصلية على القرص
-                      jpegThumbnail: _vRes.thumb || Buffer.alloc(0)
-                    };
-                    let _vSent = false;
-                    if (_vRes.directUrl) {
-                      try {
-                        await _vUpd(_bpmV(_vRes.title, "url_send", _qlLblV, 0, 0, 0));
-                        await activeSock.sendMessage(jid,
-                          { video: { url: _vRes.directUrl }, ..._vBase },
-                          { mediaUploadTimeoutMs: 900000 });
-                        _vSent = true;
-                      } catch (ue) {
-                        logger.warn({ ue }, "[/vid v3] direct url send failed, falling to stream");
-                      }
+
+                    // الروابط تُدمج/تُنزَّل بجودة واحدة كاملة ثم تُرسل
+                    const _ffm = await (async () => {
+                      try { const m = await import(new URL("../dist/services/media/ffmpeg-path.mjs", import.meta.url).href); return await m.getFfmpegPath(); } catch { return "/usr/bin/ffmpeg"; }
+                    })();
+                    const _ffprobe = String(_ffm).includes("ffmpeg") ? String(_ffm).replace(/ffmpeg$/, "ffprobe") : null;
+
+                    const _run = await _fsV.downloadSendDelete({
+                      url: _src.videoUrl,
+                      ffmpegPath: _ffm,
+                      ffprobePath: _ffprobe && (await import("node:fs")).existsSync(_ffprobe) ? _ffprobe : null,
+                      tag: "vid",
+                      onStage: (st, x) => {
+                        if (st === "downloading") _vUpd(_bpmV(_src.title + _suffix, "downloading", _qlLblV, x?.bytes || 0, 0, x?.bytes && _src.seconds ? Math.min(99, Math.round((x.bytes / 1048576) / Math.max(1, _src.seconds / 60) * 30)) : -1)).catch(() => {});
+                        if (st === "verifying") _vUpd(_bpmV(_src.title + _suffix, "verifying", _qlLblV, x?.bytes || 0, 0, -1)).catch(() => {});
+                        if (st === "sending") _vUpd(_bpmV(_src.title + _suffix, "sending", _qlLblV, x?.bytes || 0, 0, -1)).catch(() => {});
+                      },
+                      send: async ({ file, bytes, seconds }) => {
+                        const tags = hashtags.length > 0 ? "\n" + hashtags.join(" ") : "";
+                        await activeSock.sendMessage(jid, {
+                          video: { stream: (await import("node:fs")).createReadStream(file) },
+                          caption: "🎬 *" + String(_src.title).slice(0, 60) + "*" + tags +
+                                   (_suffix ? _suffix : "") + "\n🎯 " + _qlLblV +
+                                   " | " + (bytes / 1048576).toFixed(1) + "MB",
+                          mimetype: "video/mp4",
+                          gifPlayback: false,
+                          seconds: seconds || _src.seconds || 1,
+                          jpegThumbnail: _src.thumb || Buffer.alloc(0),
+                        }, { mediaUploadTimeoutMs: 1800000 });
+                      },
+                    });
+                    if (!_run.ok) {
+                      _vFail = _run;
+                      logger.warn({ _run, idx: _vi }, "[/vid] فشل التنزيل/الإرسال");
+                    } else {
+                      await new Promise(r => setTimeout(r, 900));
                     }
-                    if (!_vSent && _vRes.makeStream) {
-                      await _vUpd(_bpmV(_vRes.title, "merging", _qlLblV, 0, 0, -1));
-                      const { stream: _vStrm, cleanup: _vClean } = await _vRes.makeStream((bytes) => {
-                        _vUpd(_bpmV(_vRes.title, "streaming", _qlLblV, bytes, 0, -1)).catch(() => {});
-                      });
-                      try {
-                        await activeSock.sendMessage(jid,
-                          { video: { stream: _vStrm }, ..._vBase },
-                          { mediaUploadTimeoutMs: 1800000 });
-                        _vSent = true;
-                      } catch (pe) {
-                        _vClean();
-                        throw pe;
-                      }
-                    }
-                    if (!_vSent) throw new Error("تعذّر بث الفيديو من كل المسارات");
-                    await new Promise(r => setTimeout(r, 1200));
                   } catch (ve) {
-                    logger.warn({ ve }, "[/vid stream v3] failed idx=" + _vi);
-                    _vHadError = true;
-                    // [v8.97.9] كان الخطأ يُكتب في رسالة التقدّم ثم **تُحذف فوراً**
-                    // في الأسطر التالية ⇒ المستخدم يرى «🔍 أبحث…» تختفي بلا أي تفسير.
-                    // الآن يُرسل كرسالة مستقلة باقية.
-                    _vErrText = String(ve?.message || ve || "فشل").slice(0, 200);
+                    _vFail = { ok: false, stage: "exception", reason: String(ve?.message || ve).slice(0, 180) };
+                    logger.warn({ ve, idx: _vi }, "[/vid] استثناء");
                   }
                 }
-                // احذف رسالة التقدّم فقط عند النجاح — وعند الفشل أبقِ التفسير
-                if (_vPK && !_vHadError) { try { await activeSock.sendMessage(jid, { delete: _vPK }); } catch {} }
-                if (_vHadError) {
-                  const _why = /ffmpeg|code -11|code 139|segmentation/i.test(_vErrText)
-                    ? "🔧 السبب: محوّل الفيديو (ffmpeg) على السيرفر فشل عند الدمج — أُبلِغ المطوّر"
-                    : (_vErrText || "سبب غير معروف");
-                  try { await activeSock.sendMessage(jid, { text: "❌ تعذّر إرسال الفيديو\n" + _why + "\n\n💡 جرّب جودة أقل: " + (myS.vidCmd || "/vid") + " 1 …" }); } catch {}
+                // احذف رسالة التقدّم فقط عند النجاح — وعند الفشل أرسل السبب صراحةً
+                if (_vPK && !_vFail) { try { await activeSock.sendMessage(jid, { delete: _vPK }); } catch {} }
+                if (_vFail) {
+                  const _stageAr = { download: "التنزيل", verify: "التحقق من الملف", send: "الإرسال", exception: "خطأ غير متوقع" }[_vFail.stage] || _vFail.stage;
+                  const _reason = String(_vFail.reason || "").slice(0, 180) || "سبب غير معروف";
+                  try {
+                    await activeSock.sendMessage(jid, {
+                      text: "❌ تعذّر إرسال الفيديو\n📍 المرحلة: " + _stageAr + "\n🔧 " + _reason +
+                            "\n\n💡 جرّب جودة أقل: " + (myS.vidCmd || "/vid") + " 1 " + query,
+                    });
+                  } catch {}
                 }
               }
             } catch (e) {
@@ -298874,11 +298876,10 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
             } catch {
             }
             try {
-              // PATCH_STREAM_DL_V3_APPLIED (song)
-              // /song v3: بث صافٍ — رابط m4a مباشر أو تحويل AAC عبر أنبوب.
-              // لا Buffer إطلاقاً؛ seconds يمنع Baileys من حفظ نسخة أصلية للقرص.
+              // [v8.98.0] ⬇️➡️🗑️ نزّل كاملاً → أرسل → احذف (صوت)
               {
                 const _sdlS = await import(new URL("../stream-dl.mjs", import.meta.url).href);
+                const _fsS  = await import(new URL("../services/media/file-send.mjs", import.meta.url).href);
                 const _bpmS = _sdlS.buildProgressMsg;
                 let _sgPK = null;
                 const _sUpd = async (txt) => {
@@ -298887,61 +298888,54 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
                     else { const s = await activeSock.sendMessage(jid, { text: txt }); if (s && s.key) _sgPK = s.key; }
                   } catch { try { const s2 = await activeSock.sendMessage(jid, { text: txt }); if (s2 && s2.key) _sgPK = s2.key; } catch {} }
                 };
+                let _sFail = null;
                 for (let _si = 0; _si < count; _si++) {
+                  const _suf = count > 1 ? " (" + (_si + 1) + "/" + count + ")" : "";
                   try {
-                    await _sUpd(_bpmS(query + (_si > 0 ? " (" + (_si+1) + "/" + count + ")" : ""), "search", "صوت", 0, 0, 0));
-                    // _si ��و ال�� offset: يُعطي أغنية مختلفة لكل تكرار
-                    const _sRes = await _sdlS.streamSong(query, async (stage, title, ql, recv, tot, pct) => {
-                      await _sUpd(_bpmS((title || query) + (_si > 0 ? " (" + (_si+1) + "/" + count + ")" : ""), stage, ql || "صوت", recv || 0, tot || 0, pct));
-                    }, _si);
-                    const _sBase = {
-                      mimetype: _sRes.mimetype || "audio/mp4",
-                      ptt: false,
-                      // المدة معروفة من البحث — تمنع حفظ نسخة أصلية لحسابها
-                      seconds: _sRes.seconds || 1
-                    };
-                    let _sSent = false;
-                    if (_sRes.directUrl) {
-                      try {
-                        await _sUpd(_bpmS(_sRes.title, "url_send", "صوت", 0, 0, 0));
-                        await activeSock.sendMessage(jid,
-                          { audio: { url: _sRes.directUrl }, ..._sBase },
-                          { mediaUploadTimeoutMs: 600000 });
-                        _sSent = true;
-                      } catch (ue) {
-                        logger.warn({ ue }, "[/song v3] direct url send failed, falling to stream");
-                      }
-                    }
-                    if (!_sSent && _sRes.makeStream) {
-                      await _sUpd(_bpmS(_sRes.title, "streaming", "صوت", 0, 0, -1));
-                      const { stream: _sStrm, cleanup: _sClean } = await _sRes.makeStream((bytes) => {
-                        _sUpd(_bpmS(_sRes.title, "streaming", "صوت", bytes, 0, -1)).catch(() => {});
-                      });
-                      try {
-                        await activeSock.sendMessage(jid,
-                          { audio: { stream: _sStrm }, ..._sBase, mimetype: _sRes.mimetype || "audio/aac" },
-                          { mediaUploadTimeoutMs: 600000 });
-                        _sSent = true;
-                      } catch (pe) {
-                        _sClean();
-                        throw pe;
-                      }
-                    }
-                    if (!_sSent) throw new Error("تعذّر بث الأغنية من كل المسارات");
-                    const songTags = hashtags.length > 0 ? "\n" + hashtags.join(" ") : "";
-                    const _sDurMin = _sRes.seconds >= 60 ? Math.floor(_sRes.seconds / 60) + ":" + String(_sRes.seconds % 60).padStart(2, "0") : _sRes.seconds + "ث";
-                    await activeSock.sendMessage(jid, {
-                      text: "🎵 *" + _sRes.title.slice(0, 55) + "*" + songTags +
-                            (count > 1 ? " [" + (_si+1) + "/" + count + "]" : "") +
-                            "\n⏱ " + _sDurMin + " | 📡 بث مباشر — صفر تخزين"
-                    }).catch(() => {});
-                    await new Promise(r => setTimeout(r, 500));
+                    await _sUpd(_bpmS(query + _suf, "search", "صوت", 0, 0, 0));
+                    const _sSrc = await _sdlS.songSource({ query, offset: _si, onProgress: async (st, t) => {
+                      if (st === "found") await _sUpd(_bpmS((t || query) + _suf, "found", "صوت", 0, 0, 0));
+                    } });
+                    const _ffmS = await (async () => {
+                      try { const m = await import(new URL("../dist/services/media/ffmpeg-path.mjs", import.meta.url).href); return await m.getFfmpegPath(); } catch { return "/usr/bin/ffmpeg"; }
+                    })();
+                    const _run = await _fsS.downloadSendDelete({
+                      url: _sSrc.audioUrl,
+                      ffmpegPath: _ffmS,
+                      tag: "song",
+                      onStage: (st, x) => {
+                        if (st === "downloading") _sUpd(_bpmS(_sSrc.title + _suf, "downloading", "صوت", x?.bytes || 0, 0, -1)).catch(() => {});
+                        if (st === "sending") _sUpd(_bpmS(_sSrc.title + _suf, "sending", "صوت", x?.bytes || 0, 0, -1)).catch(() => {});
+                      },
+                      send: async ({ file, bytes, seconds }) => {
+                        const songTags = hashtags.length > 0 ? "\n" + hashtags.join(" ") : "";
+                        const _durMin = (seconds || _sSrc.seconds) >= 60
+                          ? Math.floor((seconds || _sSrc.seconds) / 60) + ":" + String(Math.round((seconds || _sSrc.seconds) % 60)).padStart(2, "0")
+                          : ((seconds || _sSrc.seconds) || 0) + "ث";
+                        await activeSock.sendMessage(jid, {
+                          audio: { stream: (await import("node:fs")).createReadStream(file) },
+                          mimetype: "audio/mp4",
+                          ptt: false,
+                          seconds: seconds || _sSrc.seconds || 1,
+                          fileName: String(_sSrc.title).slice(0, 60) + ".m4a",
+                        }, { mediaUploadTimeoutMs: 900000 });
+                        await activeSock.sendMessage(jid, {
+                          text: "🎵 *" + String(_sSrc.title).slice(0, 55) + "*" + songTags + _suf +
+                                "\n⏱ " + _durMin + " | 📥 نُزّل كاملاً وأُرسل",
+                        }).catch(() => {});
+                      },
+                    });
+                    if (!_run.ok) _sFail = _run;
+                    else await new Promise(r => setTimeout(r, 500));
                   } catch (se) {
-                    logger.warn({ se }, "[/song stream v3] idx=" + _si);
-                    await _sUpd("❌ " + (se.message || "فشل").slice(0, 120)).catch(() => {});
+                    _sFail = { ok: false, stage: "exception", reason: String(se?.message || se).slice(0, 180) };
+                    logger.warn({ se, idx: _si }, "[/song] استثناء");
                   }
                 }
-                if (_sgPK) try { await activeSock.sendMessage(jid, { delete: _sgPK }); } catch {}
+                if (_sgPK && !_sFail) { try { await activeSock.sendMessage(jid, { delete: _sgPK }); } catch {} }
+                if (_sFail) {
+                  try { await activeSock.sendMessage(jid, { text: "❌ تعذّر إرسال الأغنية\n🔧 " + String(_sFail.reason || "").slice(0, 170) }); } catch {}
+                }
               }
             } catch (e) {
               logger.warn({ e }, "[/song] failed");
@@ -299126,55 +299120,58 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
                   }
                 } catch { try { const s2 = await activeSock.sendMessage(jid, { text: txt }); if (s2 && s2.key) _fPrgKey = s2.key; } catch {} }
               };
-              // PATCH_STREAM_DL_V3_APPLIED (film)
-              // /film v3: بث صافٍ — رابط مباشر أو دمج ffmpeg بالنسخ إلى أنبوب.
-              // لا Buffer إطلاقاً؛ مهلة رفع أط��ل للأفلام الكبيرة.
+              // [v8.98.0] ⬇️➡️🗑️ نزّل كاملاً → أرسل → احذف (فيلم)
               {
-                const _sdl = await import(new URL("../stream-dl.mjs", import.meta.url).href);
-                const _bpm = _sdl.buildProgressMsg;
-                const _qlLabels = { 1: "منخفضة 360p", 2: "متوسطة 480p", 3: "عالية 720p" };
-                const _qlLbl = _qlLabels[_fmQv] || "متوسطة 720p";
-                await _fPrgSend(_bpm(_fmQ, "search", _qlLbl, 0, 0, 0));
-                const _filmRes = await _sdl.streamFilm(_fmQ, _fmQv, async (stage, title, ql, recv, tot, pct) => {
-                  await _fPrgSend(_bpm(title || _fmQ, stage, ql || _qlLbl, recv || 0, tot || 0, pct));
-                });
-                const _filmCaption = "🎬 *" + _filmRes.title.slice(0, 60) + "*\n🎯 جودة " + _qlLbl + " | 📡 بث مباشر — صفر تخزين";
-                const _fBase = {
-                  caption: _filmCaption,
-                  mimetype: "video/mp4",
-                  gifPlayback: false,
-                  jpegThumbnail: _filmRes.thumb || Buffer.alloc(0)
-                };
-                let _fSent = false;
-                if (_filmRes.directUrl) {
-                  try {
-                    // واتساب يبث الرابط بنفسه — صفر موارد على السيرفر
-                    await _fPrgSend(_bpm(_filmRes.title, "url_send", _qlLbl, 0, 0, 0));
-                    await activeSock.sendMessage(jid,
-                      { video: { url: _filmRes.directUrl }, ..._fBase },
-                      { mediaUploadTimeoutMs: 3600000 });
-                    _fSent = true;
-                  } catch (fue) {
-                    logger.warn({ fue }, "[/film v3] direct url send failed, falling to stream");
-                  }
-                }
-                if (!_fSent && _filmRes.makeStream) {
-                  await _fPrgSend(_bpm(_filmRes.title, "merging", _qlLbl, 0, 0, -1));
-                  const { stream: _fStrm, cleanup: _fClean } = await _filmRes.makeStream((bytes) => {
-                    _fPrgSend(_bpm(_filmRes.title, "streaming", _qlLbl, bytes, 0, -1)).catch(() => {});
+                const _sdlF = await import(new URL("../stream-dl.mjs", import.meta.url).href);
+                const _fsF  = await import(new URL("../services/media/file-send.mjs", import.meta.url).href);
+                const _fsModF = await import("node:fs");
+                const _bpmF = _sdlF.buildProgressMsg;
+                const _qlLabelsF = { 1: "منخفضة 360p", 2: "متوسطة 480p", 3: "عالية 720p" };
+                const _qlLblF = _qlLabelsF[_fmQv] || "متوسطة 480p";
+                await _fPrgSend(_bpmF(_fmQ, "search", _qlLblF, 0, 0, 0));
+                let _fFail = null;
+                try {
+                  const _src = await _sdlF.filmSourceUrls(_fmQ, _fmQv, async (stage, title) => {
+                    if (stage === "found") await _fPrgSend(_bpmF(title || _fmQ, "found", _qlLblF, 0, 0, 0));
                   });
-                  try {
-                    await activeSock.sendMessage(jid,
-                      { video: { stream: _fStrm }, ..._fBase },
-                      { mediaUploadTimeoutMs: 3600000 });
-                    _fSent = true;
-                  } catch (fpe) {
-                    _fClean();
-                    throw fpe;
-                  }
+                  const _ffmF = await (async () => {
+                    try { const m = await import(new URL("../dist/services/media/ffmpeg-path.mjs", import.meta.url).href); return await m.getFfmpegPath(); } catch { return "/usr/bin/ffmpeg"; }
+                  })();
+                  const _ffprobeF = String(_ffmF).includes("ffmpeg") ? String(_ffmF).replace(/ffmpeg$/, "ffprobe") : null;
+
+                  const _run = await _fsF.downloadSendDelete({
+                    url: _src.videoUrl,
+                    ffmpegPath: _ffmF,
+                    ffprobePath: _ffprobeF && _fsModF.existsSync(_ffprobeF) ? _ffprobeF : null,
+                    tag: "film",
+                    timeoutMs: 1800000,
+                    onStage: (st, x) => {
+                      if (st === "downloading") _fPrgSend(_bpmF(_src.title, "downloading", _qlLblF, x?.bytes || 0, 0, -1)).catch(() => {});
+                      if (st === "verifying") _fPrgSend(_bpmF(_src.title, "verifying", _qlLblF, x?.bytes || 0, 0, -1)).catch(() => {});
+                      if (st === "sending") _fPrgSend(_bpmF(_src.title, "sending", _qlLblF, x?.bytes || 0, 0, -1)).catch(() => {});
+                    },
+                    send: async ({ file, bytes, seconds }) => {
+                      await activeSock.sendMessage(jid, {
+                        video: { stream: _fsModF.createReadStream(file) },
+                        caption: "🎬 *" + String(_src.title).slice(0, 60) + "*\n🎯 جودة " + _qlLblF +
+                                 " | 📥 نُزّل كاملاً | " + (bytes / 1048576).toFixed(1) + "MB",
+                        mimetype: "video/mp4",
+                        gifPlayback: false,
+                        seconds: seconds || _src.seconds || 1,
+                        jpegThumbnail: _src.thumb || Buffer.alloc(0),
+                      }, { mediaUploadTimeoutMs: 3600000 });
+                    },
+                  });
+                  if (!_run.ok) _fFail = _run;
+                } catch (fe) {
+                  _fFail = { ok: false, stage: "exception", reason: String(fe?.message || fe).slice(0, 180) };
+                  logger.warn({ fe }, "[/film] استثناء");
                 }
-                if (!_fSent) throw new Error("تعذّر بث الفيلم من كل المسارات");
-                if (_fPrgKey) try { await activeSock.sendMessage(jid, { delete: _fPrgKey }); } catch {}
+                if (_fPrgKey && !_fFail) { try { await activeSock.sendMessage(jid, { delete: _fPrgKey }); } catch {} }
+                if (_fFail) {
+                  const _stageAr = { download: "التنزيل", verify: "التحقق من الملف", send: "الإرسال", exception: "خطأ غير متوقع" }[_fFail.stage] || _fFail.stage;
+                  try { await activeSock.sendMessage(jid, { text: "❌ تعذّر إرسال الفيلم\n📍 " + _stageAr + "\n🔧 " + String(_fFail.reason || "").slice(0, 170) }); } catch {}
+                }
               }
             } catch (filmErr) {
               logger.warn({ filmErr }, "[/film] failed");
