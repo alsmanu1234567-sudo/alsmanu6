@@ -135,8 +135,8 @@ section('1. Static Analysis');
   });
   totalSuites++;
   if (r.status === 0) {
-    totalPassed += 11;
-    console.log(`${GREEN}✅ PASS${RESET} (11 checks)`);
+    totalPassed += 13;
+    console.log(`${GREEN}✅ PASS${RESET} (13 checks)`);
   } else {
     totalFailed += 1;
     console.log(`${RED}❌ FAIL${RESET}`);
@@ -152,8 +152,8 @@ section('1. Static Analysis');
   });
   totalSuites++;
   if (r.status === 0) {
-    totalPassed += 11;
-    console.log(`${GREEN}✅ PASS${RESET} (11 checks)`);
+    totalPassed += 13;
+    console.log(`${GREEN}✅ PASS${RESET} (13 checks)`);
   } else {
     totalFailed += 1;
     console.log(`${RED}❌ FAIL${RESET}`);
@@ -169,8 +169,8 @@ section('1. Static Analysis');
   });
   totalSuites++;
   if (r.status === 0) {
-    totalPassed += 11;
-    console.log(`${GREEN}✅ PASS${RESET} (11 checks)`);
+    totalPassed += 13;
+    console.log(`${GREEN}✅ PASS${RESET} (13 checks)`);
   } else {
     totalFailed += 1;
     console.log(`${RED}❌ FAIL${RESET}`);
@@ -186,8 +186,8 @@ section('1. Static Analysis');
   });
   totalSuites++;
   if (r.status === 0) {
-    totalPassed += 11;
-    console.log(`${GREEN}✅ PASS${RESET} (11 checks)`);
+    totalPassed += 13;
+    console.log(`${GREEN}✅ PASS${RESET} (13 checks)`);
   } else {
     totalFailed += 1;
     console.log(`${RED}❌ FAIL${RESET}`);

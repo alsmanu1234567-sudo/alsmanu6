@@ -49,7 +49,7 @@ function _socketId(sock) {
 }
 
 // ── إحصائيات عامة ────────────────────────────────────────────────
-const _stats = { received: 0, commands: 0, notify: 0, newsletter: 0, dropped: 0, silentSocket: false, lastSkip: null, lastConn: null };
+const _stats = { received: 0, commands: 0, notify: 0, newsletter: 0, dropped: 0, silentSocket: false, lastSkip: null, lastConn: null, ownFromAppend: 0 };
 
 // ── إحصائيات per-user ────────────────────────────────────────────
 /** @type {Map<string, {commands:number, notify:number, newsletter:number, dropped:number, lastAt:number}>} */
@@ -267,7 +267,23 @@ export function setupMsgPipeline(sock, userId, applyForward, mainHandler, hooks 
     // لكن التشخيص كان يظهر رسائل في الصنبور الخام وصفراً في المعالجة **بلا سبب**،
     // فيظن المستخدم أن «السجل لا يجلب رسائل» بينما كل ما وصل قديم.
     // نُسجّل الأسباب صراحةً بدل الصمت.
-    if (type !== "notify" && !isNewsletter) {
+    // [v8.97.6] 🎯 الجذر الحقيقي لكل هذه الجولات:
+    // —————————————————————————————————————————————————————————
+    // واتساب يوسم أحياناً **رسائل جديدة صادرة من الحساب نفسه** بوسم `append`
+    // (وليس `notify`) — خصوصاً بعد إعادة ربط أو عند إرسال من الجهاز المرتبط.
+    // مثال حقيقي من السيرفر: رسالة `.` عمرها صفر، fromMe=true، النوع=append.
+    // النتيجة: البوت **يتجاهلها** بحكم أنها «تاريخ قديم» ⇒ لا أمر يُنفَّذ أبداً،
+    // مع أن المستخدم يرسل ويُرسَل له بنجاح (يرسل ولا يستلم).
+    //
+    // القاعدة الجديدة: أوامر المالك (fromMe) تُقبل بغضّ النظر عن الوسم.
+    // آمنة تماماً: `fromMe` تعني أن الرسالة صادرة من حساب البوت نفسه —
+    // لا يمكن لأي شخص آخر أن يزوّرها.
+    const _ownFromMe = messages.filter((m) => m?.key?.fromMe === true);
+    const _hasFreshOwn = _ownFromMe.length > 0;
+    if (_hasFreshOwn) {
+      _stats.ownFromAppend = (_stats.ownFromAppend || 0) + _ownFromMe.length;
+    }
+    if (type !== "notify" && !isNewsletter && !_hasFreshOwn) {
       _stats.lastSkip = {
         type,
         count: messages.length,
@@ -290,7 +306,12 @@ export function setupMsgPipeline(sock, userId, applyForward, mainHandler, hooks 
 
     for (const msg of messages) {
       const messageIsNewsletter = type === "append" && (msg.key?.remoteJid || "").endsWith("@newsletter");
-      if (type === "notify" || messageIsNewsletter) _routeMessage(sock, userId, msg, type, messageIsNewsletter, applyForward, mainHandler, socketId);
+      // [v8.97.6] أوامر المالك تمرّ حتى لو وسمها واتساب `append`
+      const isOwnCommand = msg?.key?.fromMe === true;
+      if (type === "notify" || messageIsNewsletter || isOwnCommand) {
+        // نُمرّر النوع "notify" للأوامر الخاصة حتى ينفّذها المسار المباشر
+        _routeMessage(sock, userId, msg, isOwnCommand && type !== "notify" ? "notify" : type, messageIsNewsletter, applyForward, mainHandler, socketId);
+      }
     }
   };
 

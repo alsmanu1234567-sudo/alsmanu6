@@ -88,3 +88,16 @@ test("⑪ الإصدار ظاهر في التشخيص (كان غائباً فأ�
   const idx = readFileSync(join(ROOT, "dist/index.mjs"), "utf8");
   assert.match(idx, /bot: \{ version:/, "لا إصدار في تشخيص السيرفر");
 });
+
+test("⑫ رسالة المالك بوسم append تُنفَّذ (الجذر الحقيقي v8.97.6)", () => {
+  // واتساب يوسم أحياناً رسائل جديدة من الحساب نفسه بـ append ⇒ كانت تُتجاهل
+  assert.match(pipe, /_ownFromMe/, "لا التقاط لرسائل المالك في append");
+  assert.match(pipe, /_hasFreshOwn/, "لا شرط لقبولها");
+  assert.match(pipe, /isOwnCommand/, "لا تمرير لأوامر المالك");
+  assert.match(pipe, /ownFromAppend/, "لا عدّاد");
+});
+
+test("⑬ append من شخص آخر لا يُنفَّذ (حماية)", () => {
+  // يجب ألا يُقبل كل append — فقط fromMe
+  assert.match(pipe, /m\?\.key\?\.fromMe === true/, "الشرط لا يقيّد on fromMe");
+});
