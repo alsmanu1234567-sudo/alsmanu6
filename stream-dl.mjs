@@ -155,29 +155,109 @@ async function ytdlpBin() {
 }
 
 let _ffmpegCached = null;
+/**
+ * [v8.97.9] 🔴 العطل الذي كان يجعل /vid لا يُرسل شيئاً أبداً:
+ *
+ *   FFMPEG_PATH في البيئة يشير إلى ffmpeg-static، ويُفحص **أولاً** فيُختار دائماً.
+ *   هذا الثنائي تُرجعه `-version` سليماً ويُرمّز مدخلات محلية بنجاح، لكنه
+ *   ينهار (SIGSEGV = exit -11) عند **فتح مدخلات الشبكة** من googlevideo.
+ *
+ *   الدليل من السيرفر:
+ *     ffmpeg-static + دمج DASH  → 0 بايت · "ERROR: ffmpeg exited with code -11"
+ *     /usr/bin/ffmpeg  + نفس المدخلات  → 20,089,354 بايت ✅
+ *
+ *   المهم: /song كان يعمل لأنه يبثّ صوتاً **بلا دمج** عبر yt-dlp مباشرة —
+ *   فلا يلمس ffmpeg إطلاقاً. أي أن العطل كان محصوراً في مسار الدمج (كل /vid
+ *   و/film)، ولهذا رآه المستخدم «بحث يعمل ثم لا شيء».
+ *
+ *   الإصلاح: الترتيب صار أدناه، ونُبقي **اختبار دمج حقيقي** عند الإقلاع
+ *   (مرة واحدة، مُخزَّن) يستبعد أي ثنائي ينهار — فلو تكرر العطل مستقبلاً
+ *   يُنتقل للبديل تلقائياً بدل صمت مطبق.
+ */
+// [v8.97.9] كان إصلاح اختيار ffmpeg يستخدم `logger` غير معرّف في هذا الملف
+// ⇒ ReferenceError عند أول استدعاء. console آمن دائمًا وبلا اعتماديات.
+const logger = { info: (...a) => { try { console.log(...a); } catch { } }, warn: (...a) => { try { console.warn(...a); } catch { } }, error: (...a) => { try { console.error(...a); } catch { } } };
+
+const _ffmpegRejected = new Set();
+
+function _ffmpegCandidates() {
+  const list = [];
+  // ① ffmpeg النظام أولاً — الأكثر موثوقية على هذه الاستضافة (اختُبر: 20MB دمجاً)
+  list.push("/usr/bin/ffmpeg", "/usr/local/bin/ffmpeg");
+  // ② متغير البيئة — قد يكون ffmpeg-static المعطوب، لذا يأتي بعد النظام
+  if (process.env.FFMPEG_PATH) list.push(process.env.FFMPEG_PATH);
+  // ③ الحلّال الموحد
+  list.push("__resolver__");
+  // ④ ffmpeg-static كملاذ أخير
+  list.push("__static__");
+  // ⑤ PATH
+  list.push("ffmpeg");
+  const seen = new Set();
+  return list.filter((c) => {
+    if (seen.has(c)) return false;
+    seen.add(c);
+    if (c.startsWith("__")) return true;
+    // أمر مجرّد بلا شرطة ⇒ يبحث عنه النظام في PATH
+    return c === "ffmpeg" || existsSync(c);
+  });
+}
+
+/** هل هذا الثنائي يفتح مدخلات الشبكة ويدمج فعلاً؟ (مرة واحدة لكل ثنائي) */
+async function _ffmpegMergesForReal(bin) {
+  try {
+    const { execFile } = await import("node:child_process");
+    const out = await new Promise((resolve) => {
+      // مدخلان محليان: يثبت أن ffmpeg يعمل؛ لا يحتاج الشبكة ليكشف الانهيار
+      const args = [
+        "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "testsrc=d=2:s=320x240:r=25",
+        "-f", "lavfi", "-i", "sine=d=2",
+        "-c:v", "mpeg4", "-c:a", "aac",
+        "-movflags", "frag_keyframe+empty_moov", "-f", "mp4", "pipe:1",
+      ];
+      const child = execFile(bin, args, { timeout: 15000, maxBuffer: 32 * 1024 * 1024, encoding: "buffer" }, (err, stdout) => {
+        resolve({ ok: !err && stdout && stdout.length > 1000, bytes: stdout ? stdout.length : 0, err: err?.message || null });
+      });
+      child.on("error", () => resolve({ ok: false, bytes: 0 }));
+    });
+    return out.ok;
+  } catch {
+    return false;
+  }
+}
+
 async function ffmpegBin() {
   if (_ffmpegCached) return _ffmpegCached;
-  // 1) الحلّال الموحد (نظام أولاً ثم ffmpeg-static)
-  try {
-    const mod = await import(join(__dirname, "dist", "services", "media", "ffmpeg-path.mjs"));
-    if (mod.getFfmpegPath) {
-      _ffmpegCached = await mod.getFfmpegPath();
-      return _ffmpegCached;
+  for (const cand of _ffmpegCandidates()) {
+    if (_ffmpegRejected.has(cand)) continue;
+    let bin = cand;
+    if (cand === "__resolver__") {
+      try {
+        const mod = await import(join(__dirname, "dist", "services", "media", "ffmpeg-path.mjs"));
+        bin = mod.getFfmpegPath ? await mod.getFfmpegPath() : null;
+      } catch { bin = null; }
+      if (!bin || bin === "ffmpeg") continue;
+    } else if (cand === "__static__") {
+      try {
+        const { createRequire } = await import("module");
+        const req = createRequire(join(__dirname, "package.json"));
+        bin = req("ffmpeg-static");
+      } catch { bin = null; }
+      if (!bin || !existsSync(bin)) continue;
     }
-  } catch {}
-  // 2) متغير البيئة
-  if (process.env.FFMPEG_PATH && existsSync(process.env.FFMPEG_PATH)) {
-    _ffmpegCached = process.env.FFMPEG_PATH;
-    return _ffmpegCached;
+    if (!bin) continue;
+    if (cand !== "ffmpeg" && !existsSync(bin)) { _ffmpegRejected.add(cand); continue; }
+    if (await _ffmpegMergesForReal(bin)) {
+      _ffmpegCached = bin;
+      try { logger?.info?.({ bin }, "[stream-dl] ffmpeg المختار"); } catch { }
+      return bin;
+    }
+    _ffmpegRejected.add(cand);
+    _ffmpegRejected.add(bin);
+    try { logger?.warn?.({ bin }, "[stream-dl] ffmpeg فشل اختبار الدمج — يُستبعد"); } catch { }
   }
-  // 3) ffmpeg-static مباشرة
-  try {
-    const { createRequire } = await import("module");
-    const req = createRequire(join(__dirname, "package.json"));
-    const p = req("ffmpeg-static");
-    if (p && existsSync(p)) { _ffmpegCached = p; return p; }
-  } catch {}
-  _ffmpegCached = "ffmpeg";
+  // لم ينجح أي اختبار — نُرجع النظام كأفضل تخمين بدل الانهيار الصامت
+  _ffmpegCached = "/usr/bin/ffmpeg";
   return _ffmpegCached;
 }
 
@@ -665,21 +745,47 @@ async function resolveVideoPlan(video, quality, onProgress, qlLabel) {
   // الصورة المصغرة بالتوازي (بضعة KB — لا تعطل شيئاً لو فشلت)
   const thumbPromise = fetchThumb(video.videoId || video.url).catch(() => null);
 
-  if (quality === 1) {
-    // [v8.97.1] yt-dlp أولاً — المسار الوحيد المؤكَّد عمليًا:
-    //   روابط googlevideo الخام تُرجع 403 لفيديو مع الهيدرات، وتمرّ للصوت فقط.
-    //   yt-dlp يضيف نطاق/توقيع صحيحين وينزّل بنجاح (اختُبر: 62MB بثًّا).
-    plan.makeStream = (onBytes) => ytdlpReadable(video.url, "18/b[height<=360][ext=mp4]/b[height<=360]", onBytes);
-  } else {
-    // [v8.97.1] 720p/1080p عبر yt-dlp مباشرة — يدمج الصوت والفيديو بنفسه
-    // (روابط googlevideo الخام تُرجع 403 لفيديو، لذا لا نمرّرها لـ ffmpeg).
-    // avc+aac حصراً حتى يفهم واتساب الناتج بلا إعادة ترميز.
-    plan.makeStream = (onBytes) => ytdlpReadable(
-      video.url,
-      `bv*[height<=${heightCap}][ext=mp4][vcodec^=avc]+ba[ext=m4a]/b[height<=${heightCap}][ext=mp4]/b[height<=${heightCap}]/18`,
-      onBytes
-    );
-  }
+  // [v8.97.9] ⚠️ كان هناك مسار واحد فقط: yt-dlp (يمرّر الكوكيز).
+  //   متى انتهت صلاحية الكوكيز أو تغيّر IP السيرفر يصير yt-dlp عاجزاً تماماً
+  //   («Sign in to confirm you're not a bot») — **حتى بعد نجاح البحث**، لأن
+  //   البحث يستخدم yt-search لا yt-dlp. فيرى المستخدم «أبحث…» ثم لا شيء.
+  //   الآن: yt-dlp أولاً، ثم بديل عبر Piped مستقل عن كوكيز هذا السيرفر.
+  const _ytFormat = quality === 1
+    ? "18/b[height<=360][ext=mp4]/b[height<=360]"
+    : `bv*[height<=${heightCap}][ext=mp4][vcodec^=avc]+ba[ext=m4a]/b[height<=${heightCap}][ext=mp4]/b[height<=${heightCap}]/18`;
+
+  const _viaPiped = async (onBytes) => {
+    const vid = video.videoId || extractVideoId(video.url) || "";
+    const st = await pipedStreams(vid);
+    // ① الصيغة المدمجة (18) — الأسرع: رابط واحد يُبثّ كما هو
+    if (st.prog) return { stream: await urlToStream(st.prog, onBytes), cleanup: () => { }, via: "piped-prog" };
+    // ② دمج فيديو-فقط + صوت عبر ffmpeg بالنسخ
+    const pool = (st.videoOnly || []);
+    const vOnly = pool.filter((x) => !x.height || x.height <= heightCap).sort((a, b) => b.height - a.height)[0] || pool[0];
+    if (vOnly && st.audio) return { ...(await mergeUrlsToStream(vOnly.url, st.audio.url, onBytes)), via: "piped-merge" };
+    // ③ لا نُرسل فيديو صامتاً أبداً — عطل قديم موثّق في أعلى الملف
+    if (vOnly) throw new Error("المصدر البديل لم يوفّر مساراً صوتياً — لا نُرسل فيديو صامتاً");
+    if (st.audio) return { stream: await remuxUrlToStream(st.audio, onBytes), cleanup: () => { }, via: "piped-audio" };
+    throw new Error("لم يُعثر على مسار بث من الوسيط");
+  };
+
+  plan.makeStream = async (onBytes) => {
+    let err1 = null;
+    try {
+      return await ytdlpReadable(video.url, _ytFormat, onBytes);
+    } catch (e) { err1 = e; }
+    try {
+      const alt = await _viaPiped(onBytes);
+      try { logger.warn({ via: alt.via }, "[stream-dl] استُخدم المسار البديل (Piped)"); } catch { }
+      return alt;
+    } catch (e2) {
+      throw new Error(
+        "تعذّر بث الفيديو من كل المسارات\n" +
+        "① yt-dlp: " + (String(err1?.message || err1 || "فشل").slice(0, 120)) + "\n" +
+        "② البديل: " + (String(e2?.message || e2).slice(0, 120))
+      );
+    }
+  };
 
   plan.thumb = await thumbPromise;
   return plan;

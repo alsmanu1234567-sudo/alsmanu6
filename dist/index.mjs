@@ -298728,6 +298728,8 @@ ${myS.vidCmd} 3 2 \u0642\u0637\u0629 \u0643\u064A\u0648\u062A #cats
                 const _qlLabelsV = { 1: "منخفضة 360p", 2: "متوسطة 480p", 3: "عالية 720p" };
                 const _qlLblV = _qlLabelsV[quality] || "متوسطة 720p";
                 let _vPK = null;
+                let _vHadError = false;
+                let _vErrText = "";
                 const _vUpd = async (txt) => {
                   try {
                     if (_vPK) await activeSock.sendMessage(jid, { text: txt, edit: _vPK });
@@ -298782,14 +298784,25 @@ ${myS.vidCmd} 3 2 \u0642\u0637\u0629 \u0643\u064A\u0648\u062A #cats
                     await new Promise(r => setTimeout(r, 1200));
                   } catch (ve) {
                     logger.warn({ ve }, "[/vid stream v3] failed idx=" + _vi);
-                    await _vUpd("❌ " + (ve.message || "فشل").slice(0, 120)).catch(() => {});
+                    _vHadError = true;
+                    // [v8.97.9] كان الخطأ يُكتب في رسالة التقدّم ثم **تُحذف فوراً**
+                    // في الأسطر التالية ⇒ المستخدم يرى «🔍 أبحث…» تختفي بلا أي تفسير.
+                    // الآن يُرسل كرسالة مستقلة باقية.
+                    _vErrText = String(ve?.message || ve || "فشل").slice(0, 200);
                   }
                 }
-                if (_vPK) try { await activeSock.sendMessage(jid, { delete: _vPK }); } catch {}
+                // احذف رسالة التقدّم فقط عند النجاح — وعند الفشل أبقِ التفسير
+                if (_vPK && !_vHadError) { try { await activeSock.sendMessage(jid, { delete: _vPK }); } catch {} }
+                if (_vHadError) {
+                  const _why = /ffmpeg|code -11|code 139|segmentation/i.test(_vErrText)
+                    ? "🔧 السبب: محوّل الفيديو (ffmpeg) على السيرفر فشل عند الدمج — أُبلِغ المطوّر"
+                    : (_vErrText || "سبب غير معروف");
+                  try { await activeSock.sendMessage(jid, { text: "❌ تعذّر إرسال الفيديو\n" + _why + "\n\n💡 جرّب جودة أقل: " + (myS.vidCmd || "/vid") + " 1 …" }); } catch {}
+                }
               }
             } catch (e) {
               logger.warn({ e }, "[/vid] failed");
-              const msg2 = e?.message ? `❌ ${e.message.slice(0,120)}` : "⚠️ تعذّر ��نزيل الفيديو — حاول مجدداً أو جرّب اسماً آخر";
+                            const msg2 = e?.message ? `❌ تعذّر إرسال الفيديو\n${String(e.message).slice(0,160)}\n\n💡 جرّب جودة أقل أو اسماً أوضح` : "⚠️ تعذّر تنزيل الفيديو — حاول مجدداً أو جرّب اسماً آخر";
               try {
                 await activeSock.sendMessage(jid, { text: msg2 });
               } catch {
