@@ -1,0 +1,63 @@
+// tests/integration/v8972-wa-commands.test.mjs
+// [v8.97.2] اختبار انحدار: أوامر المجموعات من واتساب لم تكن تُنفَّذ إطلاقاً.
+//
+// ⚠️ العطل الحقيقي الذي كلّف ساعات: `senderIsOwner: false` كان **ثابتاً في الكود**
+// ⇒ مسار المالك معطّل تماماً. وكل أوامر المجموعات (.طرد .حذف .حماية …) تحتاج
+// مشرفاً أو مالكاً ⇒ تُرفض دائماً بـ not-deputy. البوت يبدو شغّالاً ولا يردّ.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
+const guard = readFileSync(join(ROOT, "services/group-guard.mjs"), "utf8");
+const pipe = readFileSync(join(ROOT, "engine/msg-pipeline.mjs"), "utf8");
+
+const { authorize } = await import(join(ROOT, "dist/lib/deputy-admins.mjs"));
+
+const U = "7428421245", G = "120363431863934959@g.us";
+
+test("① senderIsOwner لم يبقَ ثابتاً على false", () => {
+  // العطل الأصلي حرفياً: senderIsOwner: false,
+  assert.doesNotMatch(guard, /senderIsOwner:\s*false/, "ما زال يُمرَّر false ثابتاً");
+  assert.match(guard, /senderIsOwner:\s*_isOwnerNumber/, "لا يُمرَّر المتغيّر المحسوب");
+});
+
+test("② fromMe يعني مالكاً دائماً (LID و participant الفارغ)", () => {
+  assert.match(guard, /if \(message\?\.key\?\.fromMe\) return true;/, "fromMe لا يُعتبر مالكاً");
+});
+
+test("③ المالك يمرّ في كل أوامر المجموعات", () => {
+  for (const key of ["kick", "delete", "mute", "warn", "deputy-add", "deputy-remove"]) {
+    const v = authorize({ userId: U, groupJid: G, senderJid: "249114375739@s.whatsapp.net", senderIsOwner: true, commandKey: key });
+    assert.equal(v.allowed, true, `المالك رُفض في ${key}`);
+  }
+});
+
+test("④ عضو عادي لا يطرد ولا يحذف ولا يعيّن نواباً", () => {
+  for (const key of ["kick", "delete", "mute", "deputy-add"]) {
+    const v = authorize({ userId: U, groupJid: G, senderJid: "249999999999@s.whatsapp.net", commandKey: key });
+    assert.equal(v.allowed, false, `عضو عادي سُمح له بـ ${key}`);
+  }
+});
+
+test("⑤ المرسل يُستنتج من السوكت عند غياب participant", () => {
+  assert.match(guard, /_senderRaw\s*=\s*sock\?\.user\?\.id/, "لا استنتاج للمرسل من السوكت");
+  assert.match(guard, /let senderIsAdmin = false/, "لا معالجة آمنة للإدارة");
+});
+
+test("⑥ مراقبة صمت السوكت موجودة (كانت تغطي العطل تماماً)", () => {
+  assert.match(pipe, /_lastMsgAt/, "لا تتبّع لآخر رسالة");
+  assert.match(pipe, /WA-SILENT/, "لا إعلان عن الصمت");
+  assert.match(pipe, /_lastMsgAt = Date\.now\(\);/, "لا تحديث عند وصول رسالة");
+  assert.match(pipe, /silentSocket/, "لا علم صمت في الإحصاءات");
+});
+
+test("⑦ لا تُقطع الجلسة تلقائياً بسبب الصمت (قرار متعمّد)", () => {
+  // الإعلان فقط، لا onSocketSilent — لأن المجموعات قد تكون هادئة فعلاً
+  const start = pipe.lastIndexOf("if (state === 1) {", pipe.indexOf("WA-SILENT"));
+  const block = pipe.slice(start, pipe.indexOf("WA-SILENT") + 500);
+  assert.doesNotMatch(block, /onSocketSilent\(\)/, "يقطع الجلسة عند الصمت — خطر");
+});

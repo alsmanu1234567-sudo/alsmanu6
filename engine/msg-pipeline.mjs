@@ -49,7 +49,7 @@ function _socketId(sock) {
 }
 
 // ── إحصائيات عامة ────────────────────────────────────────────────
-const _stats = { received: 0, commands: 0, notify: 0, newsletter: 0, dropped: 0 };
+const _stats = { received: 0, commands: 0, notify: 0, newsletter: 0, dropped: 0, silentSocket: false };
 
 // ── إحصائيات per-user ────────────────────────────────────────────
 /** @type {Map<string, {commands:number, notify:number, newsletter:number, dropped:number, lastAt:number}>} */
@@ -195,12 +195,34 @@ export function setupMsgPipeline(sock, userId, applyForward, mainHandler, hooks 
   // فيبقى البوت «شغّالاً» على تيليجرام ولا يستقبل أي رسالة واتساب إلى الأبد.
   // نراقب readyState فعلياً ونطلب إعادة الاتصال بعد ثلاث فحوصات متتالية.
   let _silentChecks = 0, _deadReported = false;
+  // [v8.97.2] 🔇 مراقبة **صمت** السوكت لا موته فقط.
+  // السبب: `ws.readyState === 1` يبقى مفتوحاً بينما واتساب لا يسلّم أي حدث
+  // (رابط Cloudflare مقطوع، أو جلسة أُسقطت من جهة الهاتف). النتيجة: البوت
+  // «شغّال» في كل مؤشر بينما لا رسالة تصل ولا أمر يُنفَّذ — وهذا ما حيّر
+  // التشخيص سابقاً: commands=0 و dropped=0 و لاسبب ظاهر.
+  let _lastMsgAt = Date.now();
+  let _silentAnnounced = false;
+  const _SILENT_MS = Number(process.env.WA_SILENT_MS) || 5 * 60 * 1000;
   const _sockWatch = setInterval(() => {
     if (stopped) return;
     const ws = sock.ws;
     if (!ws) return; // لم تُفتح بعد — close handler سيتولى الفشل
     const state = typeof ws.readyState === "number" ? ws.readyState : 1;
-    if (state === 1) { _silentChecks = 0; _deadReported = false; return; }
+    // السوكت مفتوح لكن لا رسائل منذ مدة ⇒ نُعلن الصمت (لا نقطع تلقائياً:
+    // قد تكون المجموعات هادئة فعلاً، والقطع التعسفي أسوأ من الانتظار)
+    if (state === 1) {
+      const idle = Date.now() - _lastMsgAt;
+      if (idle > _SILENT_MS && !_silentAnnounced) {
+        _silentAnnounced = true;
+        _stats.silentSocket = true;
+        process.stderr.write(
+          `[WA-SILENT] السوكت مفتوح لكن لا رسائل منذ ${Math.round(idle / 60000)} دقيقة ` +
+          `للمستخدم ${String(userId).slice(0, 8)} — تحقّق من الجلسة/الرابط\n`
+        );
+        try { globalThis.__WA_SILENT_AT__ = { userId: String(userId), since: _lastMsgAt, detectedAt: Date.now() }; } catch { }
+      }
+      _silentChecks = 0; _deadReported = false; return;
+    }
     if (state === 0) return; // CONNECTING
     _silentChecks++;
     if (_silentChecks >= 3 && !_deadReported) {
@@ -216,6 +238,8 @@ export function setupMsgPipeline(sock, userId, applyForward, mainHandler, hooks 
   };
   const onMessagesUpsert = ({ messages = [], type } = {}) => {
     if (stopped) return;
+    _lastMsgAt = Date.now();
+    if (_silentAnnounced) { _silentAnnounced = false; _stats.silentSocket = false; try { delete globalThis.__WA_SILENT_AT__; } catch { } }
     _stats.received++;
     if (type === "notify") { heartbeat(); resetRetries(); }
 

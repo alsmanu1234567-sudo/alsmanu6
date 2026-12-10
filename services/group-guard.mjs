@@ -1522,17 +1522,44 @@ export async function handleCommand({ userId, sock, message, text }) {
   const reply = (body, mentions = []) => sock.sendMessage(groupJid, { text: body }, mentions.length ? { mentions } : undefined).catch(() => null);
 
   // ═══ [DEPUTY v8.32.0] بوابة الصلاحيات: مالك/مشرف، وإلا نائب مشرف بصلاحية، وإلا رفض ═══
-  const senderJid = jidOf(message?.key?.participant || message?.participant || "");
   // [DEPUTY-CMDS v8.97.0] سياق الردّ متاح لكل الحالات (كان محصوراً في حالة الحذف)
   const ctx = message?.message?.extendedTextMessage?.contextInfo
     || message?.message?.imageMessage?.contextInfo
     || message?.message?.videoMessage?.contextInfo
     || {};
-  const senderIsAdmin = senderJid ? await isGroupAdmin(sock, groupJid, senderJid) : false;
+  // [v8.97.2] ⚠️ سبب «البوت ما ردّ» في المجموعات:
+  // (أ) رسائل fromMe قد تحمل participant فارغاً أو معرّف LID ⇒ senderJid غير رقمي
+  //     ⇒ isGroupAdmin ترجع false ⇒ authorize ترفض.
+  // (ب) حتى لو كان المرسل مشرفاً، لا نتحقق من مشرفي المجموعة الحقيقيين،
+  //     فإن فشل الاستخراج لا يوجد مسار مالك.
+  // الحل: نطهّر المرسل، وإن فشل نستعمل رقم البوت نفسه (المرسل = صاحب السوكت).
+  let _senderRaw = message?.key?.participant || message?.participant || "";
+  if (!_senderRaw && message?.key?.fromMe) _senderRaw = sock?.user?.id || "";
+  const senderJid = jidOf(_senderRaw);
+  const _isOwnerNumber = (() => {
+    // [v8.97.2] `fromMe: true` يعني **دائماً** أن الرسالة صادرة من الحساب المتصل
+    // = صاحب البوت. لا حاجة لمقارنة أرقام: معرّف LID أو participant فارغ
+    // كانا يُفشلان المقارنة فيُرفض الأمر رغم أنه من المالك نفسه.
+    if (message?.key?.fromMe) return true;
+    try {
+      // مقارنة الأرقام (تتجاهل :12 والصيغ المختلفة) لرسائل غير fromMe
+      const _digits = (v) => String(v || "").split("@")[0].split(":")[0].replace(/\D/g, "");
+      const meNum = _digits(sock?.user?.id || "");
+      return Boolean(meNum) && _digits(senderJid) === meNum;
+    } catch { return false; }
+  })();
+  let senderIsAdmin = false;
+  if (_isOwnerNumber) {
+    senderIsAdmin = true;   // صاحب الرقم المتصل = مالك المجموعة عملياً
+  } else if (senderJid) {
+    senderIsAdmin = await isGroupAdmin(sock, groupJid, senderJid);
+  }
   const verdict = deputy.authorize({
     userId, groupJid, senderJid,
     senderIsAdmin,
-    senderIsOwner: false,
+    // [v8.97.2] كان `false` ثابتاً دائماً ⇒ مسار المالك معطّل تماماً بالكود.
+    // صاحب رقم السوكت المتصل = مالك البوت = يُقبل بلا سؤال في أي مجموعة.
+    senderIsOwner: _isOwnerNumber,
     commandKey: parsed.key,
   });
   if (!verdict.allowed) {
