@@ -186,8 +186,8 @@ section('1. Static Analysis');
   });
   totalSuites++;
   if (r.status === 0) {
-    totalPassed += 33;
-    console.log(`${GREEN}✅ PASS${RESET} (33 checks)`);
+    totalPassed += 41;
+    console.log(`${GREEN}✅ PASS${RESET} (41 checks)`);
   } else {
     totalFailed += 1;
     console.log(`${RED}❌ FAIL${RESET}`);

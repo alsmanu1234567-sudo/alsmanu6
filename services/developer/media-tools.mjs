@@ -24,6 +24,7 @@ export const LIB_DIR = path.resolve(MODULE_ROOT, 'bin', 'libraries');
 export const YTDLP_SOURCE = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp';
 const MAX_BYTES = 40 * 1024 * 1024;
 const MAX_ARCHIVE_BYTES = 120 * 1024 * 1024;
+const NODE_SOURCE = 'https://nodejs.org/dist/v26.15.0/node-v26.15.0-linux-x64.tar.xz';
 const FFMPEG_SOURCE = 'https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz';
 const ML = '[MEDIA-TOOLS]';
 
@@ -58,6 +59,16 @@ export const LIBRARIES = [
     needs: 'لا تحتاج أي شيء — نسخة مستقلة',
     powers: ['/film يحتاجها للتحويل والضغط', '/song لتحويل الصوت', 'دمج الصوت مع الفيديو'],
     note: 'نسخة ساكنة تعمل على أي سيرفر Linux x64 بلا تثبيت نظام. تُفكّ في bin/libraries/.',
+  },
+  {
+    key: 'node-runtime',
+    label: 'Node.js حديث (لحلّ توقيع يوتيوب)',
+    file: 'node',
+    source: NODE_SOURCE,
+    sourceLabel: 'nodejs.org · نسخة LTS لـ Linux x64 (~35MB مضغوط)',
+    needs: 'لا تحتاج شيئاً',
+    powers: ['حلّ توقيع يوتيوب (EJS)', 'بدونه لا تظهر أي صيغة تنزيل'],
+    note: '⭐ الأهم: يوتيوب يشترط Node حديثاً لفكّ تشفير الروابط. نسخة نظامك القديمة تُهمَل ويصبح «لا توجد صيغ» — هذا سبب فشل /vid و/song.',
   },
   {
     key: 'cookies',
@@ -206,7 +217,11 @@ export async function testCookies({ videoId = 'jNQXAC9IVRw' } = {}) {
   const steps = [];
 
   // ① هل النقر بالكوكيز يفتح الفيديو؟
-  const probe = await runOnce(yt.path, ['--no-warnings', '--cookies', COOKIES_FILE, '-J', '--no-playlist', url], 60000);
+  const nodeLib = status.libs.find((l) => l.key === 'node-runtime' && l.installed);
+  const jsArgs = nodeLib ? ['--js-runtimes', 'node:' + nodeLib.path] : [];
+  const ffLib = status.libs.find((l) => l.key === 'ffmpeg' && l.installed);
+  const ffArgs = ffLib ? ['--ffmpeg-location', ffLib.path] : [];
+  const probe = await runOnce(yt.path, ['--no-warnings', ...jsArgs, '--cookies', COOKIES_FILE, '-J', '--no-playlist', url], 60000);
   const probeErr = (probe.err || '').slice(-400);
   if (probe.code !== 0) {
     const botBlock = /sign in to confirm|not a bot/i.test(probeErr);
@@ -237,7 +252,7 @@ export async function testCookies({ videoId = 'jNQXAC9IVRw' } = {}) {
   // ③ تنزيل أول 3 بايتات فعلياً
   const fmt = formats.find((f) => f.vcodec !== 'none') ? formats.filter((f) => f.vcodec !== 'none').pop() : formats[0];
   const outTpl = '/tmp/mediatool-cookietest-' + Date.now() + '.%(ext)s';
-  const dl = await runOnce(yt.path, ['--no-warnings', '--cookies', COOKIES_FILE, '-f', fmt.format_id + '+bestaudio/' + fmt.format_id,
+  const dl = await runOnce(yt.path, ['--no-warnings', ...jsArgs, ...ffArgs, '--cookies', COOKIES_FILE, '-f', fmt.format_id + '+bestaudio/' + fmt.format_id,
     '--max-filesize', '20m', '-o', outTpl, url], 180000);
   if (dl.code !== 0) {
     steps.push({ step: 'تنزيل تجريبي', ok: false, error: (dl.err || '').slice(-200) });
@@ -303,24 +318,33 @@ export async function librariesOverview() {
   const yt = libs.find((l) => l.key === 'yt-dlp');
   const ytLinux = libs.find((l) => l.key === 'yt-dlp-linux');
   const ffLib = libs.find((l) => l.key === 'ffmpeg');
+  const nodeLib = libs.find((l) => l.key === 'node-runtime');
   const ffOk = Boolean(ffLib?.installed) || ff.code === 0;
   const ytOk = Boolean(yt?.installed || ytLinux?.installed);
+  // Node حديث إلزامي: بدونه لا تعطي يوتيوب أي صيغة ⇒ «لم أجد محتوى»
+  const sysNode = await runOnce('node', ['--version'], 8000);
+  const sysNodeMajor = Number((String(sysNode.out || '').match(/v?(\d+)/) || [])[1] || 0);
+  const nodeMajor = nodeLib?.installed ? Number((String(nodeLib.version || '').match(/v?(\d+)/) || [])[1] || 0) : 0;
+  const nodeOk = nodeMajor >= 22 || sysNodeMajor >= 22;
   return {
     libs,
     env: {
       dir: LIB_DIR,
       python: py.code === 0 ? (py.out || py.err).replace(/^Python\s*/, '') : null,
       ffmpeg: ffOk ? (ffLib?.path || 'ffmpeg') : null,
-      node: process.version,
+      node: nodeOk ? (nodeLib?.version || sysNode.out) : (sysNode.out || process.version) + ' (قديم)',
       cwd: process.cwd(),
     },
     readiness: {
-      youtube: ytOk,
+      youtube: ytOk && nodeOk,
       convert: ffOk,
-      commands: { '/vid': ytOk, '/song': ytOk, '/film': ytOk && ffOk },
+      signature: nodeOk,
+      commands: { '/vid': ytOk && nodeOk, '/song': ytOk && nodeOk, '/film': ytOk && nodeOk && ffOk },
+      nodeMajor: nodeMajor || sysNodeMajor || 0,
       blockers: [
         ...(ytOk ? [] : ['مكتبة yt-dlp مفقودة — اضغط «تنزيل» لإصلاح /vid /song /film']),
-        ...(ffOk ? [] : ['ffmpeg مفقودة — /film يحتاجها للتحويل']),
+        ...(nodeOk ? [] : ['Node.js قديم (أقل من 22) — ⭐ هذا سبب «لم أجد محتوى»: يوتيوب يرفض إعطاء صيغ. اضغط «تنزيل الكل».']),
+        ...(ffOk ? [] : ['ffmpeg مفقودة — /film و/song (تحويل mp3) يحتاجانها']),
       ],
     },
   };
@@ -384,11 +408,62 @@ async function installFfmpeg({ onProgress = null, fetchImpl = globalThis.fetch }
 }
 const throwIfNoDir = () => Error('لم أجد مجلد ffmpeg داخل الأرشيف');
 
+/** تنزيل Node.js حديث واستخراج الملف التنفيذي فقط إلى bin/libraries/node */
+async function installNodeRuntime({ onProgress = null, fetchImpl = globalThis.fetch } = {}) {
+  const say = say0(onProgress);
+  await mkdir(LIB_DIR, { recursive: true });
+  const archive = path.join(LIB_DIR, 'node.tar.xz');
+  say('⬇️ تنزيل Node.js (~35 م.ب) …');
+  const res = await fetchImpl(NODE_SOURCE, { redirect: 'follow', headers: { 'user-agent': 'alsmanu6-media-tools' }, signal: AbortSignal.timeout(300000) });
+  if (!res.ok) throw Error(`تعذّر تنزيل Node (HTTP ${res.status})`);
+  const total = Number(res.headers.get('content-length') || 0);
+  const chunks = []; let received = 0, lastPct = 0;
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    for (; ;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(Buffer.from(value)); received += value.length;
+      if (received > MAX_ARCHIVE_BYTES) throw Error('الأرشيف أكبر من الحد المسموح');
+      if (total) { const pct = Math.floor((received / total) * 100); if (pct >= 10 && pct >= lastPct + 10) { lastPct = pct - (pct % 10); say(`⬇️ ${pct}% — ${(received / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} م.ب`); } }
+    }
+  } else { const b = Buffer.from(await res.arrayBuffer()); chunks.push(b); received = b.length; }
+  const buf = Buffer.concat(chunks);
+  if (buf.length < 1000000) throw Error('الملف صغير جداً — قد يكون صفحة خطأ');
+  await writeFile(archive, buf);
+  say('📦 استخراج node …');
+  const stage = path.join(LIB_DIR, 'node-stage');
+  await rm(stage, { recursive: true, force: true }).catch(() => { });
+  await mkdir(stage, { recursive: true });
+  // نستخرج الملف للخروج المعياري مباشرة (tar -O) — أوثق من الاستخراج لمجلد
+  const listing = await runOnce('tar', ['-tJf', archive], 180000);
+  const entry = (listing.out || '').split('\n').map((x) => x.trim()).find((x) => /(^|\/)bin\/node$/.test(x));
+  if (!entry) throw Error('الأرشيف لا يحتوي ملف node');
+  const extract = await runOnce('sh', ['-c', `tar -xJf ${JSON.stringify(archive)} ${JSON.stringify(entry)} -O > ${JSON.stringify(path.join(LIB_DIR, 'node.new'))}`], 240000);
+  if (extract.code !== 0) throw Error('استخراج node فشل: ' + (extract.err || '').slice(0, 200));
+  const newNodePath = path.join(LIB_DIR, 'node.new');
+  const newStat = await stat(newNodePath).catch(() => null);
+  if (!newStat || newStat.size < 50000000) throw Error('ملف node المستخرج غير صالح');
+  const target = path.join(LIB_DIR, 'node');
+  await rm(target, { force: true }).catch(() => { });
+  await rename(newNodePath, target).catch(async () => { await writeFile(target, await readFile(newNodePath)); await rm(newNodePath, { force: true }).catch(() => { }); });
+  await chmod(target, 0o755);
+  await rm(stage, { recursive: true, force: true }).catch(() => { });
+  await rm(archive, { force: true }).catch(() => { });
+  say('🔎 التحقق من التشغيل …');
+  const v = await runOnce(target, ['--version'], 30000);
+  const version = (v.out || v.err || '').trim().slice(0, 20);
+  const ok = v.code === 0 && /^v\d+/.test(version);
+  say(ok ? `✅ Node جاهز — ${version}` : `⚠️ Node نُزّل لكن التشغيل فشل: ${(v.err || '').slice(0, 150)}`);
+  return { ok, key: 'node-runtime', path: target, version, sizeMB: Number((received / 1048576).toFixed(2)), error: ok ? null : (v.err || '').slice(0, 300) };
+}
+
 /** تنزيل مكتبة (بثّ تقدّم عبر onProgress) */
 export async function installLibrary(key, { onProgress = null, fetchImpl = globalThis.fetch } = {}) {
   const def = LIBRARIES.find((l) => l.key === key);
   if (!def) throw Error('مكتبة غير معروفة');
   if (def.key === 'ffmpeg') return installFfmpeg({ onProgress: say0(onProgress) });
+  if (def.key === 'node-runtime') return installNodeRuntime({ onProgress: say0(onProgress) });
   if (def.manual || !def.source) throw Error(def.note || 'هذه المكتبة تُثبَّت يدوياً');
   await mkdir(LIB_DIR, { recursive: true });
   const target = path.join(LIB_DIR, def.file);
@@ -472,7 +547,10 @@ export async function selfTest({ url = 'https://www.youtube.com/watch?v=jNQXAC9I
   if (!yt) return { ok: false, reason: 'yt-dlp غير مثبتة', readiness: status.readiness, env: status.env };
 
   const results = { audio: null, video: null, url, binary: yt.path, version: yt.version };
-  const probe = await runOnce(yt.path, ['--no-warnings', '-J', '--no-playlist', url], 45000);
+  const nodeLib0 = status.libs.find((l) => l.key === 'node-runtime' && l.installed);
+  const js0 = nodeLib0 ? ['--js-runtimes', 'node:' + nodeLib0.path] : [];
+  const ck0 = (await cookiesStatus()).installed ? ['--cookies', COOKIES_FILE] : [];
+  const probe = await runOnce(yt.path, ['--no-warnings', ...js0, ...ck0, '-J', '--no-playlist', url], 60000);
   results.metadata = probe.code === 0
     ? (() => { try { const j = JSON.parse(probe.out); return { title: j.title, duration: j.duration, formats: (j.formats || []).length }; } catch { return null; } })()
     : { error: probe.err.slice(0, 300) };
@@ -480,10 +558,13 @@ export async function selfTest({ url = 'https://www.youtube.com/watch?v=jNQXAC9I
   const tryDownload = async (kind) => {
     const outTpl = `/tmp/mediatool-${kind}-${Date.now()}.%(ext)s`;
     const ffLib = status.libs.find((l) => l.key === 'ffmpeg' && l.installed);
+    const nodeLib = status.libs.find((l) => l.key === 'node-runtime' && l.installed);
     const ffArgs = ffLib ? ['--ffmpeg-location', ffLib.path] : [];
+    const jsArgs = nodeLib ? ['--js-runtimes', 'node:' + nodeLib.path] : [];
+    const ckArgs = (await cookiesStatus()).installed ? ['--cookies', COOKIES_FILE] : [];
     const args = kind === 'audio'
-      ? ['--no-warnings', '-x', '--audio-format', 'mp3', '--max-filesize', '12m', ...ffArgs, '-o', outTpl, url]
-      : ['--no-warnings', '-f', 'worst[ext=mp4]/worst', '--max-filesize', '12m', ...ffArgs, '-o', outTpl, url];
+      ? ['--no-warnings', ...jsArgs, ...ckArgs, '-x', '--audio-format', 'mp3', '--max-filesize', '12m', ...ffArgs, '-o', outTpl, url]
+      : ['--no-warnings', ...jsArgs, ...ckArgs, '-f', 'worst[ext=mp4]/worst', '--max-filesize', '12m', ...ffArgs, '-o', outTpl, url];
     const r = await runOnce(yt.path, args, 180000);
     if (r.code !== 0) return { ok: false, error: r.err.slice(-400) };
     try {

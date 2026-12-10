@@ -293089,10 +293089,43 @@ async function getFfmpeg() {
 }
 async function getNodeBin() {
   if (_nodeBinPath) return _nodeBinPath;
+  // [MEDIA-TOOLS v8.96.1] ⚠️ هذا كان سبب فشل /vid و/song كاملاً:
+  // يوتيوب صار يشترط Node حديثاً لفكّ توقيع الروابط (EJS). نسخة النظام القديمة
+  // تُرفض بصمت ⇒ «لا توجد صيغة قابلة للتنزيل» ⇒ البوت يقول «لم أجد محتوى».
+  // نُفضّل Node الذي نزّله المطوّر من اللوحة، ونتحقق أن إصداره 22 أو أحدث.
+  const minMajor = 22;
+  const versionOf = async (bin) => {
+    try {
+      const { stdout } = await execFileP(bin, ["--version"], { timeout: 8000 });
+      const m = String(stdout).trim().match(/^v?(\d+)/);
+      return m ? Number(m[1]) : 0;
+    } catch { return 0; }
+  };
+  const candidates = [
+    join4(__dirname2, "../bin/libraries/node"),
+    join4(__dirname2, "../../bin/libraries/node"),
+    process.env.NODE_BIN || "",
+    process.execPath
+  ].filter(Boolean);
+  for (const c of candidates) {
+    try { await execFileP("test", ["-x", c]); } catch { continue; }
+    const major = await versionOf(c);
+    if (major >= minMajor) {
+      _nodeBinPath = c;
+      logger.info({ node: c, major }, "[node] runtime for yt-dlp signature solving");
+      return c;
+    }
+  }
+  // لا يوجد حديث: نرجع الموجود مع تحذير — سيفشل حلّ التوقيع وسنُظهر السبب للمستخدم
   try {
     const { stdout } = await execFileP("which", ["node"], { timeout: 5000 });
     const p = stdout.trim();
-    if (p) { _nodeBinPath = p; return p; }
+    if (p) {
+      const major = await versionOf(p);
+      logger.warn({ node: p, major }, "[node] نسخة قديمة — يوتيوب سيرفض إعطاء صيغ؛ نزّل Node من لوحة المطوّر");
+      _nodeBinPath = p;
+      return p;
+    }
   } catch {}
   _nodeBinPath = process.execPath;
   return _nodeBinPath;

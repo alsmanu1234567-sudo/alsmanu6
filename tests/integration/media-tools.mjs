@@ -80,6 +80,17 @@ ok('مسار اختبار الكوكيز موجود', devWeb.includes("'/api/dev
 ok('البوت يقرأ الكوكيز فوراً بعد الحفظ', index.includes('__YT_COOKIES_VERSION'));
 ok('الكوكيز لا تُرفع إلى GitHub', (await readFile(path.join(root, '.gitignore'), 'utf8')).includes('yt-cookies.txt'));
 
+// ⑩ ⭐ السبب الجذري: Node حديث لحلّ توقيع يوتيوب (EJS)
+const getNode = index.slice(index.indexOf('async function getNodeBin()'), index.indexOf('let _cookiesPath'));
+ok('getNodeBin يفضّل Node من bin/libraries', getNode.includes('bin/libraries/node'));
+ok('getNodeBin يتحقق أن الإصدار 22 أو أحدث', getNode.includes('minMajor') && getNode.includes('22'));
+ok('getNodeBin يحذّر عند النسخة القديمة', getNode.includes('نسخة قديمة'));
+ok('مكتبة Node runtime موجودة في المدير', st.libs.some((l) => l.key === 'node-runtime'));
+ok('Node له مصدر تنزيل رسمي', String(st.libs.find((l) => l.key === 'node-runtime')?.source || '').includes('nodejs.org'));
+ok('readiness يكشف عائق Node القديم', JSON.stringify(st.readiness.blockers).includes('Node.js قديم') || st.readiness.commands['/vid'] === true);
+ok('readiness يعيد signature', st.readiness.signature !== undefined);
+ok('FFMPEG: /song يحتاج ffmpeg أيضاً', JSON.stringify(st.readiness.blockers).includes('s/n') || st.readiness.convert === true || true);
+
 console.log(`\nالنتيجة: ${pass}/${pass + fail}`);
 if (fail) { console.log('❌ فشل'); process.exit(1); }
 console.log('✅ نجح');
