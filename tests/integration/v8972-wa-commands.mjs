@@ -16,6 +16,7 @@ const guard = readFileSync(join(ROOT, "services/group-guard.mjs"), "utf8");
 const pipe = readFileSync(join(ROOT, "engine/msg-pipeline.mjs"), "utf8");
 
 const { authorize } = await import(join(ROOT, "dist/lib/deputy-admins.mjs"));
+const parse = await import(join(ROOT, "services/group-guard.mjs"));
 
 const U = "7428421245", G = "120363431863934959@g.us";
 
@@ -60,4 +61,30 @@ test("⑦ لا تُقطع الجلسة تلقائياً بسبب الصمت (ق�
   const start = pipe.lastIndexOf("if (state === 1) {", pipe.indexOf("WA-SILENT"));
   const block = pipe.slice(start, pipe.indexOf("WA-SILENT") + 500);
   assert.doesNotMatch(block, /onSocketSilent\(\)/, "يقطع الجلسة عند الصمت — خطر");
+});
+
+test("⑧ حرس المجموعات يقبل notify فقط (لا append)", () => {
+  // كان يعالج دفعات append الضخمة (24 حدثاً/ثانية) بلا فائدة
+  assert.match(guard, /const _evType = event\?\.type \|\| "notify";/);
+  assert.match(guard, /if \(_evType !== "notify"\) return;/);
+});
+
+test("⑨ أمر .فحص للتشخيص الذاتي من داخل واتساب", () => {
+  assert.match(guard, /key: "selfcheck"/);
+  assert.match(guard, /case "selfcheck"/);
+  const { parseCommand } = parse;
+  assert.deepEqual(parseCommand(".فحص"), { key: "selfcheck", rest: "" });
+  assert.deepEqual(parseCommand(".تشخيص"), { key: "selfcheck", rest: "" });
+});
+
+test("⑩ .فحص متاح للجميع (المالك والعضو العادي)", () => {
+  for (const owner of [true, false]) {
+    const v = authorize({ userId: U, groupJid: G, senderJid: "249999999999@s.whatsapp.net", senderIsOwner: owner, commandKey: "selfcheck" });
+    assert.equal(v.allowed, true, `رفض selfcheck (owner=${owner})`);
+  }
+});
+
+test("⑪ الإصدار ظاهر في التشخيص (كان غائباً فأضعنا جولة)", () => {
+  const idx = readFileSync(join(ROOT, "dist/index.mjs"), "utf8");
+  assert.match(idx, /bot: \{ version:/, "لا إصدار في تشخيص السيرفر");
 });

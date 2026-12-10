@@ -41,7 +41,8 @@ export const PERMISSIONS = [
 // أوامر للقراءة فقط يستطيع أي عضو استخدامها (كما كان قبل نظام النواب)
 // [DEPUTY-CMDS v8.97.0] إدارة النواب نفسها: القائمة للجميع (قراءة)،
 // والتعيين/الإزالة/الصلاحيات/الحد للمشرف والمالك فقط — لا تُمنح لنائب.
-export const PUBLIC_COMMANDS = new Set(["list", "warnings", "shield", "kicked", "welcome-status", "deputy-list"]);
+// [v8.97.3] selfcheck عام: يحتاج المالك **و** العضو العادي تشخيص نفسه.
+export const PUBLIC_COMMANDS = new Set(["list", "warnings", "shield", "kicked", "welcome-status", "deputy-list", "selfcheck"]);
 export const ADMIN_ONLY_COMMANDS = new Set(["deputy-add", "deputy-remove", "deputy-perms", "deputy-quota"]);
 
 export const DEFAULTS = Object.freeze({

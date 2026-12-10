@@ -135,8 +135,8 @@ section('1. Static Analysis');
   });
   totalSuites++;
   if (r.status === 0) {
-    totalPassed += 7;
-    console.log(`${GREEN}✅ PASS${RESET} (7 checks)`);
+    totalPassed += 11;
+    console.log(`${GREEN}✅ PASS${RESET} (11 checks)`);
   } else {
     totalFailed += 1;
     console.log(`${RED}❌ FAIL${RESET}`);
@@ -152,8 +152,8 @@ section('1. Static Analysis');
   });
   totalSuites++;
   if (r.status === 0) {
-    totalPassed += 7;
-    console.log(`${GREEN}✅ PASS${RESET} (7 checks)`);
+    totalPassed += 11;
+    console.log(`${GREEN}✅ PASS${RESET} (11 checks)`);
   } else {
     totalFailed += 1;
     console.log(`${RED}❌ FAIL${RESET}`);
@@ -169,8 +169,8 @@ section('1. Static Analysis');
   });
   totalSuites++;
   if (r.status === 0) {
-    totalPassed += 7;
-    console.log(`${GREEN}✅ PASS${RESET} (7 checks)`);
+    totalPassed += 11;
+    console.log(`${GREEN}✅ PASS${RESET} (11 checks)`);
   } else {
     totalFailed += 1;
     console.log(`${RED}❌ FAIL${RESET}`);
@@ -180,18 +180,18 @@ section('1. Static Analysis');
 
 // [v8.97.2] أوامر واتساب: senderIsOwner كان false ثابتاً ⇒ كل الأوامر مرفوضة
 {
-  process.stdout.write(`  ${CYAN}▶${RESET} v8.97.2 WA Commands ... `);
+  process.stdout.write(`  ${CYAN}▶${RESET} v8.97.3 WA Commands ... `);
   const r = spawnSync('node', [join(__dirname, 'integration/v8972-wa-commands.mjs')], {
     cwd: ROOT, timeout: 60_000, encoding: 'utf8'
   });
   totalSuites++;
   if (r.status === 0) {
-    totalPassed += 7;
-    console.log(`${GREEN}✅ PASS${RESET} (7 checks)`);
+    totalPassed += 11;
+    console.log(`${GREEN}✅ PASS${RESET} (11 checks)`);
   } else {
     totalFailed += 1;
     console.log(`${RED}❌ FAIL${RESET}`);
-    failedSuites.push({ label: 'v8.97.2 WA Commands', output: (r.stdout || '') + (r.stderr || '') });
+    failedSuites.push({ label: 'v8.97.3 WA Commands', output: (r.stdout || '') + (r.stderr || '') });
   }
 }
 

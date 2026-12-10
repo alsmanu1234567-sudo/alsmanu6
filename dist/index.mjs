@@ -305357,7 +305357,9 @@ function createDevDiagService() {
     return {
       ok: true,
       now: Date.now(),
-      bot: { pid: process.pid, node: process.version, uptimeSec: Math.round(process.uptime()), rssMB: Math.round(process.memoryUsage().rss / 1048576), startedAt: BOT_START_TS * 1000 },
+      // [v8.97.3] الإصدار ظاهر هنا: كان غائباً فلم نستطع التأكد هل السيرفر
+      // أخذ الكود الجديد أم ما زال على القديم — أضاع ذلك جولة كاملة.
+      bot: { version: (() => { try { return _botVersion(); } catch { return "?"; } })(), pid: process.pid, node: process.version, uptimeSec: Math.round(process.uptime()), rssMB: Math.round(process.memoryUsage().rss / 1048576), startedAt: BOT_START_TS * 1000 },
       owner: { id: String(uid), name: user?.firstName || null },
       socket: { state: sockState(sock), hasUser: !!sock?.user?.id, me: String(sock?.user?.id || "").split(":")[0] || null, source: sockResolve(uid).source, found: sockResolve(uid).all.length },
       numbers: (user?.whatsappNumbers || []).map((n) => ({ number: n.number, status: n.status, sessionId: n.sessionId, active: String(n.number || "").replace(/\D/g, "") === String(sock?.user?.id || "").split(":")[0].split("@")[0] })),

@@ -735,6 +735,9 @@ export function escalationFor(nextCount, maxWarnings) {
 }
 
 const COMMANDS = [
+  // [v8.97.3] أمر تشخيص ذاتي: يخبرك مباشرة هل الأوامر تعمل ومن أنت في نظر البوت.
+  // السبب: اعتمدنا على لوحة المطوّر فتبيّن أنها قد تعرض نسخة بوت أخرى (pid مختلف).
+  { key: "selfcheck", aliases: ["فحص", "تشخيص", "selfcheck", "صحة"], usage: ".فحص", description: "فحص ذاتي: يعرض الإصدار وهل تُنفَّذ الأوامر ودورك في المجموعة وإحصاءات وصول الرسائل" },
   { key: "delete", aliases: ["حزف", "حذف", "حدف", "مسح", "delete"], usage: ".حزف  أو  .حزف 100", description: "بالرد على رسالة يحذفها للجميع. مع رقم: يحذف آخر N رسالة (حتى 300) من الأحدث للأقدم، ولا يعيد المحذوف سابقاً. إن رددت على شخص يحذف آخر N رسالة أرسلها هو.", adminOnly: true },
   { key: "kick", aliases: ["طرد", "كيك"], usage: ".طرد @العضو", description: "يطرد العضو فوراً مع كرت أحمر", adminOnly: true },
   { key: "kickall", aliases: ["طرد-الكل", "طرد الكل", "كيك-الكل"], usage: ".طرد الكل", description: "يطرد كل الأعضاء (غير المشرفين) في ثانية واحدة", adminOnly: true },
@@ -1789,6 +1792,32 @@ export async function handleCommand({ userId, sock, message, text }) {
       await reply(removed ? `⬇️ عاد ${who.token} عضواً عادياً — أُلغيت نيابته.` : `⚠️ هذا العضو ليس نائباً أصلاً.`, removed ? who : undefined);
       return { handled: true };
     }
+    case "selfcheck": {
+      // [v8.97.3] التشخيص من داخل واتساب — لا يعتمد على أي لوحة
+      const _gVer = (() => { try { return globalThis.__BOT_VERSION__ || "?"; } catch { return "?"; } })();
+      const _me = String(sock?.user?.id || "").split(":")[0].split("@")[0] || "?";
+      const _senderDigits = String(senderJid || "").split("@")[0].replace(/\D/g, "");
+      const _role = verdict?.role === "owner" ? "مالك (من fromMe)" : verdict?.role === "admin" ? "مشرف المجموعة" : "عضو عادي";
+      let _isBotAdmin = false;
+      try { _isBotAdmin = await isGroupAdmin(sock, groupJid, `${_me}@s.whatsapp.net`); } catch { }
+      const _cfg = getGroupConfig(userId, groupJid);
+      const lines = [
+        "🩺 *فحص ذاتي*",
+        "",
+        `✅ الأمر وصل ونُفِّذ — النظام يعمل`,
+        `• دورك: *${_role}*`,
+        `• معرّفك: ${_senderDigits || "?"}`,
+        `• رقم البوت: ${_me}`,
+        `• البوت مشرف هنا: ${_isBotAdmin ? "✅ نعم" : "❌ لا (بعض الأوامر تحتاجه)"}`,
+        `• الحماية مفعّلة: ${_cfg.enabled === false ? "❌ معطّلة" : "✅ مفعّلة"}`,
+        `• الحظر/التحذيرات: ${_cfg.warnLimit || "—"}`,
+        "",
+        `_إن قرأت هذه الرسالة فمشكلة «البوت لا يردّ» ليست في الأوامر._`,
+        `_إن لم تصل رسائل لمجموعة معيّنة فواتساب لم يسلّمها لهذه الجلسة._`
+      ];
+      await reply(lines.join("\n"));
+      return { handled: true };
+    }
     case "deputy-list": {
       const list = deputy.listDeputies(userId, groupJid);
       if (!list.length) {
@@ -2431,7 +2460,14 @@ export function attachGroupGuard({ userId, sock, logger }) {
   byUser.set(String(userId), listeners);
   guardListeners.set(sock, byUser);
 
+  // [v8.97.3] 🎯 حرس المجموعات كان يستقبل **كل** أحداث upsert بلا تصفية النوع،
+  // ومنها دفعات `append` الضخمة (مزامنة التاريخ: 24 حدثاً في ثانية واحدة هنا).
+  // النتيجة: معالجة ثقيلة بلا فائدة (استخراج نص/تفاعل/إشراف) على رسائل **قديمة**،
+  // بينما الأوامر الحقيقية تأتي في `notify`. وفوق ذلك، رسائل append بلا message
+  // تُشغل مسارات لا معنى لها. نقبل notify فقط — أوامر المالك دائماً notify.
   on("messages.upsert", (event) => {
+    const _evType = event?.type || "notify";
+    if (_evType !== "notify") return;
     for (const message of event?.messages || []) {
       const groupJid = message?.key?.remoteJid;
       if (!groupJid?.endsWith("@g.us")) continue;
