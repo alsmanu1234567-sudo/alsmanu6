@@ -39,7 +39,10 @@ export const PERMISSIONS = [
 
 /** الأوامر المسموحة للجميع (قراءة فقط) — لا تحتاج صلاحية. */
 // أوامر للقراءة فقط يستطيع أي عضو استخدامها (كما كان قبل نظام النواب)
-export const PUBLIC_COMMANDS = new Set(["list", "warnings", "shield", "kicked", "welcome-status"]);
+// [DEPUTY-CMDS v8.97.0] إدارة النواب نفسها: القائمة للجميع (قراءة)،
+// والتعيين/الإزالة/الصلاحيات/الحد للمشرف والمالك فقط — لا تُمنح لنائب.
+export const PUBLIC_COMMANDS = new Set(["list", "warnings", "shield", "kicked", "welcome-status", "deputy-list"]);
+export const ADMIN_ONLY_COMMANDS = new Set(["deputy-add", "deputy-remove", "deputy-perms", "deputy-quota"]);
 
 export const DEFAULTS = Object.freeze({
   quotaEnabled: true,
@@ -310,6 +313,10 @@ export function resetKickUsage(userId, groupJid, jid) {
 export function authorize({ userId, groupJid, senderJid, senderIsAdmin = false, senderIsOwner = false, commandKey = "" }) {
   if (senderIsOwner || senderIsAdmin) return { allowed: true, role: senderIsOwner ? "owner" : "admin" };
   if (PUBLIC_COMMANDS.has(commandKey)) return { allowed: true, role: "member" };
+  // أوامر تعيين النواب لا يملكها نائب — المشرف/المالك فقط
+  if (ADMIN_ONLY_COMMANDS.has(commandKey)) {
+    return { allowed: false, role: "member", reason: "admin-only", permission: commandKey };
+  }
   const permission = permissionForCommand(commandKey);
   if (!permission) return { allowed: false, role: "member", reason: "unknown-command" };
   const deputy = getDeputy(userId, groupJid, senderJid);

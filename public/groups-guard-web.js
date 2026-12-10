@@ -1232,21 +1232,71 @@
       return GroupGuardUI.open(groupId);
     },
     docs() {
-      const body = modal("📖 أوامر المجموعات");
+      const body = modal("📖 دليل أوامر المجموعات");
       const commands = (state.commands && state.commands.length ? state.commands : FALLBACK_COMMANDS);
+      // [CMDS-GUIDE v8.97.0] بحث + تصفية + أقسام + نسخ + زر للدليل الشامل
+      const cats = [["all", "الكل"], ["admin", "مشرف فقط"], ["member", "للجميع"]];
       body.innerHTML = `
         <div class="gg-wrap">
           <div class="gg-card">
-            <h3>كل الأوامر تبدأ بنقطة (.)</h3>
-            <div class="mut">اكتبها أنت من رقمك المرتبط في أي مجموعة — البوت لا يستجيب لها من الأعضاء الآخرين. أوامر الإدارة تحتاج أن يكون البوت مشرفاً.</div>
-            <div class="gg-cmds">
-              ${commands.map((command) => `<div class="gg-cmd"><code>${esc(command.usage)}</code>
-                ${command.adminOnly ? '<span class="gg-badge">مشرف</span>' : ""}
-                <p>${esc(command.description)}</p></div>`).join("")}
+            <h3>📖 دليل الأوامر</h3>
+            <div class="mut">كل الأوامر تبدأ بنقطة (.). اكتبها من رقمك المرتبط داخل أي مجموعة — البوت لا يستجيب لها من الأعضاء الآخرين. أوامر «مشرف» تحتاج أن يكون البوت مشرفاً في المجموعة.</div>
+            <input class="gg-in" id="ggCmdSearch" placeholder="🔎 ابحث بالأمر أو الوظيفة… مثال: حزف، طرد، منع الروابط" style="margin-top:10px">
+            <div class="gg-actions" id="ggCmdCats" style="margin-top:8px">
+              ${cats.map(([id, label], i) => `<button class="gg-btn ${i === 0 ? "ok" : ""}" data-ggcmdcat="${id}" type="button">${label}</button>`).join("")}
+              <button class="gg-btn" id="ggCmdAll" type="button">📚 الدليل الشامل (كل أوامر البوت)</button>
             </div>
-            <div class="gg-note">كذلك: منشن العضو في رسالة الترحيب يُكتب <b>@nem</b> أو من خلال الرد على رسالته في أوامر الطرد/التحذير.</div>
+            <div class="gg-note" id="ggCmdCount" style="margin-top:8px">${commands.length} أمر</div>
+            <div class="gg-cmds" id="ggCmdList"></div>
+            <div class="gg-note">منشن العضو في رسالة الترحيب يُكتب <b>@nem</b>، أو استخدم الرد على رسالته في أوامر الطرد/التحذير.</div>
           </div>
         </div>`;
+      const listEl = body.querySelector("#ggCmdList");
+      const countEl = body.querySelector("#ggCmdCount");
+      const searchEl = body.querySelector("#ggCmdSearch");
+      let filter = "all", query = "";
+
+      const draw = () => {
+        const q = query.trim().toLowerCase();
+        const rows = commands.filter((c) => {
+          if (filter === "admin" && !c.adminOnly) return false;
+          if (filter === "member" && c.adminOnly) return false;
+          if (!q) return true;
+          return `${c.usage} ${c.description}`.toLowerCase().includes(q);
+        });
+        countEl.textContent = rows.length ? `${rows.length} أمر معروض من ${commands.length}` : "لا نتائج";
+        listEl.innerHTML = rows.length
+          ? rows.map((c) => `<div class="gg-cmd"><code>${esc(c.usage)}</code>
+              ${c.adminOnly ? '<span class="gg-badge">مشرف</span>' : ""}
+              <p>${esc(c.description)}</p>
+              <button class="gg-btn" type="button" data-ggcopy="${esc(c.usage)}" style="margin-top:6px">نسخ</button></div>`).join("")
+          : `<div class="gg-cmd"><p>لا أمر يطابق «${esc(query)}» — جرّب كلمة أخرى.</p></div>`;
+        listEl.querySelectorAll("[data-ggcopy]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const text = btn.getAttribute("data-ggcopy");
+            try { await navigator.clipboard.writeText(text); btn.textContent = "✓ نُسخ"; }
+            catch { btn.textContent = "تعذّر النسخ"; }
+            setTimeout(() => { btn.textContent = "نسخ"; }, 1400);
+          });
+        });
+      };
+
+      searchEl.addEventListener("input", () => { query = searchEl.value; draw(); });
+      body.querySelectorAll("[data-ggcmdcat]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          filter = btn.getAttribute("data-ggcmdcat");
+          body.querySelectorAll("[data-ggcmdcat]").forEach((b) => b.classList.toggle("ok", b === btn));
+          draw();
+        });
+      });
+      const allBtn = body.querySelector("#ggCmdAll");
+      if (allBtn) allBtn.addEventListener("click", () => {
+        if (window.openAllCommands) { window.openAllCommands(); return; }
+        if (window.openCommands) { window.openCommands(); return; }
+        // احتياط: لا تُحمّل النافذة الشاملة
+        alert("الدليل الشامل غير متاح في هذه الصفحة — افتح قسم الأوامر من القائمة الرئيسية.");
+      });
+      draw();
     },
   };
 

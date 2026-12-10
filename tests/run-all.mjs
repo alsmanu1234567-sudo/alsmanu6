@@ -178,6 +178,23 @@ section('1. Static Analysis');
   }
 }
 
+// [v8.97.0] إيقاف الردود · !sp الفوري · دليل الأوامر والنواب · .حزف 100+ · حدّ الأعضاء
+{
+  process.stdout.write(`  ${CYAN}▶${RESET} v8.97 Features ... `);
+  const r = spawnSync('node', [join(__dirname, 'integration/v897-features.mjs')], {
+    cwd: ROOT, timeout: 60_000, encoding: 'utf8'
+  });
+  totalSuites++;
+  if (r.status === 0) {
+    totalPassed += 56;
+    console.log(`${GREEN}✅ PASS${RESET} (56 checks)`);
+  } else {
+    totalFailed += 1;
+    console.log(`${RED}❌ FAIL${RESET}`);
+    failedSuites.push({ label: 'v8.97 Features', output: (r.stdout || '') + (r.stderr || '') });
+  }
+}
+
 // [MEDIA-TOOLS v8.96.0] مكتبة التنزيل من لوحة المطوّر (yt-dlp + ffmpeg)
 {
   process.stdout.write(`  ${CYAN}▶${RESET} Media Tools ... `);

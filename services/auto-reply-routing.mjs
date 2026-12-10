@@ -77,11 +77,38 @@ export function matchesReplyTrigger(rule, text = '') {
 /** Complete target/scope/trigger match used by a message ingress path. */
 export function matchesAutoReplyRule(rule, msg, text = '', { isGroup = null } = {}) {
   if (!rule || rule.isActive === false || !matchesReplyTarget(rule, msg)) return false;
+  if (isBlockedConversation(rule, msg)) return false;
   const group = isGroup == null ? /@g\.us$/i.test(String(msg?.key?.remoteJid || '')) : Boolean(isGroup);
   const scope = String(rule.scope || 'both').toLowerCase();
   if (scope === 'private' && group) return false;
   if ((scope === 'groups' || scope === 'group') && !group) return false;
   return matchesReplyTrigger(rule, text);
+}
+
+/** [BLOCK-TARGETS v8.97.0] هل هذه المحادثة (شخص أو مجموعة) موقوفة لهذا الرد؟
+ *  يقبل مواصفات متعددة للـJID (رقم كامل / رقم بلا رمز / مجموعة) ويقارن
+ *  بالأرقام فقط حتى لا تفشل المقارنة بسبب `:12` أو اختلاف الصيغة. */
+export function isBlockedConversation(rule, msg) {
+  const blocked = Array.isArray(rule?.blockedChats) ? rule.blockedChats : [];
+  if (!blocked.length) return false;
+  const key = msg?.key || {};
+  const chats = [key.remoteJid, key.participantAlt, key.participant, key.remoteJidAlt]
+    .filter(Boolean).map(String);
+  if (!chats.length) return false;
+  const digitsOf = (v) => String(v).split('@')[0].split(':')[0].replace(/\D/g, '');
+  const targets = new Set();
+  for (const raw of chats) targets.add(String(raw));
+  for (const raw of chats) {
+    const d = digitsOf(raw);
+    if (d) targets.add(d);
+  }
+  return blocked.some((b) => {
+    const item = String(b || '');
+    if (!item) return false;
+    if (targets.has(item)) return true;
+    const bd = digitsOf(item);
+    return !!bd && targets.has(bd);
+  });
 }
 
 export function matchesReplyTarget(rule, msg) {

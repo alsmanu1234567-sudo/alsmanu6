@@ -64,7 +64,8 @@ const DEFAULTS = {
   // [CARD-OFF v8.32.0] إيقاف بطاقة نوع معيّن فقط (الحماية تستمر)
   cardsOff: {},
   // [DELETE v8.32.0] أقصى عدد رسائل في أمر .حزف
-  deleteMax: 50,
+  // [DELETE-FIX v8.97.0] رُفع إلى 300 لأن الرسائل كانت تُحذف ناقصة
+  deleteMax: 300,
   audioGuard: false,
   // [BUTTON-GUARD v8.20.0] منع الأزرار وأزرار القوائم (رسائل تفاعلية/قوائم) — مطفأ افتراضياً
   buttonGuard: false,
@@ -522,7 +523,7 @@ export function updateGroupConfig(userId, groupJid, patch = {}) {
         next.cardsOff[kind] = Boolean(src[kind]);
       }
     } else if (key === "deleteMax") {
-      next.deleteMax = Math.max(1, Math.min(200, Number(value) || DEFAULTS.deleteMax));
+      next.deleteMax = Math.max(1, Math.min(300, Number(value) || DEFAULTS.deleteMax));
     } else if (["enabled", "linkGuard", "wordGuard", "stickerGuard", "imageGuard", "cardImages", "audioGuard", "buttonGuard", "reactionGuard", "kickOnLimit", "floodGuard", "repeatGuard", "autoReKick", "dailyReport"].includes(key)) {
       next[key] = Boolean(value);
     } else if (key === "reactionEmojis") {
@@ -734,7 +735,7 @@ export function escalationFor(nextCount, maxWarnings) {
 }
 
 const COMMANDS = [
-  { key: "delete", aliases: ["حزف", "حذف", "حدف", "مسح", "delete"], usage: ".حزف  أو  .حزف 20", description: "بالرد على رسالة يحذفها للجميع. مع رقم: يحذف آخر N رسالة في المجموعة، وإن رددت على شخص يحذف آخر N رسالة أرسلها هو.", adminOnly: true },
+  { key: "delete", aliases: ["حزف", "حذف", "حدف", "مسح", "delete"], usage: ".حزف  أو  .حزف 100", description: "بالرد على رسالة يحذفها للجميع. مع رقم: يحذف آخر N رسالة (حتى 300) من الأحدث للأقدم، ولا يعيد المحذوف سابقاً. إن رددت على شخص يحذف آخر N رسالة أرسلها هو.", adminOnly: true },
   { key: "kick", aliases: ["طرد", "كيك"], usage: ".طرد @العضو", description: "يطرد العضو فوراً مع كرت أحمر", adminOnly: true },
   { key: "kickall", aliases: ["طرد-الكل", "طرد الكل", "كيك-الكل"], usage: ".طرد الكل", description: "يطرد كل الأعضاء (غير المشرفين) في ثانية واحدة", adminOnly: true },
   { key: "add", aliases: ["اضافه", "اضافة", "add"], usage: ".اضافة 249xxxxxxxxx", description: "يضيف رقماً برمز الدولة إلى المجموعة", adminOnly: true },
@@ -742,6 +743,13 @@ const COMMANDS = [
   { key: "open", aliases: ["فتح"], usage: ".فتح", description: "يفتح الدردشة للجميع", adminOnly: true },
   { key: "warn", aliases: ["تحزير", "تحذير", "warn"], usage: ".تحزير @العضو", description: "يضيف تحذيراً واحداً للعضو ويرسل الكرت الأصفر", adminOnly: true },
   { key: "admin", aliases: ["ادمن", "مشرف"], usage: ".ادمن @العضو", description: "يجعل العضو مشرفاً أو يزيل الإشراف إذا كان مشرفاً", adminOnly: true },
+  // ═══ [DEPUTY-CMDS v8.97.0] كانت البنية موجودة (deputy-admins.mjs + واجهة الويب)
+  // ولا يوجد أي أمر واتساب لنواب المشرفين ⇒ «جعل شخص نائباً» لم يكن ممكناً عملياً.
+  { key: "deputy-add", aliases: ["نائب", "اضف نائب", "نائب-اضف"], usage: ".نائب @العضو", description: "يجعل العضو نائب مشرف بكل الصلاحيات (طرد، كتم، حذف، تحذير). بالرد على رسالته: .نائب", adminOnly: true },
+  { key: "deputy-remove", aliases: ["ازل نائب", "الغاء نائب", "شيل نائب"], usage: ".ازل نائب @العضو", description: "يعيد العضو إلى عضو عادي ويلغي كل صلاحيات النيابة", adminOnly: true },
+  { key: "deputy-list", aliases: ["النواب", "قائمة النواب"], usage: ".النواب", description: "يعرض كل نواب المشرفين في المجموعة وصلاحياتهم وكم طرداً تبقّى لكل واحد" }, 
+  { key: "deputy-perms", aliases: ["صلاحيات النائب"], usage: ".صلاحيات النائب @العضو طرد كتم حزف", description: "يحدد صلاحيات نائب بأسمائها: طرد · كتم · فتح · اضافة · تحذير · ترك · حزف · ادمن · فلاتر. بلا أسماء = كل الصلاحيات" }, 
+  { key: "deputy-quota", aliases: ["حد النائب"], usage: ".حد النائب 5 24", description: "يحدد حدّ الطرد لنواب المشرفين: 5 عمليات كل 24 ساعة (0 = بلا حد)" },
   { key: "stickers-off", aliases: ["منع-الملصقات", "منع الملصقات"], usage: ".منع الملصقات", description: "يحذف كل ملصق من غير المشرفين، وكل 5 ملصقات تحذير", adminOnly: true },
   { key: "stickers-on", aliases: ["تفعيل-الملصقات", "تفعيل الملصقات"], usage: ".تفعيل الملصقات", description: "يعيد تشغيل الملصقات ويصفّر العدّاد", adminOnly: true },
   { key: "images-off", aliases: ["منع-الصور", "منع الصور"], usage: ".منع الصور", description: "يحذف أي صورة يرسلها غير المشرفين مع تنبيه", adminOnly: true },
@@ -882,7 +890,9 @@ async function sendCard(sock, groupJid, file, caption, mentions = [], options = 
 const participantsCache = new Map();
 // [DELETE v8.32.0] آخر رسائل كل مجموعة (مفاتيح فقط) لتنفيذ .حزف بعدد
 const recentMessages = new Map();
-const RECENT_MAX = 120;
+// [DELETE-FIX v8.97.0] كان 120 ⇒ طلب حذف 100+ لا يجد ما يكفي، والحذف الثاني
+// كان «يصعد» فوق المحذوف فيحذف رسائل أقدم بدل التي تليها.
+const RECENT_MAX = 600;
 function rememberMessage(groupJid, message) {
   try {
     const key = message?.key;
@@ -898,6 +908,22 @@ function rememberMessage(groupJid, message) {
     while (list.length > RECENT_MAX) list.shift();
     recentMessages.set(groupJid, list);
   } catch { }
+}
+// [DELETE-FIX v8.97.0] مفاتيح الرسائل التي حُذفت فعلاً في كل مجموعة.
+// الهدف: أمر `.حزف 50` ثم `.حزف 50` يجب أن يحذف الـ50 التي تليها لا أن يعود
+// فيحذف نفس الرسائل أو «يصعد» فوقها فيحذف الأقدم.
+const deletedKeys = new Map();
+function groupDeletedIds(groupJid) {
+  let set = deletedKeys.get(groupJid);
+  if (!set) { set = new Set(); deletedKeys.set(groupJid, set); }
+  // تنظيف دوري حتى لا تنمو بلا حد
+  if (set.size > 3000) { const keep = [...set].slice(-1500); set.clear(); keep.forEach((k) => set.add(k)); }
+  return set;
+}
+export function markMessagesDeleted(groupJid, ids = []) {
+  const set = groupDeletedIds(groupJid);
+  for (const id of ids) if (id) set.add(String(id));
+  return set.size;
 }
 export function recentMessagesFor(groupJid) {
   return [...(recentMessages.get(groupJid) || [])];
@@ -1418,6 +1444,28 @@ export async function handleModeration({ userId, sock, message, cfg }) {
   return { handled: false };
 }
 
+// [DEPUTY-CMDS v8.97.0] مساعدات أوامر النواب
+function allDeputyPerms() {
+  const out = {};
+  for (const perm of deputy.PERMISSIONS) out[perm.key] = true;
+  return out;
+}
+function replyTargetParticipantOf(ctx) {
+  try { return ctx?.participant ? jidOf(ctx.participant) : ""; } catch { return ""; }
+}
+async function nameForJid(sock, groupJid, jid) {
+  try {
+    const cached = participantsCache.get(groupJid);
+    const found = (cached || []).find((p) => jidOf(p.id) === jidOf(jid));
+    if (found?.name || found?.notify) return String(found.name || found.notify).slice(0, 80);
+    const meta = await sock.groupMetadata(groupJid);
+    const list = meta?.participants || [];
+    participantsCache.set(groupJid, list);
+    const hit = list.find((p) => jidOf(p.id) === jidOf(jid));
+    return String(hit?.name || hit?.notify || jid.split("@")[0]).slice(0, 80);
+  } catch { return String(jid || "").split("@")[0]; }
+}
+
 function permissionLabel(key) {
   const found = deputy.PERMISSIONS.find((p) => p.key === key);
   return found ? found.label : String(key || "");
@@ -1433,6 +1481,7 @@ async function sendCodesList(sock, groupJid) {
   const sections = [
     { title: "أوامر الأعضاء", rows: list.filter((c) => ["kick", "kickall", "add", "warn", "reset"].includes(c.key)).map(toRow) },
     { title: "أوامر الدردشة", rows: list.filter((c) => ["mute", "open", "admin"].includes(c.key)).map(toRow) },
+    { title: "نواب المشرفين", rows: list.filter((c) => c.key.startsWith("deputy-")).map(toRow) },
     { title: "الفلاتر", rows: list.filter((c) => c.key.startsWith("stickers") || c.key.startsWith("links") || c.key.startsWith("images") || c.key.startsWith("audio")).map(toRow) },
     { title: "نظام الحماية", rows: list.filter((c) => c.key.startsWith("guard") || c.key === "warnings").map(toRow) },
     { title: "الدرع المتقدم", rows: list.filter((c) => ["shield", "flood", "flood-off", "quiet", "quiet-off", "white", "unwhite", "kicked"].includes(c.key)).map(toRow) },
@@ -1474,6 +1523,11 @@ export async function handleCommand({ userId, sock, message, text }) {
 
   // ═══ [DEPUTY v8.32.0] بوابة الصلاحيات: مالك/مشرف، وإلا نائب مشرف بصلاحية، وإلا رفض ═══
   const senderJid = jidOf(message?.key?.participant || message?.participant || "");
+  // [DEPUTY-CMDS v8.97.0] سياق الردّ متاح لكل الحالات (كان محصوراً في حالة الحذف)
+  const ctx = message?.message?.extendedTextMessage?.contextInfo
+    || message?.message?.imageMessage?.contextInfo
+    || message?.message?.videoMessage?.contextInfo
+    || {};
   const senderIsAdmin = senderJid ? await isGroupAdmin(sock, groupJid, senderJid) : false;
   const verdict = deputy.authorize({
     userId, groupJid, senderJid,
@@ -1540,10 +1594,6 @@ export async function handleCommand({ userId, sock, message, text }) {
     }
     case "delete": {
       // [DELETE v8.32.0] حذف للجميع عبر revoke (يشترط أن يكون البوت مشرفاً且在 حدود واتساب)
-      const ctx = message?.message?.extendedTextMessage?.contextInfo
-        || message?.message?.imageMessage?.contextInfo
-        || message?.message?.videoMessage?.contextInfo
-        || {};
       const quotedKey = ctx?.stanzaId ? { remoteJid: groupJid, id: ctx.stanzaId, fromMe: false, participant: ctx.participant } : null;
       const digits = String(rest || "").replace(/\D/g, "");
       const requested = digits ? Number(digits) : 0;
@@ -1560,7 +1610,7 @@ export async function handleCommand({ userId, sock, message, text }) {
 
       if (!requested) {
         if (!quotedKey) {
-          await reply(`🗑️ ردّ على الرسالة التي تريد حذفها ثم أرسل .حزف\nأو استخدم .حزف 20 لحذف آخر 20 رسالة.`);
+          await reply(`🗑️ ردّ على الرسالة التي تريد حذفها ثم أرسل .حزف\nأو استخدم .حزف 100 لحذف آخر 100 رسالة (الحد 300).`);
           return { handled: true };
         }
         const ok = await deleteKey(quotedKey);
@@ -1572,16 +1622,30 @@ export async function handleCommand({ userId, sock, message, text }) {
       const pool = recentMessagesFor(groupJid);
       const filtered = (replyTargetParticipant ? pool.filter((m) => jidOf(m.participant) === replyTargetParticipant) : pool)
         .filter((m) => !quotedKey || m.id !== quotedKey.id);
-      const take = filtered.slice(-target).reverse();
-      if (!take.length) {
+      if (!filtered.length) {
         await reply(`⚠️ لا توجد رسائل محفوظة${replyTargetParticipant ? " لهذا العضو" : ""} في الذاكرة. البوت يحفظ آخر ${RECENT_MAX} رسالة فقط.`);
         return { handled: true, deleted: 0 };
       }
-      let done = 0;
-      for (const item of take) {
-        if (await deleteKey(item.key)) done++;
-        await new Promise((r) => setTimeout(r, 350));
+      // [DELETE-FIX v8.97.0] ⚠️ كان يعيد حذف نفس الرسائل لأن القائمة تُقرأ من
+      // الذاكرة بلا تعلّم ما حُذف. الآن: نتذكّر المحذوف ونستبعده، ونحذف من
+      // الأحدث إلى الأقدم، ويُحذف الجديد فقط في المرة التالية.
+      const deletedIds = groupDeletedIds(groupJid);
+      const remaining = filtered.filter((m) => !deletedIds.has(m.id));
+      if (!remaining.length) {
+        const total = filtered.length;
+        await reply(
+          `⚠️ كل الرسائل المحفوظة${replyTargetParticipant ? " لهذا العضو" : ""} (${total}) محذوفة سابقاً.\n` +
+          `انتظر رسائل جديدة ثم أعد الأمر. الحد الأقصى للحذف في المرة: ${max}.`
+        );
+        return { handled: true, deleted: 0, alreadyDeleted: total };
       }
+      const take2 = remaining.slice(-target).reverse();
+      let done = 0;
+      for (const item of take2) {
+        if (await deleteKey(item.key)) { done++; deletedIds.add(item.id); }
+        await new Promise((r) => setTimeout(r, 120));
+      }
+      const take = take2;
       const who = replyTargetParticipant ? (await mentionFor(sock, groupJid, replyTargetParticipant)).token : "المجموعة";
       const notes = [];
       if (requested > target) notes.push(`الحد الأقصى ${max} — طُلب ${requested}.`);
@@ -1673,6 +1737,83 @@ export async function handleCommand({ userId, sock, message, text }) {
       } catch (error) {
         await reply(`تعذر التغيير: ${String(error?.message || error).slice(0, 140)}`);
       }
+      return { handled: true };
+    }
+    // ═══ [DEPUTY-CMDS v8.97.0] تنفيذ أوامر نواب المشرفين ═══
+    case "deputy-add": {
+      const depTarget = target || replyTargetParticipantOf(ctx);
+      if (!depTarget) { await reply("حدد العضو: `.نائب @العضو` — أو رُدّ على رسالته واكتب `.نائب`"); return { handled: true }; }
+      try {
+        const name = await nameForJid(sock, groupJid, depTarget);
+        deputy.addDeputy(userId, groupJid, depTarget, { name, addedBy: senderJid });
+        deputy.setDeputyPerms(userId, groupJid, depTarget, allDeputyPerms());
+        const who = await mentionFor(sock, groupJid, depTarget);
+        await reply(`🛡️ *${who.token} صار نائب مشرف*\nالصلاحيات: كل شيء (طرد · كتم · فتح · إضافة · تحذير · تصفير · حذف · ترقية · فلاتر)\nحدّ الطرد: ${deputy.getGroupSettings(userId, groupJid).kickLimit} عملية كل ${deputy.getGroupSettings(userId, groupJid).quotaHours} ساعة.\nلتقليل صلاحياته: \`.صلاحيات النائب @العضو كتم حزف\``, { ...who, parse_mode: "Markdown" });
+      } catch (error) {
+        await reply(`⚠️ تعذّر تعيينه نائباً: ${String(error?.message || error).slice(0, 140)}`);
+      }
+      return { handled: true };
+    }
+    case "deputy-remove": {
+      const depTarget = target || replyTargetParticipantOf(ctx);
+      if (!depTarget) { await reply("حدد العضو: `.ازل نائب @العضو`"); return { handled: true }; }
+      const removed = deputy.removeDeputy(userId, groupJid, depTarget);
+      const who = await mentionFor(sock, groupJid, depTarget);
+      await reply(removed ? `⬇️ عاد ${who.token} عضواً عادياً — أُلغيت نيابته.` : `⚠️ هذا العضو ليس نائباً أصلاً.`, removed ? who : undefined);
+      return { handled: true };
+    }
+    case "deputy-list": {
+      const list = deputy.listDeputies(userId, groupJid);
+      if (!list.length) {
+        await reply("لا يوجد نواب مشرفين في هذه المجموعة.\nاجعل أحدهم نائباً: `.نائب @العضو`");
+        return { handled: true };
+      }
+      const lines = list.map((d, i) => {
+        const perms = deputy.PERMISSIONS.filter((perm) => d.perms?.[perm.key]).map((perm) => perm.label).join(" · ") || "بلا صلاحيات";
+        const quota = d.kickLeft === null ? "بلا حد" : `بقي ${d.kickLeft} طرد`;
+        return `${i + 1}. *${d.name || d.jid.split("@")[0]}*\n   ${perms}\n   ${quota}`;
+      });
+      await reply(`🛡️ *نواب المشرفين (${list.length})*\n\n${lines.join("\n")}`, { parse_mode: "Markdown" });
+      return { handled: true };
+    }
+    case "deputy-perms": {
+      const depTarget = target || replyTargetParticipantOf(ctx);
+      if (!depTarget) { await reply("حدد النائب: `.صلاحيات النائب @العضو طرد كتم حزف`"); return { handled: true }; }
+      if (!deputy.isDeputy(userId, groupJid, depTarget)) {
+        await reply("⚠️ هذا العضو ليس نائباً — عيّنه أولاً بالأمر `.نائب @العضو`");
+        return { handled: true };
+      }
+      const words = String(rest || "").split(/[\s,،]+/).filter(Boolean);
+      const wanted = words.filter((w) => !/^@/.test(w) && !/^\d+$/.test(w));
+      const perms = {};
+      if (!wanted.length) {
+        Object.assign(perms, allDeputyPerms());
+      } else {
+        for (const word of wanted) {
+          const norm = normalizeArabic(word);
+          const found = deputy.PERMISSIONS.find((perm) =>
+            normalizeArabic(perm.key) === norm || normalizeArabic(perm.label).includes(norm));
+          if (found) perms[found.key] = true;
+        }
+        if (!Object.keys(perms).length) {
+          await reply(`⚠️ لم أفهم الصلاحيات. الأسماء المتاحة:\n${deputy.PERMISSIONS.map((p) => `• ${p.label} (${p.key})`).join("\n")}`);
+          return { handled: true };
+        }
+      }
+      deputy.setDeputyPerms(userId, groupJid, depTarget, perms);
+      const labels = deputy.PERMISSIONS.filter((p) => perms[p.key]).map((p) => p.label).join(" · ") || "لا شيء";
+      const who = await mentionFor(sock, groupJid, depTarget);
+      await reply(`✅ *صلاحيات ${who.token}*\n${labels}`, who);
+      return { handled: true };
+    }
+    case "deputy-quota": {
+      const nums = String(rest || "").match(/\d+/g) || [];
+      const limit = nums.length ? Math.max(0, Math.min(50, Number(nums[0]))) : 5;
+      const hours = nums.length > 1 ? Math.max(1, Math.min(168, Number(nums[1]))) : 24;
+      deputy.setGroupSettings(userId, groupJid, { quotaEnabled: limit > 0, kickLimit: limit || 5, quotaHours: hours });
+      await reply(limit > 0
+        ? `✅ حدّ الطرد للنواب: *${limit}* عملية كل *${hours}* ساعة.`
+        : `✅ أُلغي حدّ الطرد — النواب يطردون بلا حد.`, { parse_mode: "Markdown" });
       return { handled: true };
     }
     case "stickers-off":

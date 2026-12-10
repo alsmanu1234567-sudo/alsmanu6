@@ -79,7 +79,8 @@
       <label class="aj-row"><input type="checkbox" id="aj-enabled" ${s.enabled ? 'checked' : ''}><span>تفعيل الانضمام التلقائي لروابط الدعوة</span></label>
       <div class="aj-grid">
         <label class="aj-field"><span>الحد اليومي</span><input id="aj-daily" type="number" min="0" max="${esc(limits.daily || 100)}" value="${esc(s.dailyLimit || 0)}"><small>0 = لا انضمام · أقصى ${esc(limits.daily || 100)}</small></label>
-        <label class="aj-field"><span>حد الأعضاء (0 = بلا حد)</span><input id="aj-members" type="number" min="0" max="${esc(limits.members || 100000)}" value="${esc(s.memberThreshold || 0)}"><small>لا ينضم لمجموعة أكبر من هذا العدد</small></label>
+        <label class="aj-field"><span>أقصى عدد أعضاء (0 = بلا حد)</span><input id="aj-members" type="number" min="0" max="${esc(limits.members || 100000)}" value="${esc(s.memberThreshold || 0)}"><small>لا ينضم لمجموعة أكبر من هذا العدد</small></label>
+        <label class="aj-field"><span>أقل عدد أعضاء مطلوب (0 = بلا حد)</span><input id="aj-min-members" type="number" min="0" max="${esc(limits.members || 100000)}" value="${esc(s.minMembers || 0)}"><small>⭐ لا ينضم إذا كانت المجموعة أصغر من هذا العدد — مثلاً 50 يعني يتجاهل المجموعات الصغيرة</small></label>
       </div>
       <label class="aj-row"><input type="checkbox" id="aj-request" ${s.requireJoinRequest ? 'checked' : ''}><span>استخدام طلب الانضمام بدل القبول المباشر</span></label>
       <label class="aj-row"><input type="checkbox" id="aj-notify" ${s.notifyTelegram ? 'checked' : ''}><span>إبلاغي في تيليجرام عند كل انضمام</span></label>
@@ -115,10 +116,9 @@
     const tabs = [['', 'الكل'], ['joined', 'انضم'], ['pending', 'معلّق'], ['skipped', 'تخطّي'], ['failed', 'فشل']]
       .map(([id, label]) => `<button type="button" class="aj-tab ${state.filter === id ? 'on' : ''}" data-filter="${esc(id)}">${esc(label)}</button>`).join('');
     return `<div class="aj-card">
-      <h3>📜 السجل (${rows.length})</h3>
+      <div class="aj-head-row"><h3>📜 السجل (${rows.length})</h3><button class="aj-btn danger" id="aj-clear" type="button">🗑️ مسح السجل</button></div>
       <div class="aj-tabs">${tabs}</div>
       <div class="aj-table-wrap"><table class="aj-table"><thead><tr><th>الحالة</th><th>المجموعة</th><th>الأعضاء</th><th>السبب/الخطأ</th><th>الوقت</th></tr></thead><tbody>${body}</tbody></table></div>
-      <div class="aj-actions"><button class="aj-btn danger" id="aj-clear" type="button">🗑️ مسح السجل</button></div>
     </div>`;
   }
 
@@ -133,6 +133,8 @@
   .aj-chip{padding:10px;border:1px solid #ffffff16;border-radius:14px;background:#ffffff08;text-align:center}
   .aj-chip b{display:block;font-size:15px}.aj-chip span{display:block;margin-top:2px;color:#93a7c0;font-size:10.5px}
   .aj-chip.on b{color:#86efac}.aj-chip.off b{color:#fca5a5}.aj-chip.bad b{color:#fca5a5}.aj-chip.ok b{color:#86efac}
+  .aj-head-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px}
+  .aj-head-row h3{margin:0}
   .aj-card{border:1px solid #ffffff16;border-radius:18px;background:#0e1a2b;padding:15px;min-width:0;max-width:100%;overflow:hidden}
   .aj-card h3{margin:0 0 12px;font-size:13.5px;color:#dbeafe}
   .aj-row{display:flex;align-items:center;gap:9px;margin:9px 0;font-size:12.5px;color:#dbeafe}
@@ -225,6 +227,7 @@
         enabled: checked('aj-enabled'),
         dailyLimit: Number(val('aj-daily')) || 0,
         memberThreshold: Number(val('aj-members')) || 0,
+        minMembers: Number(val('aj-min-members')) || 0,
         requireJoinRequest: checked('aj-request'),
         notifyTelegram: checked('aj-notify'),
       });

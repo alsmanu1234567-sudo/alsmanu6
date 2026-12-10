@@ -311,14 +311,16 @@ function _advGroups(userId) {
 }
 function _advPicker(userId, reply, page = 0, filterText = "") {
   const all = _advGroups(userId);
-  const excluded = Array.isArray(reply?.excludeGroups) ? reply.excludeGroups : [];
+  // [BLOCK-TARGETS v8.97.0] القائمة الآن للـ«موقوفين» (شخص أو مجموعة)
+  const excluded = Array.isArray(reply?.blockedChats) ? reply.blockedChats
+    : (Array.isArray(reply?.excludeGroups) ? reply.excludeGroups : []);
   const q = String(filterText || "").trim().toLowerCase();
   const list = q ? all.filter((g) => g.name.toLowerCase().includes(q) || g.id.includes(q)) : all;
   const size = 6, pages = Math.max(1, Math.ceil(list.length / size));
   const p = Math.min(Math.max(0, Number(page) || 0), pages - 1);
   const rows = list.slice(p * size, (p + 1) * size).map((g) => [{
-    text: `${excluded.includes(g.id) ? "🚫" : "✅"} ${g.name.slice(0, 30)}`,
-    callback_data: `reply_adv_gt_${reply.id}_${p}_${encodeURIComponent(g.id).slice(0, 40)}`,
+    text: `${excluded.includes(g.id) ? "🚫 موقوف" : "✅ يعمل"} · ${g.name.slice(0, 28)}`,
+    callback_data: `reply_adv_gt_${reply.id}_${p}_${_jidCode(g.id)}`,
   }]);
   if (pages > 1) {
     const nav = [];
@@ -327,9 +329,17 @@ function _advPicker(userId, reply, page = 0, filterText = "") {
     if (p + 1 < pages) nav.push({ text: "➡️", callback_data: `reply_adv_gp_${reply.id}_${p + 1}` });
     rows.push(nav);
   }
-  rows.push([{ text: "🔎 بحث", callback_data: `reply_adv_gs_${reply.id}` }, { text: "🙈 إخفاء القائمة", callback_data: `reply_adv_gh_${reply.id}` }]);
-  rows.push([{ text: "🧹 إلغاء كل الاستثناءات", callback_data: `reply_adv_gc_${reply.id}` }, { text: "⬅️ رجوع", callback_data: `reply_adv_${reply.id}` }]);
+  rows.push([{ text: "🔎 بحث بالاسم", callback_data: `reply_adv_gs_${reply.id}` }, { text: `📊 ${excluded.length}/${all.length} موقوف`, callback_data: `reply_adv_gh_${reply.id}` }]);
+  rows.push([{ text: "🧹 تفعيل الكل (إلغاء الإيقاف)", callback_data: `reply_adv_gc_${reply.id}` }, { text: "⬅️ رجوع", callback_data: `reply_adv_${reply.id}` }]);
   return { rows, list, pages, found: list.length, all: all.length, excluded };
+}
+// [BLOCK-TARGETS v8.97.0] ترميز JID كاملاً في callback_data (64 بايت حد تيليجرام).
+// السابق كان يقتطع عند 40 حرفاً ⇒ المجموعات تتبادل/articles ولا تُعرف.
+function _jidCode(jid) {
+  return Buffer.from(String(jid || ""), "utf8").toString("base64url");
+}
+function _jidFromCode(code) {
+  try { return Buffer.from(String(code || ""), "base64url").toString("utf8"); } catch { return ""; }
 }
 function _advFmt(secs) {
   const n = Number(secs) || 0;
@@ -375,7 +385,8 @@ export async function handleAutoReplyCallback(bot2, chatId, userId, data) {
   };
   const groupsPicker = (reply, page = 0, filterText = "") => {
     const all = realGroups();
-    const excluded = Array.isArray(reply.excludeGroups) ? reply.excludeGroups : [];
+    const excluded = Array.isArray(reply.blockedChats) ? reply.blockedChats
+      : (Array.isArray(reply.excludeGroups) ? reply.excludeGroups : []);
     const q = String(filterText || "").trim().toLowerCase();
     const list = q ? all.filter((g) => g.name.toLowerCase().includes(q) || g.id.includes(q)) : all;
     const size = 6, pages = Math.max(1, Math.ceil(list.length / size));
@@ -383,7 +394,7 @@ export async function handleAutoReplyCallback(bot2, chatId, userId, data) {
     const slice = list.slice(p * size, (p + 1) * size);
     const rows = slice.map((g) => [{
       text: `${excluded.includes(g.id) ? "🚫" : "✅"} ${g.name.slice(0, 30)}`,
-      callback_data: `reply_adv_gt_${reply.id}_${p}_${encodeURIComponent(g.id).slice(0, 40)}`,
+      callback_data: `reply_adv_gt_${reply.id}_${p}_${_jidCode(g.id)}`,
     }]);
     if (pages > 1) {
       const nav = [];
@@ -403,7 +414,8 @@ export async function handleAutoReplyCallback(bot2, chatId, userId, data) {
     return { rows, list, pages, found: list.length, all: all.length, excluded };
   };
   const advMenu = (reply) => {
-    const excluded = Array.isArray(reply.excludeGroups) ? reply.excludeGroups : [];
+    const excluded = Array.isArray(reply.blockedChats) ? reply.blockedChats
+      : (Array.isArray(reply.excludeGroups) ? reply.excludeGroups : []);
     const text = [
       "⚙️ *خيارات أخرى*",
       "",
@@ -411,7 +423,7 @@ export async function handleAutoReplyCallback(bot2, chatId, userId, data) {
       "",
       `⏱️ حذف الرد بعد: *${fmtSecs(reply.deleteAfterSec)}*`,
       `👤 حد كل شخص: *${reply.perUserLimit || 0}* مرة كل *${Number(reply.perUserWindowHours) || 8}* ساعة`,
-      `🚫 مجموعات مستثناة: *${excluded.length}*`,
+      `🚫 موقوفة (أشخاص/مجموعات): *${excluded.length}*`,
     ].join("\n");
     return {
       text,
@@ -419,7 +431,7 @@ export async function handleAutoReplyCallback(bot2, chatId, userId, data) {
         inline_keyboard: [
           [{ text: `⏱️ حذف الرد بعد: ${fmtSecs(reply.deleteAfterSec)}`, callback_data: `reply_adv_del_${reply.id}` }],
           [{ text: `👤 مدة حد كل شخص: ${Number(reply.perUserWindowHours) || 8} ساعة`, callback_data: `reply_adv_win_${reply.id}` }],
-          [{ text: `🚫 استثناء مجموعات (${excluded.length})`, callback_data: `reply_adv_grp_${reply.id}` }],
+          [{ text: `🚫 إيقاف أشخاص/مجموعات (${excluded.length})`, callback_data: `reply_adv_grp_${reply.id}` }],
           [{ text: "⬅️ رجوع", callback_data: `replyitem_${reply.id}` }],
         ],
       },
@@ -455,20 +467,28 @@ export async function handleAutoReplyCallback(bot2, chatId, userId, data) {
     const first = rest.indexOf("_");
     const second = rest.indexOf("_", first + 1);
     const replyId = rest.slice(0, first);
-    const groupJid = decodeURIComponent(rest.slice(second + 1) || "");
+    const page = Number(rest.slice(first + 1, second)) || 0;
+    const groupJid = _jidFromCode(rest.slice(second + 1) || "");
     const reply = getUserReplies(userId).find((r) => r.id === replyId);
     if (!reply) { await bot2.sendMessage(chatId, "❌ الرد غير موجود"); return true; }
-    const excluded = new Set(Array.isArray(reply.excludeGroups) ? reply.excludeGroups : []);
-    const full = realGroups().find((g) => g.id === groupJid || g.id.startsWith(groupJid));
+    // نُفضّل المجموعات المباشرة، ونقبل أي محادثة (شخص) أيضاً — الإيقاف يعمل للاثنين
+    const full = realGroups().find((g) => g.id === groupJid)
+      || realGroups().find((g) => g.id.startsWith(String(groupJid).split("@")[0]));
     const target = full?.id || groupJid;
     if (!target) { await bot2.sendMessage(chatId, "❌ المجموعة غير معروفة"); return true; }
-    if (excluded.has(target)) excluded.delete(target); else excluded.add(target);
-    saveReplyPatch(replyId, { excludeGroups: [...excluded] });
+    const blockedArr = Array.isArray(reply.blockedChats) ? [...reply.blockedChats] : [];
+    const blockedSet = new Set(blockedArr);
+    const wasBlocked = blockedSet.has(target);
+    if (wasBlocked) blockedSet.delete(target); else blockedSet.add(target);
+    saveReplyPatch(replyId, { blockedChats: [...blockedSet] });
     const updated = getUserReplies(userId).find((r) => r.id === replyId) || reply;
-    const picker = groupsPicker(updated, 0, "");
-    await bot2.sendMessage(chatId,
-      `${excluded.has(target) ? "🚫 استُثنيت" : "✅ أُعيد تفعيل"} ${full?.name ? `«${full.name.slice(0, 30)}»` : "المجموعة"} — المستثناة الآن ${excluded.size}.`,
-      { reply_markup: { inline_keyboard: picker.rows } });
+    // نعيد نفس الصفحة التي كان عليها المستخدم — كان يعود للأولى فيضيع
+    const picker = _advPicker(userId, updated, page, "");
+    const label = full?.name ? `«${String(full.name).slice(0, 30)}»` : "المحادثة";
+    const note = !wasBlocked
+      ? `🚫 *أوقفت الرد في* ${label}\nالبوت لن يردّ هنا مطلقاً. الموقوفة الآن: ${blockedSet.size}.`
+      : `✅ *أعدت تفعيل* ${label}\nالموقوفة الآن: ${blockedSet.size}.`;
+    await bot2.sendMessage(chatId, note, { parse_mode: "Markdown", reply_markup: { inline_keyboard: picker.rows } });
     return true;
   }
   if (data.startsWith("reply_adv_gp_")) {
@@ -507,10 +527,10 @@ export async function handleAutoReplyCallback(bot2, chatId, userId, data) {
   }
   if (data.startsWith("reply_adv_gc_")) {
     const replyId = data.slice("reply_adv_gc_".length);
-    saveReplyPatch(replyId, { excludeGroups: [] });
-    const updated = getUserReplies(userId).find((r) => r.id === replyId) || { id: replyId, trigger: "", excludeGroups: [] };
+    saveReplyPatch(replyId, { blockedChats: [], excludeGroups: [] });
+    const updated = getUserReplies(userId).find((r) => r.id === replyId) || { id: replyId, trigger: "", blockedChats: [] };
     const menu = advMenu(updated);
-    await bot2.sendMessage(chatId, "🧹 أُلغيت كل الاستثناءات — البوت يرد في جميع المجموعات.", { reply_markup: menu.keyboard });
+    await bot2.sendMessage(chatId, "🧹 *أُعيد التفعيل في كل المحادثات* — البوت يردّ في الجميع الآن.", { parse_mode: "Markdown", reply_markup: menu.keyboard });
     return true;
   }
   if (data.startsWith("reply_adv_")) {
@@ -2167,7 +2187,7 @@ export async function handleAutoReplyTextInput(bot2, chatId, userId, text, state
       return true;
     }
     await bot2.sendMessage(chatId,
-      `🔎 *نتائج «${String(text).slice(0, 40)}»* — ${picker.found} مجموعة\nاضغط للتبديل ✅/🚫`,
+      `🔎 *نتائج «${String(text).slice(0, 40)}»* — ${picker.found} محادثة\nاضغط أي محادثة لإيقاف/تشغيل الرد فيها.`, 
       { parse_mode: "Markdown", reply_markup: { inline_keyboard: picker.rows } });
     return true;
   }

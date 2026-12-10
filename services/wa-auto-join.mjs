@@ -9,6 +9,8 @@ export const AUTO_JOIN_DEFAULTS = Object.freeze({
   enabled: false,
   dailyLimit: 0,
   memberThreshold: 0,
+  // [AJ-MIN v8.97.0] حدّ أدنى: لا ينضم إذا كانت المجموعة أصغر من هذا العدد
+  minMembers: 0,
   requireJoinRequest: false,
   notifyTelegram: false,
   dayKey: '',
@@ -100,6 +102,10 @@ export function normalizeAutoJoinSettings(raw = {}, now = Date.now()) {
     source.memberThreshold ?? source.maxMembers ?? source.threshold ?? 0,
     MAX_MEMBER_THRESHOLD,
   );
+  const minMembers = numberOrZero(
+    source.minMembers ?? source.minimumMembers ?? source.minMemberCount ?? 0,
+    MAX_MEMBER_THRESHOLD,
+  );
   const sameDay = String(source.dayKey || '') === day;
   const usedToday = sameDay
     ? Math.max(0, Math.min(dailyLimit || MAX_DAILY_LIMIT, Math.trunc(Number(source.usedToday) || 0)))
@@ -140,6 +146,7 @@ export function normalizeAutoJoinSettings(raw = {}, now = Date.now()) {
     enabled: source.enabled === true,
     dailyLimit,
     memberThreshold,
+    minMembers,
     requireJoinRequest: source.requireJoinRequest === true || source.joinRequest === true,
     notifyTelegram: source.notifyTelegram === true,
     dayKey: day,
@@ -213,6 +220,7 @@ export function autoJoinDecision(settings, now = Date.now()) {
     used: current.usedToday,
     remaining: Math.max(0, current.dailyLimit - current.usedToday),
     memberThreshold: current.memberThreshold,
+    minMembers: current.minMembers,
     canJoin: current.enabled && current.dailyLimit > current.usedToday,
     settings: current,
   };
@@ -290,9 +298,14 @@ export async function inspectInvite(sock, code) {
 
 export function joinSkipReason(settings, metadata) {
   const threshold = Number(settings?.memberThreshold) || 0;
+  const minMembers = Number(settings?.minMembers ?? settings?.minMemberCount ?? 0) || 0;
   const members = Number(metadata?.members ?? metadata?.size ?? 0) || 0;
   if (threshold > 0 && members > threshold) {
     return { reason: 'member-threshold', threshold, members };
+  }
+  // [AJ-MIN v8.97.0] مجموعة أصغر من الحد الأدنى ⇒ لا ينضم
+  if (minMembers > 0 && members > 0 && members < minMembers) {
+    return { reason: 'member-minimum', minMembers, members };
   }
   return null;
 }
@@ -365,6 +378,8 @@ function historyReason(reasonCode, error = '') {
     dailyLimit: 'تم الوصول إلى الحد اليومي',
     alreadySeen: 'تمت معالجة هذا الرابط سابقاً',
     memberThreshold: 'عدد أعضاء المجموعة أكبر من الحد المسموح',
+    memberMinimum: 'عدد أعضاء المجموعة أقل من الحد المطلوب',
+    'member-minimum': 'عدد أعضاء المجموعة أقل من الحد المطلوب',
   };
   if (labels[reasonCode]) return labels[reasonCode];
   if (error) return String(error).slice(0, 220);
@@ -489,7 +504,7 @@ async function joinUnlocked({ uid, sock, text, settings, save, now, inspect = in
     }
     // A configured member threshold is a safety policy: never make a join
     // decision without a positive member count from WhatsApp's invite preview.
-    if (current.memberThreshold > 0 && (!inspected || Number(inspected.members) <= 0)) {
+    if ((current.memberThreshold > 0 || Number(current.minMembers) > 0) && (!inspected || Number(inspected.members) <= 0)) {
       const failure = {
         code,
         status: 'failed',

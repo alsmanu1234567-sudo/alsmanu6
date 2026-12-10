@@ -91,7 +91,7 @@ export const COMMAND_CONTROL_FEATURES = [
   { id: "del", name: "حذف الرسائل", commandKey: "delCmd", defaultCommand: "/del", enabledKey: "delEnabled", defaultEnabled: true, help: "أرسل الكود ثم عدد الرسائل التي تريد حذفها." },
   { id: "statuscp", name: "إرسال الحالة", commandKey: "statusCopyCmd", defaultCommand: "/حالة", enabledKey: "statusCopyEnabled", defaultEnabled: true, help: "ردّ على رسالة حالة بالكود لإرسالها في المحادثة." },
   { id: "statusas", name: "الحفظ التلقائي للحالات", commandKey: "statusAutoSaveCmd", defaultCommand: "/statusas", enabledKey: "statusAutoSave", defaultEnabled: false, help: "تُحفظ الحالات تلقائياً؛ هذا الكود لإدارة تشغيل الميزة فقط." },
-  { id: "spam", name: "السبام أو التكرار", commandKey: "spamCmd", defaultCommand: "!sp", enabledKey: "spamEnabled", defaultEnabled: false, help: "أرسل الكود ثم العدد والنص؛ الحد الأقصى الحالي 50 رسالة." },
+  { id: "spam", name: "السبام أو التكرار", commandKey: "spamCmd", defaultCommand: "!sp", enabledKey: "spamEnabled", defaultEnabled: false, help: "أرسل الكود ثم العدد والنص؛ حتى 100 رسالة تُرسل فوراً في ثوانٍ معدودة." },
   { id: "translate", name: "الترجمة", commandKey: "translateCmd", defaultCommand: "!tr", enabledKey: "translateEnabled", defaultEnabled: false, help: "أرسل الكود ثم النص، أو رمز اللغة ثم النص." },
   { id: "joke", name: "النكتة", commandKey: "jokeCmd", defaultCommand: "!joke", enabledKey: "jokeEnabled", defaultEnabled: false, help: "أرسل الكود لجلب نكتة." },
   { id: "wiki", name: "ويكيبيديا", commandKey: "wikiCmd", defaultCommand: "!wiki", enabledKey: "wikiEnabled", defaultEnabled: false, help: "أرسل الكود ثم الموضوع." },

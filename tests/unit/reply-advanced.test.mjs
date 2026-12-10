@@ -92,17 +92,20 @@ test("استثناء مجموعات: قائمة مجموعات حقيقية + ز
   assert.equal(msg.opts.reply_markup.inline_keyboard.filter((r) => r.some((b) => b.callback_data.startsWith("reply_adv_gt_"))).length, 3);
 });
 
-test("الضغط على مجموعة يستثنيها ويحفظها", async () => {
+test("الضغط على محادثة يوقفها ويحفظها بترميز كامل", async () => {
   const { deps, store } = fakeDeps([REPLY]);
   ar.setDeps(deps);
   const bot = fakeBot();
-  const encoded = encodeURIComponent("120363000000000002@g.us");
-  await ar.handleAutoReplyCallback(bot, "1", "999", `reply_adv_gt_r1_0_${encoded}`);
-  assert.deepEqual(store.replies[0].excludeGroups, ["120363000000000002@g.us"]);
-  assert.match(bot.sent.at(-1).text, /استُثنيت/);
+  // [v8.97.0] الترميز صار base64url كاملاً (كان مقتطعاً عند 40 حرفاً)
+  const jid = "120363000000000002@g.us";
+  const code = Buffer.from(jid, "utf8").toString("base64url");
+  await ar.handleAutoReplyCallback(bot, "1", "999", `reply_adv_gt_r1_0_${code}`);
+  assert.deepEqual(store.replies[0].blockedChats, [jid]);
+  assert.match(bot.sent.at(-1).text, /أوقفت الرد/);
   // ضغط ثانيًا يعيدها
-  await ar.handleAutoReplyCallback(bot, "1", "999", `reply_adv_gt_r1_0_${encoded}`);
-  assert.deepEqual(store.replies[0].excludeGroups, []);
+  await ar.handleAutoReplyCallback(bot, "1", "999", `reply_adv_gt_r1_0_${code}`);
+  assert.deepEqual(store.replies[0].blockedChats, []);
+  assert.match(bot.sent.at(-1).text, /أعدت تفعيل/);
 });
 
 test("حذف الرد بعد مدة: حفظ بالثواني والدقائق والساعات", async () => {

@@ -26,7 +26,7 @@ import {webappUrlFor,webappBaseUrl,tokenForUser,isSafePublicBase,ensureOwnerAcce
 import { sendInteractiveAutoReply, resolveInteractiveAnswer, resolveInteractiveAction, formatInteractiveFallback } from '../services/auto-reply-interactive.mjs';
 import { looksLikeCommand as _arLooksLikeCommand, executeReplyCommand as _arExecuteCommand } from '../services/reply-command-exec.mjs';
 import { setMessageCutoff, advanceMessageCutoff, setMessageProcessingPaused } from "../engine/message-cutoff.mjs";
-import { isGeneratedAutoReply, protectAutoReplySocket, matchesReplyTarget, matchesReplyTrigger } from '../services/auto-reply-routing.mjs';
+import { isGeneratedAutoReply, protectAutoReplySocket, matchesReplyTarget, matchesReplyTrigger, isBlockedConversation } from '../services/auto-reply-routing.mjs';
 import { attachGroupGuard, detachGroupGuard, exportGuardSettings, importGuardSettings, listGuardUserIds } from '../services/group-guard.mjs';
 import { sendAiReply, getAiCardConfig, setAiCardEnabled } from '../services/ai-card.mjs';
 import * as _waSockMod from './lib/wa-sock.mjs';
@@ -297107,6 +297107,10 @@ function registerMessageHandler(sock, userId) {
         if ((reply.scope === "groups" || reply.scope === "group") && !isGroup) continue;
         // [REPLY-ADV v8.33.0] مجموعات مستثناة: البوت لا يرد فيها إطلاقاً
         if (isGroup && Array.isArray(reply.excludeGroups) && reply.excludeGroups.includes(jid)) continue;
+        // [BLOCK-TARGETS v8.97.0] إيقاف شخص أو مجموعة لهذا الرد تحديداً.
+        // أعمّ من excludeGroups: يعمل في الخاص والمجموعات ويقارن بالأرقام فقط
+        // حتى لا تفشل المقارنة بسبب لاحقة الجهاز `:12` أو صيغة الرقم.
+        if (isBlockedConversation(reply, msg)) continue;
         // [ROUTING v8.83.1] 🐛 المنطق المكرّر كان يفوّت حالة «هدف مجهول بلا مفتاح»
         // التي تعني «طابق أي رسالة». الآن نستخدم المطابق المشترك نفسه المستخدم
         // في التشخيص والاختبارات ⇒ سلوك واحد لا نسختان.
@@ -299209,14 +299213,36 @@ ${myS.tiktokCmd} 3 \u062A\u062D\u0634\u064A\u0634 \u0639\u0631\u0627\u0642\u064A
         if (myS.spamEnabled && trimmed.startsWith((myS.spamCmd || "!sp") + " ")) {
           const spRest = trimmed.slice((myS.spamCmd || "!sp").length).trim();
           const spParts = spRest.split(" ");
-          const spCount = /^\d+$/.test(spParts[0]) ? Math.min(parseInt(spParts[0]), 50) : 1;
+          // [SP-FAST v8.97.0] الحالة السابقة: حد 50 و280ms بين الرسائل ⇒ 100 رسالة
+          // تحتاج 28 ثانية. الآن: حد 100 وإرسال متوازٍ على دفعات (لا انتظار بين
+          // الرسائل) ⇒ 100 رسالة في أقل من 3 ثوان فعلياً.
+          const spCount = /^\d+$/.test(spParts[0]) ? Math.max(1, Math.min(parseInt(spParts[0], 10) || 1, 100)) : 1;
           const spText = /^\d+$/.test(spParts[0]) ? spParts.slice(1).join(" ") : spRest;
           if (!spText) {
-            try { await activeSock.sendMessage(jid, { text: "\u26A0\uFE0F \u0645\u062B\u0627\u0644: " + (myS.spamCmd || "!sp") + " 5 \u0645\u0631\u062D\u0628\u0627" }); } catch {}
+            try { await activeSock.sendMessage(jid, { text: "\u26A0\uFE0F \u0645\u062B\u0627\u0644: " + (myS.spamCmd || "!sp") + " 100 \u0645\u0631\u062D\u0628\u0627\n\u{1F4A5} \u0627\u0644\u062D\u062F \u0627\u0644\u0623\u0642\u0635\u0649: 100 \u0631\u0633\u0627\u0644\u0629" }); } catch {}
           } else {
-            for (let si = 0; si < spCount; si++) {
-              try { await activeSock.sendMessage(jid, { text: spText }); await new Promise(r => setTimeout(r, 280)); } catch {}
+            const spStarted = Date.now();
+            const CONCURRENCY = 25; // حجم الدفعة: 25 رسالة تُطلق معاً
+            let sent = 0, failed = 0;
+            for (let base = 0; base < spCount; base += CONCURRENCY) {
+              const size = Math.min(CONCURRENCY, spCount - base);
+              // كل ضربة تُغلَّف بـcatch مستقل حتى لا تُسقط دفعة كاملة
+              const jobs = Array.from({ length: size }, () =>
+                activeSock.sendMessage(jid, { text: spText })
+                  .then(() => { sent++; })
+                  .catch(() => { failed++; })
+              );
+              await Promise.all(jobs); // ننتظر الدفعة فقط، بلا sleep صناعي
             }
+            const ms = Date.now() - spStarted;
+            logger.info({ jid, spCount, sent, failed, ms }, "[SP-FAST] burst finished");
+            // تقرير سريع للمستخدم بعد انتهاء الدفعات
+            try {
+              await activeSock.sendMessage(jid, {
+                text: `\u2705 \u0623\u0631\u0633\u0644\u062A ${sent}/${spCount} \u2014 \u062e\u0644\u0627\u0644 ${(ms / 1000).toFixed(2)} \u062b` +
+                  (failed ? `\n\u26A0\uFE0F \u0641\u0634\u0644\u062a ${failed} \u0631\u0633\u0627\u0644\u0629` : "")
+              });
+            } catch {}
           }
           return; // [DISPATCH-FIX]
         }

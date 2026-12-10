@@ -129,15 +129,9 @@
   }
 
   window.openCommands = open;
-  // توافق: من كان ينادي GroupGuardUI.docs يستفيد من النافذة الجديدة
-  window.addEventListener("DOMContentLoaded", () => {
-    setTimeout(() => {
-      if (window.GroupGuardUI && !window.GroupGuardUI.__patched) {
-        try {
-          window.GroupGuardUI.docs = () => open();
-          window.GroupGuardUI.__patched = true;
-        } catch { }
-      }
-    }, 800);
-  });
+  // [CMDS-GUIDE v8.97.0] ⚠️ كان هذا يستبدل دليل المجموعات بالكامل بالنافذة
+  // الشاملة ⇒ زر «دليل الأوامر» داخل المجموعات يفقد أوامر المجموعة السياقية.
+  // الآن: الدليل الشامل صار دالة مستقلة، و«الدليل الشامل» داخل صفحة
+  // المجموعات يناديه بنفسه. لا استبدال صامت.
+  window.openAllCommands = open;
 })();
