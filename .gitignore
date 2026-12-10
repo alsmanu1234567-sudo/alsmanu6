@@ -65,3 +65,6 @@ data/auto-reply-media/
 data/auto-reply-media
 data/channel-images/
 data/channel-images
+
+# [v8.98.1] مجلد العمل المؤقت للوسائط — يُنشأ ويُحذف تلقائياً
+.media-tmp/

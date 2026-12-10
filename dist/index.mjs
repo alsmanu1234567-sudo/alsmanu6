@@ -334240,6 +334240,15 @@ var developerConsole;
 // بدون أي خدمة خارجية: تعمل تلقائياً على أي استضافة
 try {
   const { createDeveloperWeb } = await import("./developer-web.mjs");
+  // [v8.98.1] ثبّت مجلد المكتبات قبل أي استخدام: bin/libraries → مجلد دائم
+  // خارج المشروع، فلا تُحذف مكتبات يوتيوب (277MB) مع كل تحديث.
+  try {
+    const _mt = await import("../services/developer/media-tools.mjs");
+    if (_mt.ensurePersistentLibDir) {
+      const _rep = await _mt.ensurePersistentLibDir();
+      logger.info({ persistent: _rep.persistent, moved: _rep.moved, linked: _rep.linked, error: _rep.error }, "[MEDIA-TOOLS] مجلد المكتبات الدائم");
+    }
+  } catch (e) { try { logger.warn({ err: e?.message }, "[MEDIA-TOOLS] تعذّر تثبيت المجلد الدائم"); } catch { } }
   const { createDiagnostics } = await import("../services/developer/diagnostics.mjs");
   const diagnostics = createDiagnostics({pipeline:()=>_pipelineStats?.() || null,lastCommands:()=>_pipelineCmdTrace?.() || null,lastHandler:()=>_pipelineHandlerFact?.() || null,connections:()=>({sessions:inMemoryDB.sessions.size})});
   const { createAdminService } = await import("../services/developer/admin.mjs");

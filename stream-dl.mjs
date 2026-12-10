@@ -112,7 +112,12 @@ async function ytdlpBin() {
   //   بصمت في catch ⇒ البوت يقول «لم أجد» بينما لوحة المطور تعمل (تستخدم bin/libraries/).
   // الآن: ترتيب أولوية واضح + فحص التنفيذ + ضبط البت تلقائياً.
   const candidates = [
-    // ① ما ينزّله المطوّر من اللوحة (الشغّال والمُختبَر)
+    // ① [v8.98.1] المجلد الدائم خارج المشروع — يبقى بعد كل تحديث
+    //    (bin/libraries صار رابطاً رمزياً إليه، لكن نفحص الاثنين احتياطاً)
+    process.env.ALSMANU_LIB_DIR ? join(process.env.ALSMANU_LIB_DIR, "yt-dlp") : "",
+    join(__dirname, "..", "bol", "lib-libraries", "yt-dlp"),
+    join(__dirname, "..", "bol", "lib-libraries", "yt-dlp_linux"),
+    // ② ما ينزّله المطوّر من اللوحة (عبر الرابط الرمزي)
     join(__dirname, "bin", "libraries", "yt-dlp"),
     join(__dirname, "bin", "libraries", "yt-dlp_linux"),
     join(__dirname, "bin", "libraries", "yt-dlp-py"),

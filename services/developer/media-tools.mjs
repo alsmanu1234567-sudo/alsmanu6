@@ -20,7 +20,80 @@ import { spawn } from 'node:child_process';
 
 // المجلد يُحسب من موضع الملف لا من cwd — يبقى صحيحاً أياً كان مكان تشغيل البوت
 const MODULE_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..');
-export const LIB_DIR = path.resolve(MODULE_ROOT, 'bin', 'libraries');
+const PROJECT_LIB_DIR = path.resolve(MODULE_ROOT, 'bin', 'libraries');
+
+/**
+ * [v8.98.1] 🔴 سبب «كل مرة أُحدّث البوت، مكتبات يوتيوب تُحذف»:
+ *
+ *   المكتبات كانت تُخزَّن في `<مشروع>/bin/libraries/` — وهذا **داخل** مجلد
+ *   المشروع، فأي تحديث/سحب/إعادة نشر يستبدل المجلد ويأخذ المكتبات معه:
+ *   yt-dlp (3MB) + yt-dlp_linux (41MB) + node (153MB) + ffmpeg (80MB) ≈ 277MB
+ *   تُنزَّل من جديد في كل مرة.
+ *
+ *   الحل: مجلد **دائم خارج المشروع** — نفس مبدأ `bot-data` (رابط رمزي إلى
+ *   /home/container/bol/bot-data) الذي يبقى عبر التحديثات. نختار أول مكان:
+ *     ① ALSMANU_LIB_DIR (تحكّم صريح)
+ *     ② <جذر دائم>/lib-libraries حيث الجذر الدائم هو أب مجلد المشروع
+ *        (‎/home/container/…) — يبقى لأن التحديث يستبدل المشروع لا أباه
+ *     ③ داخل المشروع (السلوك القديم — ملاذ أخير)
+ *   ونُنشئ **رابطاً رمزياً** bin/libraries → المجلد الدائم، فيبقى كل الكود
+ *   القديم يعمل بلا تعديل بينما البايتات في مكان لا يمسّه التحديث.
+ */
+function _pickLibDir() {
+  const explicit = process.env.ALSMANU_LIB_DIR;
+  if (explicit) return path.resolve(explicit);
+  const projectRoot = path.dirname(MODULE_ROOT);          // /home/container
+  return path.join(projectRoot, "bol", "lib-libraries");  // بجوار bot-data الدائم
+}
+
+const PERSISTENT_LIB_DIR = _pickLibDir();
+export const LIB_DIR = PERSISTENT_LIB_DIR;
+export const LEGACY_LIB_DIR = PROJECT_LIB_DIR;
+
+/**
+ * يهيّئ المجلد الدائم ويربطه بـ bin/libraries (مرة واحدة، بأمان).
+ * إن كان bin/libraries مجلداً حقيقياً فيه ملفات، تُنقل إلى الدائم أولاً
+ * حتى لا تُهدر مكتبة منزّلة بالفعل.
+ */
+export async function ensurePersistentLibDir() {
+  const report = { persistent: PERSISTENT_LIB_DIR, legacy: PROJECT_LIB_DIR, moved: [], linked: false, error: null };
+  try {
+    await mkdir(PERSISTENT_LIB_DIR, { recursive: true, mode: 0o700 });
+    // انقل ما هو موجود في المجلد القديم (إن كان مجلداً حقيقياً)
+    try {
+      const { lstat } = await import("node:fs/promises");
+      const st = await lstat(PROJECT_LIB_DIR).catch(() => null);
+      if (st && st.isDirectory() && !st.isSymbolicLink()) {
+        const names = await readdir(PROJECT_LIB_DIR).catch(() => []);
+        for (const n of names) {
+          const from = path.join(PROJECT_LIB_DIR, n);
+          const to = path.join(PERSISTENT_LIB_DIR, n);
+          try {
+            if (!existsSync(to)) { await rename(from, to); report.moved.push(n); }
+          } catch { }
+        }
+        await rm(PROJECT_LIB_DIR, { recursive: true, force: true }).catch(() => { });
+      }
+    } catch { }
+    // أنشئ الرابط
+    await mkdir(path.dirname(PROJECT_LIB_DIR), { recursive: true });
+    try {
+      const { lstat } = await import("node:fs/promises");
+      const cur = await lstat(PROJECT_LIB_DIR).catch(() => null);
+      if (cur && !cur.isSymbolicLink()) await rm(PROJECT_LIB_DIR, { recursive: true, force: true }).catch(() => { });
+      if (!cur || !cur.isSymbolicLink()) {
+        const { symlink } = await import("node:fs/promises");
+        await symlink(PERSISTENT_LIB_DIR, PROJECT_LIB_DIR, "dir");
+      }
+      report.linked = true;
+    } catch (e) {
+      report.error = `تعذّر إنشاء الرابط: ${e?.message || e}`;
+    }
+  } catch (e) {
+    report.error = String(e?.message || e);
+  }
+  return report;
+}
 export const YTDLP_SOURCE = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp';
 const MAX_BYTES = 40 * 1024 * 1024;
 const MAX_ARCHIVE_BYTES = 120 * 1024 * 1024;

@@ -15,7 +15,7 @@
 //   • سقف حجم + مؤقت تنظيف للبقايا من عمليات سابقة
 
 import { spawn, execFile } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readSync, rmSync, statSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readSync, rmSync, statSync, statfsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
@@ -24,13 +24,58 @@ const DEF_TTL_MS = 15 * 60 * 1000;      // بقايا أقدم من 15 دقيق�
 const MAX_BYTES = 1900 * 1024 * 1024;   // حد واتساب العملي
 
 let _dirCache = null;
+
+/**
+ * [v8.98.1] 🔴 العطل الذي أعطى «ffmpeg خرج بالرمز null»:
+ *
+ *   كان مكان العمل /tmp — و/tmp على هذه الاستضافة **tmpfs بحجم 100MB فقط**:
+ *       tmpfs  100M  0  100M  0%  /tmp
+ *   فيديو 17MB يمرّ، لكن أي فيديو/فيلم أكبر يملأ الذاكرة المحدودة، فيُقتل
+ *   ffmpeg بإشارة (SIGBUS/SIGKILL) فيصير exitCode = null — وهي علامة
+ *   **إشارة قتل** لا رمز خروج، حتى أن القرص كله فيه 21GB متاحة.
+ *
+ *   الحل: نختار أول مكان فيه مساحة كافية من:
+ *     ① متغير البيئة ALSMANU_MEDIA_DIR
+ *     ② داخل مجلد البوت (.media-tmp) — نفس القرص الكبير
+ *     ③ /var/tmp  ④ /tmp (الأخير، وقد يكون صغيراً)
+ *   مع فحص المساحة المتاحة قبل الكتابة ورفض ما لا يتسع.
+ */
+function _freeBytes(dir) {
+  try {
+    const st = statfsSync(dir);
+    return Number(st.bavail) * Number(st.bsize);
+  } catch { return 0; }
+}
+
+function _pickDir() {
+  const candidates = [
+    process.env.ALSMANU_MEDIA_DIR || "",
+    // داخل مجلد البوت: نفس القرص الكبير وكثير المساحة على كل استضافة
+    join(process.cwd(), ".media-tmp"),
+    "/var/tmp/alsmanu-media",
+    join(tmpdir(), "alsmanu-media"),
+  ].filter(Boolean);
+  for (const d of candidates) {
+    try {
+      mkdirSync(d, { recursive: true, mode: 0o700 });
+      // نطلب 500MB فراغ على الأقل — أقل من ذلك لا يكفي فيلماً
+      if (_freeBytes(d) >= 500 * 1024 * 1024) return d;
+    } catch { }
+  }
+  // لم يتحقق الشرط — نُرجع أول مكان قابل للكتابة بدل الفشل الكامل
+  for (const d of candidates) { try { mkdirSync(d, { recursive: true, mode: 0o700 }); return d; } catch { } }
+  return tmpdir();
+}
+
 function workDir() {
   if (_dirCache) return _dirCache;
-  const d = join(tmpdir(), "alsmanu-media");
-  mkdirSync(d, { recursive: true, mode: 0o700 });
-  _dirCache = d;
-  return d;
+  _dirCache = _pickDir();
+  return _dirCache;
 }
+
+/** مساحة حرة في مجلد العمل — تُستخدم للتحقق قبل البدء */
+export function workDirFreeBytes() { return _freeBytes(workDir()); }
+export function workDirPath() { return workDir(); }
 
 /** ينظّف بقايا العمليات السابقة — يُستدعى عند أول استخدام وعند كل طلب */
 export function sweepStale(maxAgeMs = DEF_TTL_MS) {
@@ -145,6 +190,10 @@ export function probeVideo(file, ffprobeBin = null) {
 export function downloadUrlToFile(url, file, { timeoutMs = 300000, onBytes = null, ffmpegPath = "/usr/bin/ffmpeg" } = {}) {
   return new Promise((resolve) => {
     mkdirSync(workDir(), { recursive: true, mode: 0o700 });
+    // لا نبدأ تنزيلاً لا يتسع له القرص — نفشل مبكراً برسالة مفهومة
+    if (_freeBytes(workDir()) < 200 * 1024 * 1024) {
+      return resolve({ ok: false, file, bytes: 0, reason: `مجلد العمل ${workDir()} بلا مساحة كافية (${(_freeBytes(workDir()) / 1048576).toFixed(0)}MB)` });
+    }
     const args = [
       "-hide_banner", "-loglevel", "error", "-y",
       "-user_agent", "Mozilla/5.0",
@@ -152,6 +201,8 @@ export function downloadUrlToFile(url, file, { timeoutMs = 300000, onBytes = nul
       // faststart = moov في البداية ⇒ واتساب يشغّله فوراً بلا نزول كامل
       "-c", "copy", "-movflags", "+faststart", "-f", "mp4", file,
     ];
+    // [v8.98.1] لا نضع -y بعد الآن فقط؛ نُسجّل الإشارة والرمز كليهما.
+    // `null` تعني إشارة قتل (SIGBUS/SIGKILL) — غالباً نفاد مساحة أو ذاكرة.
     const child = spawn(ffmpegPath, args, { stdio: ["ignore", "ignore", "pipe"] });
     let err = "";
     child.stderr.on("data", (d) => { err = (err + d.toString()).slice(-400); });
@@ -164,9 +215,23 @@ export function downloadUrlToFile(url, file, { timeoutMs = 300000, onBytes = nul
         if (s !== n) { n = s; if (onBytes) onBytes(s); }
       } catch { }
     }, 700);
-    child.on("close", (code) => {
+    child.on("close", (code, signal) => {
       clearTimeout(timer); clearInterval(watcher);
-      if (code !== 0) return resolve({ ok: false, file, bytes: n, reason: err.trim().slice(-200) || `ffmpeg خرج بالرمز ${code}` });
+      if (code !== 0) {
+        const tail = err.trim().slice(-200);
+        let why;
+        if (code === null || signal) {
+          // إشارة قتل — نُسمّي السبب بدل `null` الغامضة
+          const sig = signal || "قتل";
+          const free = _freeBytes(workDir());
+          why = free < 400 * 1024 * 1024
+            ? `المساحة نفدت في مجلد العمل (${(free / 1048576).toFixed(0)}MB متاحة) — إشارة ${sig}`
+            : `ffmpeg أُوقف بإشارة ${sig} — غالباً نفاد ذاكرة أو مساحة`;
+        } else {
+          why = tail || `ffmpeg خرج بالرمز ${code}`;
+        }
+        return resolve({ ok: false, file, bytes: n, reason: why, signal: signal || null, code });
+      }
       try {
         const s = statSync(file).size;
         if (s < 10 * 1024) return resolve({ ok: false, file, bytes: s, reason: "الملف الناتج فارغ" });
