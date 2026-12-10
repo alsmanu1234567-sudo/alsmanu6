@@ -305361,10 +305361,22 @@ function createDevDiagService() {
       // أخذ الكود الجديد أم ما زال على القديم — أضاع ذلك جولة كاملة.
       bot: { version: (() => { try { return _botVersion(); } catch { return "?"; } })(), pid: process.pid, node: process.version, uptimeSec: Math.round(process.uptime()), rssMB: Math.round(process.memoryUsage().rss / 1048576), startedAt: BOT_START_TS * 1000 },
       owner: { id: String(uid), name: user?.firstName || null },
+      // [v8.97.4] 🔎 تشخيص السوكتات المتعددة: كان يكتفي بسوكت واحد وينتقل بصمت
+      // لو غيره. إذا وُجد سوكتان لنفس الرقم (إعادة ربط) فقد تُوجَّه رسائل المجموعة
+      // إلى السوكت الميت. نعرض **كل** السوكتات في العملية بحالتها.
       socket: { state: sockState(sock), hasUser: !!sock?.user?.id, me: String(sock?.user?.id || "").split(":")[0] || null, source: sockResolve(uid).source, found: sockResolve(uid).all.length },
+      allSocks: (() => {
+        try {
+          const r = sockResolve(uid);
+          return (r.all || []).map((x) => ({
+            key: x.key, source: x.source, state: x.state, hasUser: x.hasUser,
+            me: x.me || null,
+          }));
+        } catch { return []; }
+      })(),
       numbers: (user?.whatsappNumbers || []).map((n) => ({ number: n.number, status: n.status, sessionId: n.sessionId, active: String(n.number || "").replace(/\D/g, "") === String(sock?.user?.id || "").split(":")[0].split("@")[0] })),
       processing: { paused: d.paused, cutoff: d.cutoff || 0, cutoffAgeMs: d.cutoffAgeMs || 0, incoming: d.incoming, pausedDrops: d.pausedDrops, staleDrops: d.staleDrops, lastIncomingAt: d.lastIncomingAt, lastDropAt: d.lastDropAt },
-      pipeline: { received: pipeline.received || 0, commands: pipeline.commands || 0, notify: pipeline.notify || 0, newsletter: pipeline.newsletter || 0, dropped: pipeline.dropped || 0, handlerErrors: pipeline.handlerErrors || 0, lanes: pipeline.lanes || null, inflight: pipeline.commandsInflight || 0 },
+      pipeline: { received: pipeline.received || 0, commands: pipeline.commands || 0, notify: pipeline.notify || 0, newsletter: pipeline.newsletter || 0, dropped: pipeline.dropped || 0, handlerErrors: pipeline.handlerErrors || 0, silentSocket: Boolean(pipeline.silentSocket), lastSkip: pipeline.lastSkip || null, lastConn: pipeline.lastConn || null, lanes: pipeline.lanes || null, inflight: pipeline.commandsInflight || 0 },
       sessions: sessionsList,
       conn: _diag.conn.slice(-40).reverse(),
       trace: _diag.trace.slice(-60).reverse()

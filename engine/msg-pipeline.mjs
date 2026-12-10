@@ -49,7 +49,7 @@ function _socketId(sock) {
 }
 
 // ── إحصائيات عامة ────────────────────────────────────────────────
-const _stats = { received: 0, commands: 0, notify: 0, newsletter: 0, dropped: 0, silentSocket: false };
+const _stats = { received: 0, commands: 0, notify: 0, newsletter: 0, dropped: 0, silentSocket: false, lastSkip: null, lastConn: null };
 
 // ── إحصائيات per-user ────────────────────────────────────────────
 /** @type {Map<string, {commands:number, notify:number, newsletter:number, dropped:number, lastAt:number}>} */
@@ -235,6 +235,17 @@ export function setupMsgPipeline(sock, userId, applyForward, mainHandler, hooks 
 
   const onConnectionUpdate = (u) => {
     if (u?.connection === "close") cleanup();
+    // [v8.97.4] تسجيل سبب الإغلاق: كان يختفي تماماً فنرى «open» فقط في التشخيص
+    // ولا نعرف أن الجلسة أُسقطت من جهة الهاتف (401/Conflict/Stream Errored).
+    if (u?.connection && u.connection !== "open") {
+      try {
+        _stats.lastConn = {
+          at: Date.now(), connection: u.connection,
+          statusCode: u?.lastDisconnect?.error?.output?.statusCode ?? null,
+          reason: String(u?.lastDisconnect?.error?.message || "").slice(0, 160) || null,
+        };
+      } catch { }
+    }
   };
   const onMessagesUpsert = ({ messages = [], type } = {}) => {
     if (stopped) return;
@@ -249,7 +260,33 @@ export function setupMsgPipeline(sock, userId, applyForward, mainHandler, hooks 
         (m.key?.remoteJid || "").endsWith("@newsletter")
       );
 
-    if (type !== "notify" && !isNewsletter) return;
+    // [v8.97.4] 🔇 لماذا لا يُسجَّل شيء في المجموعات؟
+    // ————————————————————————————————————————————————
+    // عند إعادة ربط واتساب (أو رابط Cloudflare جديد) يرسل واتساب **مزامنة تاريخ**
+    // بوسم `append`، وقد تكون الوحيدة لساعات. البوت يتجاهلها (صحيح: ليست جديدة)
+    // لكن التشخيص كان يظهر رسائل في الصنبور الخام وصفراً في المعالجة **بلا سبب**،
+    // فيظن المستخدم أن «السجل لا يجلب رسائل» بينما كل ما وصل قديم.
+    // نُسجّل الأسباب صراحةً بدل الصمت.
+    if (type !== "notify" && !isNewsletter) {
+      _stats.lastSkip = {
+        type,
+        count: messages.length,
+        at: Date.now(),
+        reason: type === "append"
+          ? "append = مزامنة تاريخ قديم، لا رسائل جديدة (البوت لا يعالجها)"
+          : `وسم "${type}" غير معالج`,
+      };
+      // عيّنة من أقدم/أحدث طابع زمني لبيان «عمر» ما وصل
+      try {
+        const tsList = messages.map((m) => Number(m?.messageTimestamp) || 0).filter(Boolean);
+        if (tsList.length) {
+          _stats.lastSkip.newestSec = Math.max(...tsList);
+          _stats.lastSkip.oldestSec = Math.min(...tsList);
+          _stats.lastSkip.newestAgeMin = Math.round((Date.now() / 1000 - _stats.lastSkip.newestSec) / 60);
+        }
+      } catch { }
+      return;
+    }
 
     for (const msg of messages) {
       const messageIsNewsletter = type === "append" && (msg.key?.remoteJid || "").endsWith("@newsletter");
