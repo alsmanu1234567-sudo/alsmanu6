@@ -64,6 +64,13 @@ export function createZip(entries) {
     central.writeUInt32LE(body.length, 20);
     central.writeUInt32LE(raw.length, 24);
     central.writeUInt16LE(name.length, 28);
+    // [v8.97.8] كانت هذه الحقول أصفاراً (extra/comment/disk/attrs) — بعض أدوات
+    // فكّ الضغط ترفض الأرشيف حين تكون غير متسقة. نكتبها صراحةً.
+    central.writeUInt16LE(0, 30);            // extra length
+    central.writeUInt16LE(0, 32);            // comment length
+    central.writeUInt16LE(0, 34);            // disk number start
+    central.writeUInt16LE(0, 36);            // internal attributes
+    central.writeUInt32LE(0, 38);            // external attributes
     central.writeUInt32LE(offset, 42);
     centrals.push(central, name);
 
@@ -100,13 +107,39 @@ export function readZip(buf) {
     const localOffset = buf.readUInt32LE(ptr + 42);
     const name = buf.toString("utf8", ptr + 46, ptr + 46 + nameLen);
     if (localOffset + 30 > buf.length) throw new Error("بيانات الملف المضغوط تالفة");
+    // [v8.97.8] كان التلف في **اسم** الملف يمرّ بصمت: البيانات سليمة والاسم خرِب،
+    // فتُكتب جلسة باسم ملف مشوّه ويضيع الملف الأصلي ⇒ «الجلسة م بتجي».
+    if (name.includes("\u0000") || !name || /^\/|(^|\/)\.\.(\/|$)/.test(name)) {
+      throw new Error(`اسم ملف غير صالح داخل الأرشيف: ${JSON.stringify(name.slice(0, 40))}`);
+    }
+    if (buf.readUInt32LE(localOffset) !== 0x04034b50) throw new Error(`رأس محلي تالف في ${name}`);
     const localNameLen = buf.readUInt16LE(localOffset + 26);
     const localExtraLen = buf.readUInt16LE(localOffset + 28);
+    const localName = buf.toString("utf8", localOffset + 30, localOffset + 30 + localNameLen);
+    if (localName !== name) throw new Error(`اسم غير متطابق (فهرس/رأس) في ${name} — الأرشيف تالف`);
+    const localMethod = buf.readUInt16LE(localOffset + 8);
+    const localCrc = buf.readUInt32LE(localOffset + 14);
+    const localComp = buf.readUInt32LE(localOffset + 18);
+    const localRaw = buf.readUInt32LE(localOffset + 22);
+    if (localMethod !== method || localCrc !== buf.readUInt32LE(ptr + 16) || localComp !== compSize) {
+      throw new Error(`فهرس ورأس غير متسقين في ${name} — الأرشيف تالف`);
+    }
+    if (localRaw !== buf.readUInt32LE(ptr + 24)) throw new Error(`حجم غير متسقين في ${name} — الأرشيف تالف`);
     const dataStart = localOffset + 30 + localNameLen + localExtraLen;
     const chunk = buf.subarray(dataStart, dataStart + compSize);
-    if (method === 0) out.push({ name, data: Buffer.from(chunk) });
-    else if (method === 8) out.push({ name, data: inflateRawSync(chunk) });
+    if (dataStart + compSize > buf.length) throw new Error(`بيانات مقطوعة في ${name}`);
+    let data;
+    if (method === 0) data = Buffer.from(chunk);
+    else if (method === 8) data = inflateRawSync(chunk);
     else throw new Error("طريقة ضغط غير مدعومة");
+    // [v8.97.8] 🎯 فحص CRC — كان غائباً تماماً:
+    // أرشيف تالف (نقل مقطوع، رفع ناقص) كان **يُقبل بصمت** فتُكتب جلسة فاسدة
+    // ويحذف البوت الجلسة السليمة قبلها ⇒ «الجلسة م بتجي» وخسارة الربط.
+    const expectedCrc = buf.readUInt32LE(ptr + 16);
+    const expectedSize = buf.readUInt32LE(ptr + 24);
+    if (data.length !== expectedSize) throw new Error(`حجم غير مطابق في ${name}: ${data.length} ≠ ${expectedSize}`);
+    if (crc(data) !== expectedCrc) throw new Error(`بصمة CRC غير مطابقة في ${name} — الأرشيف تالف`);
+    out.push({ name, data });
     ptr += 46 + nameLen + extraLen + commentLen;
   }
   return out;

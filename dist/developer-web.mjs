@@ -7,7 +7,12 @@ import {askCodeAI} from '../services/developer/code-ai.mjs';
 import {webappBaseUrl} from './webapp-auth.mjs';
 // [MEDIA-TOOLS v8.96.0] مكتبة التنزيل: تنزيل/فحص yt-dlp + ffmpeg من اللوحة مع لوق حي
 import * as mediaTools from '../services/developer/media-tools.mjs';
-export function createDeveloperWeb({developerId,github,ai,texts,stats,sites,admin,diagnostics,replyDiag,backup=null,clock=Date.now}){
+// [v8.97.8] 📦 خزنة الجلسات: نسخ كامل + استرداد آمن (تحقق قبل/بعد الكتابة،
+// لا حذف قبل النجاح، وبيانات المستخدم في مسار منفصل تماماً).
+import {createSessionRoutes} from './developer-session-routes.mjs';
+import {readdirSync as _rdSess, statSync as _stSess} from 'node:fs';
+import {join as _joinSess} from 'node:path';
+export function createDeveloperWeb({developerId,github,ai,texts,stats,sites,admin,diagnostics,replyDiag,backup=null,sessionVault=null,clock=Date.now}){
  const tokens=new Map(),life=60*60*1000,serverFiles=createServerFiles();
  const check=uid=>{if(String(uid)!==String(developerId))throw Error('غير مصرح')};
  function issue(uid){check(uid);const base=webappBaseUrl();if(!base)throw Error('رابط HTTPS الموثّق غير جاهز بعد؛ سيُنشأ تلقائياً عند نجاح الفحص');for(const [key,expiry] of tokens)if(expiry<=clock())tokens.delete(key);tokens.clear();const token=randomBytes(32).toString('base64url');tokens.set(token,clock()+life);return `${base.replace(/\/+$/,'')}/developer-console#${token}`}
@@ -197,6 +202,32 @@ export function createDeveloperWeb({developerId,github,ai,texts,stats,sites,admi
     });
     return { ...out, engine: out.via==='native-bot' ? 'ذكاء ميتا (بلا مفتاح)' : (out.model||'NVIDIA') };
   }));
+ 
+ // ═══ [v8.97.8] 📦 خزنة الجلسات ═══
+ // تُسجَّل مساراتها داخل نفس `register` وبعد بوابة `auth` — لا وصول بلا توكن.
+ if(sessionVault?.sessionsRoot){
+  try{
+   const routes=createSessionRoutes({
+    sessionsRoot:sessionVault.sessionsRoot,
+    backupsRoot:sessionVault.backupsRoot,
+    getUserSessions:async uid=>{
+     const root=sessionVault.sessionsRoot;
+     let names=[];
+     try{names=_rdSess(root)}catch{return []}
+     return names.filter(d=>{try{return _stSess(_joinSess(root,d)).isDirectory()}catch{return false}})
+      .filter(d=>!d.startsWith('.')&&!d.startsWith('_'))   // .staging- المؤقتة و_dead_sessions ليست جلسات
+      // بلا uid ⇒ كل الجلسات على السيرفر (لوحة المطور)
+      .filter(d=>!uid||d===String(uid)||d.startsWith(String(uid)+'_'))
+      // [v8.97.8] الرقم = آخر مقطع رقمي في اسم المجلد — يعمل مع `uid_249…` و`249…`
+      // و`_cod_249…`؛ الاشتقاق من uid وحده كان يُنتج رقماً فارغاً حين يكون uid فارغاً
+      // فيُنشئ الاسترداد مجلداً جديداً بدل استبدال الجلسة القائمة.
+      .map(d=>{const m=String(d).match(/(\d{8,})$/);return {key:d,dir:_joinSess(root,d),phone:m?m[1]:''}});
+    },
+    reconnect:sessionVault.reconnect,
+   });
+   routes.register(app,{auth,guarded});
+  }catch(e){try{console.error('[SESSION-VAULT] تعذّر تسجيل المسارات:',e?.message||e)}catch{}}
+ }
  }
  return {issue,revoke,register};
 }

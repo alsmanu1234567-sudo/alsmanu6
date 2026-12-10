@@ -2,7 +2,7 @@
  'use strict';let token=location.hash.slice(1);history.replaceState(null,'',location.pathname);let overview=null,page='home',repo='',path='',branch='',file=null;const view=document.getElementById('view'),title=document.getElementById('title');const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const el=id=>document.getElementById(id);const v=id=>el(id)?.value||'';
  const api=async(path,body)=>{const r=await fetch('/api/developer/'+path,{method:body?'POST':'GET',headers:{'x-developer-token':token,...(body?{'content-type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,cache:'no-store'});const data=await r.json();if(!r.ok)throw Error(data.error||'فشل الطلب');return data};
  async function action(button,fn){if(button)button.disabled=true;try{await fn()}catch(e){alert(e.message)}finally{if(button)button.disabled=false}}
- function show(p){if(window.__waTimer)clearTimeout(window.__waTimer);page=p;document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('on',b.dataset.page===p));title.textContent=({home:'نظرة عامة',users:'المستخدمون',system:'النظام والعمال',economy:'الاقتصاد والقنوات',broadcast:'البث',github:'GitHub والملفات',ai:'مساعد الكود',texts:'نصوص البوت',sites:'المواقع المؤقتة',diagnostics:'تشخيص السيرفر',serverfiles:'ملفات السيرفر',shell:'الشِل',replydiag:'تشخيص الرد',backup:'نسخ إعدادات المستخدمين',medialib:'مكتبة التنزيل'})[p];if(p==='home')return home();if(p==='users')return users();if(p==='system')return system();if(p==='economy')return economy();if(p==='broadcast')return broadcast();if(p==='github')return github();if(p==='ai')return ai();if(p==='texts')return texts();if(p==='sites')return sites();if(p==='diagnostics')return diagnostics();if(p==='serverfiles')return serverfiles();if(p==='replydiag')return replydiag();if(p==='backup')return backupPage();if(p==='medialib')return medialib();shell()}
+ function show(p){if(window.__waTimer)clearTimeout(window.__waTimer);page=p;document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('on',b.dataset.page===p));title.textContent=({home:'نظرة عامة',users:'المستخدمون',system:'النظام والعمال',economy:'الاقتصاد والقنوات',broadcast:'البث',github:'GitHub والملفات',ai:'مساعد الكود',texts:'نصوص البوت',sites:'المواقع المؤقتة',diagnostics:'تشخيص السيرفر',serverfiles:'ملفات السيرفر',shell:'الشِل',replydiag:'تشخيص الرد',backup:'نسخ إعدادات المستخدمين',medialib:'مكتبة التنزيل',vault:'خزنة الجلسات'})[p];if(p==='home')return home();if(p==='users')return users();if(p==='system')return system();if(p==='economy')return economy();if(p==='broadcast')return broadcast();if(p==='github')return github();if(p==='ai')return ai();if(p==='texts')return texts();if(p==='sites')return sites();if(p==='diagnostics')return diagnostics();if(p==='serverfiles')return serverfiles();if(p==='replydiag')return replydiag();if(p==='backup')return backupPage();if(p==='medialib')return medialib();if(p==='vault')return vault();shell()}
  function home(){const st=overview.stats||{},w=st.workers||{};view.innerHTML=`<div class="hero"><h2>أهلاً بك في مركز القيادة ✦</h2><p>إدارة منفصلة للمطوّر فقط. افتح GitHub، راجع الملفات، اسأل مساعد الكود أو شغّل أمرك في الشِل.</p></div><div class="grid"><div class="card"><div class="label">المستخدمون</div><div class="metric">${esc(st.users)}</div><div class="note">إجمالي الحسابات</div></div><div class="card"><div class="label">Workers النشطة</div><div class="metric">${esc(w.running??'—')}</div><div class="note">من نظام البوت</div></div><div class="card"><div class="label">ذاكرة العملية</div><div class="metric">${esc(st.memoryMB)} <small>MB</small></div></div><div class="card"><div class="label">GitHub</div><div class="metric">${overview.githubConfigured?'متصل':'غير مضبوط'}</div><div class="note">التوكن لا يُعرض في المتصفح</div></div></div><div class="card"><h3>✦ نموذج مساعد الكود</h3><div class="note">يستخدم النموذج الحالي من قسم الذكاء: ${esc(overview.model)}. المساعد يقترح ولا يحفظ أي ملف تلقائياً.</div></div>`}
  async function users(){view.innerHTML=`<section class="card"><h2>♙ المستخدمون</h2><div class="note">البحث بالاسم أو المعرّف. يمكنك تعديل النقاط والفئة أو الحظر؛ لا تُعرض مفاتيح أو بيانات جلسات.</div><div class="row"><input class="grow" id="user-search" placeholder="ابحث عن مستخدم"><button class="primary" id="user-find">بحث</button></div><div id="user-list" class="list"></div></section>`;async function load(){const items=await api('users?q='+encodeURIComponent(v('user-search'))),box=el('user-list');box.replaceChildren();for(const u of items){const d=document.createElement('details');d.className='card';const summary=document.createElement('summary');summary.textContent=`${u.name||u.username||'مستخدم'} · ${u.id} · ${u.points} نقطة`;d.append(summary);const info=document.createElement('p');info.className='note';info.textContent=`الفئة: ${u.tier} · الأرقام: ${u.numbers} · ${u.banned?'محظور':'نشط'}`;d.append(info);const amount=document.createElement('input');amount.type='number';amount.placeholder='النقاط: قيمة موجبة للإضافة أو سالبة للخصم';d.append(amount);const row=document.createElement('div');row.className='row';const points=document.createElement('button');points.className='secondary';points.textContent='تعديل النقاط';points.onclick=()=>action(points,async()=>{if(!confirm('تعديل نقاط هذا المستخدم؟'))return;await api('users',{id:u.id,action:'points',amount:Number(amount.value)});await load()});const tier=document.createElement('select');for(const name of ['free','pro','promax','khariq','khariqpro','mizaj']){const opt=document.createElement('option');opt.value=name;opt.textContent=name;opt.selected=name===u.tier;tier.append(opt)}tier.style.width='auto';const tierBtn=document.createElement('button');tierBtn.className='secondary';tierBtn.textContent='تغيير الفئة';tierBtn.onclick=()=>action(tierBtn,async()=>{if(!confirm('تغيير فئة المستخدم؟'))return;await api('users',{id:u.id,action:'tier',tier:tier.value});await load()});const ban=document.createElement('button');ban.className='secondary';ban.textContent=u.banned?'إلغاء الحظر':'حظر';ban.onclick=()=>action(ban,async()=>{if(!confirm('تغيير حالة حظر المستخدم؟'))return;await api('users',{id:u.id,action:'ban',banned:!u.banned});await load()});row.append(points,tier,tierBtn,ban);d.append(row);box.append(d)}if(!items.length)box.textContent='لا توجد نتائج.'}el('user-find').onclick=e=>action(e.currentTarget,load);await load()}
  async function system(){view.innerHTML='<section class="card">جارٍ تحميل حالة النظام…</section>';try{const workers=await api('workers');if(page!=='system')return;view.innerHTML=`<section class="card"><h2>◉ النظام والعمال</h2><div class="note">حالة الاتصال كما يسجّلها البوت. إعادة الاتصال طلب وليست ضماناً لنجاحها.</div><div class="row"><button class="secondary" id="maintenance-on">تفعيل الصيانة</button><button class="secondary" id="maintenance-off">إيقاف الصيانة</button><button class="secondary" id="workers-refresh">تحديث</button></div><div id="worker-list" class="list"></div></section>`;for(const w of workers){const item=document.createElement('div');item.className='card';const label=document.createElement('div');label.textContent=`${w.userId} · ${w.status} · واتساب ${w.whatsappConnected?'متصل':'غير متصل'}`;item.append(label);const errors=document.createElement('div');errors.className='note';errors.textContent=(w.errors||[]).join(' | ');item.append(errors);const b=document.createElement('button');b.className='secondary';b.textContent='طلب إعادة الاتصال';b.onclick=()=>action(b,async()=>{if(!confirm('طلب إعادة الاتصال؟'))return;const result=await api('workers/restart',{id:w.userId});alert(result.message)});item.append(b);el('worker-list').append(item)}el('maintenance-on').onclick=e=>action(e.currentTarget,async()=>{if(confirm('تفعيل الصيانة؟')){await api('maintenance',{enabled:true});alert('تم تفعيل الصيانة في الذاكرة')}});el('maintenance-off').onclick=e=>action(e.currentTarget,async()=>{await api('maintenance',{enabled:false});alert('تم إيقاف الصيانة')});el('workers-refresh').onclick=()=>system()}catch(e){view.innerHTML=`<div class="card">${esc(e.message)}</div>`}}
@@ -219,7 +219,128 @@ async function mlStream(path,onEvent){
   await load();loop();
  }
  function shell(){view.innerHTML=`<section class="card"><h2>▣ شِل المطوّر</h2><div class="warn">ينفّذ الأوامر بصلاحيات البوت الحقيقية؛ يستطيع قراءة الملفات والأسرار وحذفها. كل أمر مستقل؛ المهلة دقيقتان. لا تشارك الرابط، وألغِه فور الانتهاء. لا يمكن استرجاع الحذف أو إيقاف أمر بدأ دائماً.</div><p class="note">أمثلة للاستكشاف: pwd ، ls -lah ، free -h ، df -h ، tail -n 100 /path/to/log. قد تحتوي السجلات على رسائل وأسرار؛ راجعها قبل مشاركتها.</p><label>الأمر أو السكربت</label><textarea class="code" id="command" placeholder="pwd\nls -la" spellcheck="false"></textarea><div class="row"><button class="primary" id="run">تنفيذ الأمر</button></div><pre class="result hide" id="output"></pre></section><section class="card"><h3>تنزيل مستودع GitHub عام</h3><div class="note">تنزيل فقط إلى مجلد developer-downloads دون تنفيذ أو تثبيت تلقائي. لا يُستبدل مجلد موجود.</div><div class="row"><input class="grow" id="clone-url" placeholder="https://github.com/owner/repo"><button class="secondary" id="clone-repo">تنزيل</button></div><pre class="result hide" id="clone-result"></pre></section>`;el('clone-repo').onclick=e=>action(e.currentTarget,async()=>{if(!confirm("تنزيل المستودع العام إلى السيرفر؟"))return;const out=el("clone-result");out.classList.remove("hide");out.textContent="جارٍ التنزيل…";try{const r=await api("download-repo",{url:v("clone-url")});out.textContent=r.message+"\n"+r.path}catch(err){out.textContent=err.message}});el('run').onclick=e=>action(e.currentTarget,async()=>{if(!confirm('تنفيذ الأمر على خادم البوت؟'))return;const out=el('output');out.classList.remove('hide');out.textContent='جارٍ التنفيذ…';try{const r=await api('shell',{command:v('command')});out.textContent=(r.output||'(لا توجد مخرجات)')+`\n\n${r.timedOut?'انتهت المهلة':'رمز الخروج: '+(r.code??r.signal)}${r.truncated?' · اقتُطعت المخرجات':''}`}catch(err){out.textContent=err.message}})}
- document.querySelectorAll('#nav button').forEach(b=>b.onclick=()=>show(b.dataset.page));if(!token){view.innerHTML='<div class="card">افتح رابطاً جديداً من قسم المطور في البوت.</div>';return}api('overview').then(data=>{overview=data;show('home')}).catch(err=>{view.innerHTML=`<div class="card">${esc(err.message)}</div>`});
+ // ═══ [v8.97.8] 📦 خزنة الجلسات — الواجهة ═══
+// كل عملية هنا تمرّ بـ: تحقق → تنفيذ → تحقق. لا حذف قبل النجاح.
+async function vault(){
+ const msg=t=>{const m=el('vt-msg');if(m)m.textContent=t||''};
+ view.innerHTML=`<section class="card"><h2>📦 خزنة الجلسات</h2>
+ <p class="note">نسخة <b>كاملة</b> من مجلد الجلسة (creds + كل المفاتيح) في ملف ZIP موثّق ببصمات SHA-256.
+ الاسترداد ينقل الجلسة الحالية إلى «الحجر» <b>بدل حذفها</b>، ويثبّت النسخة فقط بعد التحقق، وإن فشل أي شيء يعيد السابقة.
+ <br>بيانات المستخدم (الردود، الإعدادات، السجلات) في مسار منفصل تماماً و<b>لا تُمس</b>.</p>
+ <div class="row"><button class="primary" id="vt-refresh">🔄 تحديث</button><button class="secondary" id="vt-backup">⬇ إنشاء نسخة كاملة</button><button class="secondary" id="vt-verify-file">✔ تحقق من نسخة محفوظة</button></div>
+ <div class="note" id="vt-msg"></div></section>
+ <section class="card"><h3>الجلسات على السيرفر</h3><div class="note" id="vt-root" dir="ltr"></div><div id="vt-sessions" class="list"><div class="note">جارٍ القراءة…</div></div></section>
+ <section class="card"><h3>النسخ المحفوظة (مجلد منفصل)</h3><div class="note" id="vt-bkdir" dir="ltr"></div><div id="vt-backups" class="list"></div></section>
+ <section class="card"><h3>🗄️ الحجر — جلسات أُزيلت ولم تُحذف</h3><div class="note">هذه جلسات استُبدلت بالاسترداد أو عُزلت بعد 401. يمكن إرجاع أي منها.</div><div id="vt-quarantine" class="list"></div></section>`;
+
+ async function load(){
+  msg('');
+  const d=await api('sessions');
+  if(page!=='vault')return;
+  el('vt-root').textContent='مجلد الجلسات: '+(d.sessionsRoot||'—');
+  el('vt-bkdir').textContent='مجلد النسخ: '+(d.backupsDir||'—');
+  const box=el('vt-sessions'); box.replaceChildren();
+  if(!d.sessions?.length){ box.textContent='لا توجد جلسات.'; }
+  for(const s of d.sessions||[]){
+   const c=document.createElement('div'); c.className='card';
+   const h=document.createElement('div'); h.innerHTML=`<b dir="ltr">${esc(s.phone||s.key)}</b> · ${s.files} ملف · ${(s.bytes/1024).toFixed(1)} KB `;
+   const badge=document.createElement('span'); badge.className=s.healthy?'badge':'warn';
+   badge.textContent=s.healthy?'✅ سليمة':'⚠️ بها تحذيرات';
+   h.append(badge); c.append(h);
+   const cnt=document.createElement('div'); cnt.className='note'; cnt.dir='ltr';
+   cnt.textContent=`preKeys:${s.counts?.preKeys??0} · sessions:${s.counts?.sessions??0} · appState:${s.counts?.appStateKeys??0} · senderKeys:${s.counts?.senderKeys??0}`;
+   c.append(cnt);
+   if(s.problems?.length){ const p=document.createElement('div'); p.className='warn'; p.textContent='⛔ '+s.problems.join(' · '); c.append(p); }
+   const row=document.createElement('div'); row.className='row';
+   const bk=document.createElement('button'); bk.className='primary'; bk.textContent='⬇ نسخة كاملة';
+   bk.onclick=()=>action(bk,async()=>{ const r=await api('sessions/backup',{phone:s.phone,label:'يدوي'}); download(r); await load(); });
+   const sel=document.createElement('button'); sel.className='secondary'; sel.textContent='🔍 فحص';
+   sel.onclick=()=>action(sel,async()=>{ const r=await api('sessions'); const one=r.sessions.find(x=>x.key===s.key); msg(one?`${one.phone}: ${one.files} ملف · تحذيرات ${one.warnings?.length||0}${one.problems?.length?' · مشاكل: '+one.problems.join(' , '):''}`:''); });
+   row.append(bk,sel); c.append(row); box.append(c);
+  }
+  const bl=el('vt-backups'); bl.replaceChildren();
+  if(!d.backups?.length) bl.textContent='لا توجد نسخ محفوظة بعد. اضغط «إنشاء نسخة كاملة».';
+  for(const b of d.backups||[]){
+   const c=document.createElement('div'); c.className='card';
+   const h=document.createElement('div'); h.innerHTML=`<b dir="ltr">${esc(b.name)}</b> `;
+   const badge=document.createElement('span'); badge.className=b.valid?'badge':'warn';
+   badge.textContent=b.valid?'✅ صالحة':'❌ تالفة'; h.append(badge); c.append(h);
+   const meta=document.createElement('div'); meta.className='note'; meta.textContent=`${(b.bytes/1024).toFixed(1)} KB · ${new Date(b.mtime).toLocaleString('ar')}`; c.append(meta);
+   const row=document.createElement('div'); row.className='row';
+   const rs=document.createElement('button'); rs.className='primary'; rs.textContent='♻️ استرداد هذه النسخة';
+   rs.onclick=()=>action(rs,async()=>{
+     if(!confirm('سحب: نفكّ إلى مجلد مؤقت → نتحقق → ننقل الجلسة الحالية إلى الحجر → نثبّت النسخة.\n\nلا تُحذف النسخة ولا بيانات المستخدم. متابعة؟'))return;
+     msg('جارٍ الاسترداد…'); const r=await api('sessions/restore',{file:b.name,phone:(b.phone||'')});
+     msg(r.message||(r.ok?'✅ تم':'❌ فشل'));
+     if(!r.ok&&r.problems?.length)msg('⛔ '+r.problems.join(' · '));
+     await load();
+   });
+   const vf=document.createElement('button'); vf.className='secondary'; vf.textContent='✔ تحقق';
+   vf.onclick=()=>action(vf,async()=>{ const r=await api('sessions/verify',{file:b.name}); msg(r.ok?`✅ سليمة · ${r.files?.length} ملف · ${r.manifest?.fileCount} في البيان`:'❌ '+r.problems.join(' · ')); });
+   const dl=document.createElement('button'); dl.className='secondary'; dl.textContent='⬇ تنزيل';
+   dl.onclick=()=>action(dl,async()=>{ const r=await api('sessions/backup',{phone:b.phone||'',label:'إعادة تصدير'}); if(r?.dataBase64)download(r); });
+   row.append(rs,vf,dl); c.append(row); bl.append(c);
+  }
+  const q=await api('sessions/quarantine');
+  const qb=el('vt-quarantine'); qb.replaceChildren();
+  if(!q.items?.length) qb.textContent='الحجر فارغ.';
+  for(const it of q.items||[]){
+   const c=document.createElement('div'); c.className='card';
+   const h=document.createElement('div'); h.innerHTML=`<b dir="ltr">${esc(it.name)}</b> · ${it.files} ملف `;
+   const badge=document.createElement('span'); badge.className=it.healthy?'badge':'warn';
+   badge.textContent=it.healthy?'✅ مكتملة':'⚠️ ناقصة'; h.append(badge); c.append(h);
+   const row=document.createElement('div'); row.className='row';
+   const back=document.createElement('button'); back.className='secondary'; back.textContent='↩️ إرجاع هذه الجلسة';
+   back.disabled=!it.healthy;
+   back.onclick=()=>action(back,async()=>{
+     if(!confirm('إرجاع هذه الجلسة من الحجر؟ الجلسة الحالية (إن وُجدت) تُنقل للحجر أيضاً.'))return;
+     const r=await api('sessions/quarantine/restore',{name:it.name});
+     msg(r.ok?`✅ أُرجع رقم ${r.phone}${r.reconnected?' وبدأ الاتصال':''}`:'❌ فشل الإرجاع');
+     await load();
+   });
+   row.append(back); c.append(row); qb.append(c);
+  }
+ }
+
+ function download(r){
+  try{
+   const bin=atob(r.dataBase64), arr=new Uint8Array(bin.length);
+   for(let i=0;i<bin.length;i++)arr[i]=bin.charCodeAt(i);
+   const blob=new Blob([arr],{type:'application/zip'});
+   const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=r.filename||'wa-session.zip';
+   document.body.append(a); a.click(); setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1500);
+   msg(`✅ نُزّلت النسخة: ${r.filename} · ${r.fileCount} ملف · ${(r.bytes/1024).toFixed(1)} KB${r.savedOnDisk?` · حُفظت على السيرفر: ${r.savedOnDisk.file}`:''}`);
+  }catch(e){ msg('تعذّر التنزيل: '+e.message); }
+ }
+
+ el('vt-refresh').onclick=e=>action(e.currentTarget,load);
+ el('vt-backup').onclick=e=>action(e.currentTarget,async()=>{
+  msg('جارٍ بناء النسخة والتحقق منها…');
+  const r=await api('sessions/backup',{label:'يدوي'});
+  download(r); await load();
+ });
+ el('vt-verify-file').onclick=e=>action(e.currentTarget,async()=>{
+  const inp=document.createElement('input'); inp.type='file'; inp.accept='.zip';
+  inp.onchange=async()=>{
+   const f=inp.files?.[0]; if(!f)return;
+   msg('جارٍ التحقق من '+f.name+' …');
+   try{
+    const b64=await new Promise((res,rej)=>{const fr=new FileReader();fr.onload=()=>res(String(fr.result).split(',')[1]);fr.onerror=rej;fr.readAsDataURL(f)});
+    const v=await api('sessions/verify',{dataBase64:b64});
+    if(v.ok){
+     msg(`✅ ${f.name} سليمة · ${v.files.length} ملف · الرقم ${v.manifest?.phone||'—'}`);
+     if(confirm('النسخة سليمة. تريد استردادها الآن؟\n\nستُنقل الجلسة الحالية إلى الحجر (لا تُحذف).')) {
+      const r=await api('sessions/restore',{dataBase64:b64});
+      msg(r.message||(r.ok?'✅ استُعيدت':'❌ فشل')); await load();
+     }
+    } else msg('❌ النسخة تالفة — لم يُلمس شيء. '+(v.problems||[]).join(' · '));
+   }catch(e){ msg('تعذّر: '+e.message); }
+  };
+  inp.click();
+ });
+ await load();
+}
+document.querySelectorAll('#nav button').forEach(b=>b.onclick=()=>show(b.dataset.page));if(!token){view.innerHTML='<div class="card">افتح رابطاً جديداً من قسم المطور في البوت.</div>';return}api('overview').then(data=>{overview=data;show('home')}).catch(err=>{view.innerHTML=`<div class="card">${esc(err.message)}</div>`});
 
  // ═══ [SETTINGS-BACKUP] صفحة نسخ إعدادات المستخدمين (بدون بيانات شخصية) ═══
  let backupState={loaded:false,areas:['replies','messages','ai','myMsgs','groupGuard','forwarding','autoJoin','persons'],repos:[],result:''};

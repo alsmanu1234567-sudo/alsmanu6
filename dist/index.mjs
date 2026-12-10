@@ -294318,108 +294318,137 @@ function _sessionKeysFor(uid) {
 }
 
 async function exportSessionFile(bot2, chatId, userId) {
-  const { createZip } = await import("../services/zip-lite.mjs");
+  // [v8.97.8] 📦 التصدير صار يبني **نسخة كاملة موثّقة** عبر خزنة الجلسات:
+  //   • بيان `_vault-manifest.json` ببصمات SHA-256 لكل ملف
+  //   • تحقق ذاتي فوري (ZIP مقروء؟ كل البصمات مطابقة؟)
+  //   • نسخة على القرص قبل الإرسال — لا تعتمد على تلجرام وحده
+  // النسخة القديمة كانت تُرسل ZIP خاماً بلا بيان ⇒ أي تلف يمرّ بصمت.
+  const Vault = await import("../services/developer/session-vault.mjs");
   const keys = _sessionKeysFor(userId);
   if (!keys.length) {
     await bot2.sendMessage(chatId, "❌ لا توجد جلسة محفوظة لك بعد. اربط رقماً أولاً ثم أعد المحاولة.").catch(() => { });
     return { ok: false };
   }
+  let sent = 0;
   for (const sessionKey of keys) {
     const base = path3.join(WA_SESSIONS_ROOT, sessionKey);
-    const files = [];
-    // [MEMORY-HYGIENE] سقف حجم إجمالي لتصدير الجلسة — كانت قراءة كل الملفات
-    // في الرام بلا سقف (مجلد جلسة متضخم = قفزة رام ضخمة ثم تعليق).
-    const EXPORT_TOTAL_LIMIT = 64 * 1024 * 1024;
-    let totalBytes = 0;
-    const walk = (dir, prefix) => {
-      for (const entry of fs6.readdirSync(dir, { withFileTypes: true })) {
-        if (totalBytes >= EXPORT_TOTAL_LIMIT) return;
-        const full = path3.join(dir, entry.name);
-        const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
-        if (entry.isDirectory()) walk(full, rel);
-        else {
-          try {
-            const size = fs6.statSync(full).size;
-            if (size > 20 * 1024 * 1024) continue;
-            if (totalBytes + size > EXPORT_TOTAL_LIMIT) continue;
-            files.push({ name: rel, data: fs6.readFileSync(full) });
-            totalBytes += size;
-          } catch { }
-        }
-      }
-    };
     try {
-      walk(base, "");
-      if (!files.some((file) => file.name === "creds.json" || file.name.endsWith("/creds.json"))) {
-        await bot2.sendMessage(chatId, `⚠️ الجلسة ${sessionKey} غير مكتملة (creds.json مفقود).`).catch(() => { });
+      const built = Vault.buildBackup(base, { label: `تصدير ${new Date().toISOString().slice(0, 10)}` });
+      if (!built.ok) {
+        await bot2.sendMessage(chatId, `⚠️ الجلسة ${sessionKey} غير مكتملة — لم تُصدَّر.\n${String(built.error || "").slice(0, 140)}`).catch(() => { });
         continue;
       }
-      const zip = createZip(files);
+      const phone = built.inspect.phone || (sessionKey.includes("_") ? sessionKey.split("_").pop() : sessionKey);
+      // نسخة على القرص (لا تُحذف أبداً) — المرجع الدائم للاسترداد
+      // دالة متزامنة — لا .catch عليها. أي فشل في الحفظ لا يجب أن يمنع الإرسال.
+      let onDisk = null;
+      try { onDisk = Vault.saveBackupToDisk(BOT_DATA_DIR, built.zip, { sessionKey, phone }); } catch { }
+      const verify = Vault.verifyBackup(built.zip);
+      if (!verify.ok) {
+        await bot2.sendMessage(chatId, `❌ النسخة المبنية لم تجتز التحقق — لم تُرسل.\n${(verify.problems[0] || "").slice(0, 140)}`).catch(() => { });
+        continue;
+      }
       await bot2.sendDocument(
         chatId,
-        zip,
-        { caption: `📦 *ملف جلسة واتساب*\n\nالرقم: \`${sessionKey.includes("_") ? sessionKey.split("_").pop() : sessionKey}\`\nالملفات: ${files.length}\n\n⚠️ الملف يحتوي مفاتيح رقمك — لا تشاركه مع أحد.\nلاستعادته: أرسل هذا الملف للبوت في أي وقت.`, parse_mode: "Markdown" },
-        { filename: `wa-session-${sessionKey}.zip`, contentType: "application/zip" },
+        built.zip,
+        {
+          caption: `📦 *نسخة جلسة واتساب — كاملة*\n\nالرقم: \`${phone}\`\nالملفات: ${built.manifest.fileCount}\nالحجم: ${(built.zip.length / 1024).toFixed(1)} KB\nبصمة: \`${Vault.sha256(built.zip).slice(0, 16)}\`\n✅ اجتازت التحقق الذاتي\n${onDisk ? `💾 محفوظة على السيرفر: \`${String(onDisk.file).split("/").pop()}\`\n` : ""}\n⚠️ تحتوي مفاتيح رقمك — لا تشاركها.\nلاستعادتها: أرسل الملف للبوت في أي وقت.`,
+          parse_mode: "Markdown",
+        },
+        { filename: `wa-session-${phone}.zip`, contentType: "application/zip" },
       );
+      sent += 1;
     } catch (error) {
       await bot2.sendMessage(chatId, `❌ تعذر تصدير الجلسة: ${String(error?.message || error).slice(0, 160)}`).catch(() => { });
     }
   }
-  return { ok: true };
+  return { ok: sent > 0, sent };
 }
 
 async function importSessionFile(bot2, chatId, userId, buffer) {
-  const { readZip } = await import("../services/zip-lite.mjs");
-  let entries;
-  try { entries = readZip(buffer); } catch (error) {
-    await bot2.sendMessage(chatId, `❌ الملف ليس أرشيف ZIP صالحاً: ${String(error?.message || error).slice(0, 120)}`).catch(() => { });
+  // [v8.97.8] 🛡️ الاستيراد الآمن — العطل الذي كان «يكسر الجلسة»:
+  //   القديم: يحذف المجلد المستهدف **قبل** أن يعرف أن الأرشيف سليم.
+  //   الجديد: تحقق أولاً ← فكّ إلى مجلد مؤقت ← تحقق ثانياً ← نقل الحالي للحجر
+  //            ← تثبيت ← فحص نهائي ← رجوع كامل عند أي فشل.
+  //   بيانات المستخدم (`BOT_DATA_DIR/users` ...) في مسار مختلف تماماً ولا تُمس.
+  const Vault = await import("../services/developer/session-vault.mjs");
+  const { digitsFromJid } = await import("./lib/number-intel.mjs");
+  const zipBuf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || []);
+  if (zipBuf.length < 22) {
+    await bot2.sendMessage(chatId, "❌ الملف فارغ أو صغير جداً.").catch(() => { });
     return { ok: false };
   }
-  const creds = entries.find((entry) => entry.name === "creds.json" || entry.name.endsWith("/creds.json"));
-  if (!creds) {
-    await bot2.sendMessage(chatId, "❌ الملف لا يحتوي جلسة واتساب (creds.json مفقود).").catch(() => { });
-    return { ok: false };
-  }
+
+  // ① تحقق قبل أي تعديل — لا نلمس شيئاً حتى نتأكد
   let phone = "";
-  try {
-    const parsed = JSON.parse(creds.data.toString("utf8"));
-    phone = String(parsed?.me?.id || "").split("@")[0].split(":")[0].replace(/\D/g, "");
-  } catch { }
-  if (!phone || phone.length < 8) {
-    await bot2.sendMessage(chatId, "❌ تعذر قراءة رقم الجلسة من الملف.").catch(() => { });
+  let pre = null;
+  try { pre = Vault.verifyBackup(zipBuf); } catch (e) {
+    await bot2.sendMessage(chatId, `❌ تعذر فحص الأرشيف: ${String(e?.message || e).slice(0, 140)}`).catch(() => { });
     return { ok: false };
   }
-  const sessionKey = `${userId}_${phone}`;
-  const target = path3.join(WA_SESSIONS_ROOT, sessionKey);
-  try { if (fs6.existsSync(target)) fs6.rmSync(target, { recursive: true, force: true }); } catch { }
-  fs6.mkdirSync(target, { recursive: true });
-  let written = 0;
-  for (const entry of entries) {
-    const name = String(entry.name || "").replace(/\\/g, "/").replace(/^\.?\//, "");
-    if (!name || name.includes("..") || name.startsWith("/")) continue;
-    const dest = path3.join(target, name);
-    if (!dest.startsWith(target)) continue;
+  if (pre.ok && pre.manifest?.phone) {
+    phone = String(pre.manifest.phone).replace(/\D/g, "");
+  } else {
+    // أرشيف قديم بلا بيان ⇒ نقرأ creds.json مباشرة (ويُقبل لأنه مقروء فقط)
+    const creds = (pre.entries || []).find((f) => f.name === "creds.json" || String(f.name).endsWith("/creds.json"));
+    if (!creds) {
+      await bot2.sendMessage(chatId, `❌ الملف تالف أو لا يحتوي جلسة (creds.json مفقود).\n${(pre.problems?.[0] || "").slice(0, 150)}`).catch(() => { });
+      return { ok: false };
+    }
     try {
-      fs6.mkdirSync(path3.dirname(dest), { recursive: true });
-      fs6.writeFileSync(dest, entry.data);
-      written += 1;
+      const parsed = JSON.parse(creds.toString("utf8"));
+      phone = digitsFromJid(String(parsed?.me?.id || "")).replace(/\D/g, "");
     } catch { }
   }
-  if (!written) {
-    await bot2.sendMessage(chatId, "❌ لم يُكتب أي ملف من الأرشيف.").catch(() => { });
+  if (!phone || phone.length < 8) {
+    await bot2.sendMessage(chatId, "❌ تعذر قراءة رقم الجلسة من الملف — لم يُلمس أي شيء.").catch(() => { });
     return { ok: false };
   }
+
+  // ② فكّ إلى مجلد مؤقت **بجوار** الهدف (لضمان rename ذرّي)
+  const sessionKey = `${userId}_${phone}`;
+  const target = path3.join(WA_SESSIONS_ROOT, sessionKey);
+  const staging = path3.join(WA_SESSIONS_ROOT, `.staging-${sessionKey}-${Date.now()}`);
+  const staged = Vault.restoreToStaging(zipBuf, staging);
+  if (!staged.ok) {
+    try { fs6.rmSync(staging, { recursive: true, force: true }); } catch { }
+    await bot2.sendMessage(chatId, `❌ الجلسة في الملف ناقصة — لم يُلمس شيء.\n${(staged.problems?.[0] || "").slice(0, 150)}`).catch(() => { });
+    return { ok: false };
+  }
+
+  // ③ نسخة أمان من الجلسة الحالية على القرص (قبل الاستبدال) — تُحفظ دائمًا
+  let safety = null;
+  if (fs6.existsSync(target)) {
+    try {
+      const cur = Vault.buildBackup(target, { label: "قبل-الاستيراد" });
+      if (cur.ok) safety = Vault.saveBackupToDisk(BOT_DATA_DIR, cur.zip, { sessionKey, phone });
+    } catch { }
+  }
+
+  // ④ التثبيت الآمن (نقل الحالي إلى الحجر بدل حذفه)
+  const installed = Vault.installFromStaging(staging, target, {
+    quarantineRoot: path3.join(WA_SESSIONS_ROOT, "..", "_dead_sessions"),
+  });
+  if (!installed.ok) {
+    await bot2.sendMessage(
+      chatId,
+      `❌ فشل الاستيراد في مرحلة «${installed.stage}» — الجلسة السابقة سليمة كما كانت.\n${(installed.problems?.[0] || "").slice(0, 150)}`,
+    ).catch(() => { });
+    return { ok: false };
+  }
+
   await bot2.sendMessage(
     chatId,
-    `✅ *تم استيراد الجلسة*\n\nالرقم: \`${phone}\`\nالملفات: ${written}\n\n⏳ جارٍ الاتصال بواتساب...`,
+    `✅ *تم استيراد الجلسة بأمان*\n\nالرقم: \`${phone}\`\nالملفات: ${installed.files}\n${installed.quarantined ? "🗄️ الجلسة السابقة محفوظة (لا تُحذف)\n" : ""}${safety ? "💾 نسخة أمان على القرص\n" : ""}⏳ جارٍ الاتصال بواتساب...`,
     { parse_mode: "Markdown" },
   ).catch(() => { });
+
   try {
     await reconnectSession(String(userId), null);
   } catch (error) {
-    await bot2.sendMessage(chatId, `⚠️ تم الحفظ لكن تعذر بدء الاتصال: ${String(error?.message || error).slice(0, 140)}\nأعد تشغيل البوت أو اضغط «إعادة الاتصال».`).catch(() => { });
+    await bot2.sendMessage(chatId, `⚠️ استُوردت الجلسة لكن تعذر بدء الاتصال: ${String(error?.message || error).slice(0, 140)}\nاضغط «إعادة الاتصال» أو أعد تشغيل البوت.`).catch(() => { });
   }
-  return { ok: true, phone, written };
+  return { ok: true, phone, written: installed.files, quarantined: installed.quarantined, safety };
 }
 // [WA-VERSION] إصدار WhatsApp Web: لو كان قديماً يقبل واتساب كود الربط ثم يفشل
 // إكمال المصافحة بصمت ⇒ يبقى الهاتف على «جاري تسجيل الدخول». نجلب الأحدث ونمرّره.
@@ -334253,7 +334282,7 @@ try {
     },
     github: { hasToken: () => { init_github(); try { globalThis.__ghLoadToken?.(); } catch { } return !!GITHUB_TOKEN; }, repos: (force) => { init_github(); try { globalThis.__ghLoadToken?.(); } catch { } return getAllRepos(force); }, status: () => { init_github(); try { globalThis.__ghLoadToken?.(); } catch { } return ghStatus(); }, fetch: (...args) => { init_github(); try { globalThis.__ghLoadToken?.(); } catch { } return ghFetch(...args); } },
   });
-  developerConsole=createDeveloperWeb({developerId:DEVELOPER_ID,diagnostics,backup:backupService,replyDiag:createDevDiagService(),admin:adminService,sites:createSiteGenWebService({developerId:DEVELOPER_ID}),github:{hasToken:()=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return !!GITHUB_TOKEN},repos:(force)=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return getAllRepos(force)},status:()=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return ghStatus()},fetch:(...args)=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return ghFetch(...args)}},ai:{key:getNvidiaKey,model:getUserSelectedModel,native: (prompt) => _freeAiReply(String(DEVELOPER_ID),null,"المطور",String(prompt||"").slice(0,12000),"devcode")},texts:{list:getTextKeys,get:getText,set:setText,reset:resetText},stats:()=>({users:inMemoryDB.users.size,workers:workerManager.getStats(),uptime:Math.floor(process.uptime()),memoryMB:Math.round(process.memoryUsage().rss/1048576)})});
+  developerConsole=createDeveloperWeb({developerId:DEVELOPER_ID,diagnostics,backup:backupService,replyDiag:createDevDiagService(),admin:adminService,sites:createSiteGenWebService({developerId:DEVELOPER_ID}),github:{hasToken:()=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return !!GITHUB_TOKEN},repos:(force)=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return getAllRepos(force)},status:()=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return ghStatus()},fetch:(...args)=>{init_github();try{globalThis.__ghLoadToken?.()}catch{};return ghFetch(...args)}},ai:{key:getNvidiaKey,model:getUserSelectedModel,native: (prompt) => _freeAiReply(String(DEVELOPER_ID),null,"المطور",String(prompt||"").slice(0,12000),"devcode")},sessionVault:{sessionsRoot:WA_SESSIONS_ROOT,backupsRoot:BOT_DATA_DIR,reconnect:async(uid,phone)=>{try{await reconnectSession(uid,null)}catch(e){throw e}}},texts:{list:getTextKeys,get:getText,set:setText,reset:resetText},stats:()=>({users:inMemoryDB.users.size,workers:workerManager.getStats(),uptime:Math.floor(process.uptime()),memoryMB:Math.round(process.memoryUsage().rss/1048576)})});
   developerConsole.register(app);
   // [SETTINGS-BACKUP][LEVEL-2] النسخ التلقائي المجدول يعمل داخل البوت (لا يحتاج لوحة مفتوحة)
   try {
