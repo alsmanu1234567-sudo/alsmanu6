@@ -300,9 +300,18 @@ function addUserChannel(uid, ch) {
   if (existing) {
     // [CH-PICTURE v8.95.0] موجودة مسبقاً لكن بلا صورة؟ نُكمل الناقص بدل رفض الإضافة
     let touched = false;
-    for (const k of ["picture", "subscribers", "description", "inviteCode", "slug"]) {
+    // [v8.98.6] ⑦ 🔴 قائمة «إكمال الناقص» كانت بلا `name` وبلا `pictureFile`.
+    //    النتيجة: قناة محفوظة سابقاً بلا اسم تبقى بلا اسم **للأبد**، حتى لو
+    //    أعدت إضافتها بعنوان صحيح — لأن الفرع يعود false قبل أي تحديث للاسم.
+    //    الآن: الاسم يُستبدل إن كان القديم رقماً، والصورة تُكمل إن نقصت.
+    for (const k of ["picture", "pictureFile", "subscribers", "description", "inviteCode", "slug", "channelKey"]) {
       if (!existing[k] && clean[k] != null) { existing[k] = clean[k]; touched = true; }
     }
+    // الاسم: نُصلح الرقم باسم صالح فقط (لا نطمس اسماً جيداً)
+    if (_isBadChannelName(existing.name) && !_isBadChannelName(clean.name)) {
+      existing.name = clean.name; touched = true;
+    }
+    if (touched) { saveChats(chats); _cacheInvalidate(); }
     if (touched) { saveChats(chats); _cacheInvalidate(); }
     return false;
   }
@@ -428,6 +437,104 @@ function _decodeHtmlEntities(str) {
     .replace(/&amp;/g,  '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"').replace(/&apos;/g, "'")
     .replace(/[\u200E\u200F\u202A-\u202E\uFEFF]/g, '').trim();
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// [v8.98.6] 🔴 أربعة أعطال في «إضافة قناة»: بطء 5 دقائق + اسم/صورة يختفيان.
+//
+// ① البطء: `newsletterMetadata` كانت تُستدعى بلا مهلة ولا كاش. واتساب يبطئ/
+//    يعلّق أحياناً ⇒ النداء ينتظر عشرات الثواني ⇒ الزر يبدو ميتاً 5 دقائق.
+//    الحل: كاش 10 دقائق + مهلة 8 ثوانٍ + الرجوع للصفحة فوراً.
+//
+// ② الاسم = أرقام: `webPreviewChannel` تقرأ meta.name من واتساب. بعض القنوات
+//    تُرجع **الاسم بدل الرقم** (أو اسماً رقمياً) ⇒ الحفظ يكتب الرقم.
+//    المعاينة كانت تعرض الاسم من الصفحة (webName) لكن **الحفظ يستخدم
+//    preview.name من واتساب فقط** ⇒ يضيع الاسم بين العرض والحفظ.
+//    الحل: `_isBadChannelName` + بديل من الصفحة + كاش آخر اسم جيد.
+//
+// ③ الصورة: `fw_chsave` يحفظ `{id, name}` فقط — تُرمى الصورة بالكامل.
+// ④ `addUserChannel` عند وجود القناة مسبقاً كان «يُكمل» picture/subscribers
+//    لكن **لا name ولا pictureFile** ⇒ قناة بلا اسم تبقى بلا اسم للأبد.
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** اسم صالح للعرض؟ يرفض الفراغ والأرقام فقط وأسماء النظام. */
+export function _isBadChannelName(n) {
+  const v = String(n == null ? "" : n).trim();
+  if (!v) return true;
+  if (/^\d+$/.test(v)) return true;                         // 120363... أو 249...
+  if (/^[\d\s._+()-]+$/.test(v)) return true;               // أرقام ورموز فقط
+  if (/^\+?\d[\d\s-]{6,}$/.test(v)) return true;            // رقم هاتف
+  if (/^\s*(?:📺\s*)?\d+(@newsletter)?\s*$/.test(v)) return true;
+  // [v8.98.6] ⑬ أسماء النظام العامة التي تُرجعها صفحة whatsapp.com/channel
+  //    بدل اسم القناة الحقيقي. كانت تُحفظ كاسم قناة ⇒ «قناة على واتساب» في القائمة.
+  const low = v.toLowerCase().replace(/\s+/g, " ").trim();
+  if ([
+    "whatsapp channel", "whatsapp", "قناة على واتساب", "قناة واتساب",
+    "قناة على واتساب.", "channel", "whatsapp channel.", "قناة",
+    "untitled", "بدون اسم", "بدون عنوان", "no name",
+  ].includes(low)) return true;
+  // "X على واتساب" / "X on WhatsApp" حين يكون X رقماً أو فارغاً
+  if (/^(?:\d+|)\s*(?:على|on)\s*واتساب\.?$/i.test(low)) return true;
+  return false;
+}
+
+const _CH_META_TTL = 10 * 60 * 1000;   // 10 دقائق
+const _CH_META_MAX = 500;
+const _chMetaCache = new Map();        // key → { at, meta }
+const _chNameMemo = new Map();         // inviteCode|jid → آخر اسم جيد (لا يُحذف بسرعة)
+
+function _chMetaGet(key) {
+  const hit = _chMetaCache.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.at > _CH_META_TTL) { _chMetaCache.delete(key); return null; }
+  return hit.meta;
+}
+function _chMetaSet(key, meta) {
+  if (!meta) return;
+  if (_chMetaCache.size > _CH_META_MAX) {
+    // إسقاط الأقدم
+    for (const k of [..._chMetaCache.keys()].slice(0, 100)) _chMetaCache.delete(k);
+  }
+  _chMetaCache.set(key, { at: Date.now(), meta });
+}
+function _chNameRemember(key, name) {
+  if (!key || _isBadChannelName(name)) return;
+  if (_chNameMemo.size > _CH_META_MAX) {
+    for (const k of [..._chNameMemo.keys()].slice(0, 100)) _chNameMemo.delete(k);
+  }
+  _chNameMemo.set(String(key), String(name).trim());
+}
+function _chNameRecall(key) {
+  return key ? (_chNameMemo.get(String(key)) || null) : null;
+}
+
+/**
+ * [v8.98.6] جلب ميتاداتا القناة بمهلة صارمة + كاش + إعادة محاولة واحدة.
+ * لا ينتظر أكثر من ثانيتين × محاولتين مهما فعل واتساب.
+ */
+export async function _chMetaTimed(sock, type, key, { timeoutMs = 8000, cacheKey = null } = {}) {
+  if (!sock?.newsletterMetadata) return null;
+  const ck = cacheKey || `${type}:${key}`;
+  const cached = _chMetaGet(ck);
+  if (cached) return cached;
+
+  const attempt = async (ms) => {
+    let timer = null;
+    try {
+      return await Promise.race([
+        sock.newsletterMetadata(type, key),
+        new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("TIMEOUT")), ms); }),
+      ]);
+    } finally { if (timer) clearTimeout(timer); }
+  };
+
+  for (const ms of [timeoutMs, Math.min(timeoutMs, 5000)]) {
+    try {
+      const meta = await attempt(ms);
+      if (meta?.id) { _chMetaSet(ck, meta); _chNameRemember(ck, meta.name); return meta; }
+    } catch { /* محاولة تالية */ }
+  }
+  return null;
 }
 
 async function _fetchChannelWebInfo(inviteCode) {
@@ -1121,7 +1228,25 @@ export async function handleForwardCallback(query) {
     ans();
     const result = gs(uid).chSearchResult;
     if (!result?.id) { ans("⚠️ لا توجد قناة في الجلسة — ابحث أولاً"); return true; }
-    const added = addUserChannel(uid, { id: result.id, name: result.name });
+    // [v8.98.6] ⑧ 🔴 زر «حفظ في قائمة القنوات» في تلجرام كان يحفظ {id, name} فقط.
+    //    الصورة التي جُلبت في المعاينة **تُرمى**، والاسم يبقى رقماً إن رجع واتساب رقماً.
+    //    الآن: نمرّر الصورة، ونستخدم الذاكرة/الويب إن كان الاسم غير صالح.
+    let _saveName = _isBadChannelName(result.name) ? _chNameRecall(String(result.id)) : result.name;
+    if (_isBadChannelName(_saveName)) {
+      try {
+        const _c = String(result.id).split("@")[0];
+        const _web = await _fetchChannelWebInfo(result.inviteCode || _c);
+        if (_web && !_isBadChannelName(_web.name)) _saveName = String(_web.name).trim();
+      } catch { }
+    }
+    const added = addUserChannel(uid, {
+      id: result.id,
+      name: _isBadChannelName(_saveName) ? null : _saveName,
+      picture: result.picture || null,
+      pictureFile: result.pictureFile || null,
+      subscribers: result.subscribers ?? null,
+      inviteCode: result.inviteCode || null,
+    });
     if (!added) { ans("ℹ️ القناة محفوظة مسبقاً"); return true; }
     const sock = _sockForUser(uid);
     if (sock?.subscribeNewsletterUpdates) sock.subscribeNewsletterUpdates(result.id).catch(() => {});
@@ -2056,35 +2181,55 @@ export async function webPreviewChannel(uid, input) {
     throw new Error("أدخل رابط قناة واتساب صالحاً — مثال: https://whatsapp.com/channel/AbCdEf123");
   }
 
-  let meta = null;
-  if (sock?.newsletterMetadata) {
-    try { meta = await sock.newsletterMetadata(type, key); } catch {}
-  }
-  let name = (meta?.name && typeof meta.name === "string" && meta.name.trim() && !/^\d+$/.test(meta.name.trim())) ? meta.name.trim() : null;
+  // ── [v8.98.6] ① ميتاداتا بمهلة صارمة (كانت تُعلّق دقائق بلا أي مهلة) ──────
+  let meta = await _chMetaTimed(sock, type, key, {
+    timeoutMs: 8000,
+    cacheKey: type === "invite" ? `invite:${key}` : String(key),
+  });
+  // [v8.98.6] ② _isBadChannelName بدل فحص الأرقام الساذج:
+  //    واتساب يُرجع أحياناً الاسم = رقم أو "120363…@newsletter" أو "".
+  let name = !_isBadChannelName(meta?.name) ? String(meta.name).trim() : null;
   let picture = meta?.preview || null;
   const id = meta?.id || (type === "jid" ? key : null);
 
-  // fallback من صفحة الويب
-  if ((!name || !picture) && type === "invite") {
-    const web = await _fetchChannelWebInfo(key);
-    if (web) {
-      if (!name && web.name) name = web.name;
-      if (!picture && web.image) picture = web.image;
+  // ── [v8.98.6] ③ الاسم البديل من صفحة الويب ──────────────────────────────
+  //    كان الشرط `(!name || !picture) && type === "invite"`، فيبقى الاسم رقماً
+  //    كلما رجعت الميتاداتا بلا اسم صالح. الآن نجلب دائماً عند نقص الاسم.
+  let webInfo = null;
+  if (!name || !picture) {
+    try {
+      if (type === "invite") webInfo = await _fetchChannelWebInfo(key);
+      else if (id) webInfo = await _fetchChannelWebInfo(String(id).split("@")[0]);
+    } catch { webInfo = null; }
+    if (webInfo) {
+      if (!name && !_isBadChannelName(webInfo.name)) name = String(webInfo.name).trim();
+      if (!picture && webInfo.image) picture = String(webInfo.image).trim();
     }
   }
-  if (!id) throw new Error("تعذّر العثور على الق��اة — تأكد من الرابط واتصال واتساب");
 
-  // صورة عبر السوكت إن ��م توجد
+  // ── [v8.98.6] ④ ذاكرة آخر اسم جيد — يمنع «الرجوع للأرقام» بعد نجاح سابق ──
+  const _memoKey = id ? String(id) : (type === "invite" ? `invite:${key}` : String(key));
+  if (!name) name = _chNameRecall(_memoKey) || _chNameRecall(`invite:${key}`);
+  if (name) _chNameRemember(_memoKey, name);
+
+  if (!id) throw new Error("تعذّر العثور على القناة — تأكد من الرابط واتصال واتساب");
+
+  // صورة عبر السوكت إن لم توجد — بمهلة كي لا تُعلّق
   if (!picture && sock?.profilePictureUrl) {
-    try { picture = await sock.profilePictureUrl(id, "image"); }
-    catch { try { picture = await sock.profilePictureUrl(id, "preview"); } catch {} }
+    const _withTimeout = (pr, ms) => {
+      let t = null;
+      return Promise.race([pr, new Promise((_, rej) => { t = setTimeout(() => rej(new Error("TIMEOUT")), ms); })]).finally(() => { if (t) clearTimeout(t); });
+    };
+    try { picture = await _withTimeout(sock.profilePictureUrl(id, "image"), 6000); }
+    catch { try { picture = await _withTimeout(sock.profilePictureUrl(id, "preview"), 4000); } catch { } }
   }
 
   return {
     id,
-    name: name || ("📺 " + id.split("@")[0]),
+    // [v8.98.6] لا أرقام كاسم للعرض — أفضل من العدم: null
+    name: !_isBadChannelName(name) ? String(name).trim() : null,
+    nameFromWeb: !!webInfo?.name && !_isBadChannelName(webInfo.name),
     picture: picture || null,
-    subscribers: meta?.subscribers ? Number(meta.subscribers) : null,
     verified: meta?.verification === "VERIFIED",
     description: meta?.description ? String(meta.description).slice(0, 300) : "",
     alreadySaved: userChannels(uid).some((c) => c.id === id),
@@ -2112,10 +2257,27 @@ export async function webAddChannel(uid, ch) {
   if (!id || !id.endsWith("@newsletter")) throw new Error("لم أتعرّف على قناة صالحة — تأكد من الرابط");
 
   // ② القناة موجودة في حسابك؟
-  const already = userChannels(uid).some((c) => String(c.id) === String(id));
-  if (already && !ch?.allowDuplicate) {
-    return { added: false, already: true, id, name: preview.name, message: "هذه القناة محفوظة بالفعل" };
+  // ── [v8.98.6] ⑮ 🔴 إعادة إضافة قناة موجودة كانت **تعود فوراً** بلا إصلاح ──
+  // كانت: `if (already) return { already: true }` **قبل** أي تحديث.
+  // ومعنى ذلك أن القناة المحفوظة قديماً باسم = رقم **لا يمكن إصلاحها أبداً**
+  // من الواجهة: كل محاولة إعادة إضافة تصطدم بـ«محفوظة بالفعل» وتخرج.
+  //
+  // الآن: إن كانت القناة موجودة لكن ناقصة (اسم رقمي / بلا صورة) نُكملها
+  // ونمرّر `allowDuplicate` داخلياً حتى يُنفّذ مسار الحفظ الكامل (ومنه جلب
+  // الصورة وتحديث الاسم عبر addUserChannel).
+  const existingRow = userChannels(uid).find((c) => String(c.id) === String(id));
+  const already = !!existingRow;
+  const _needsRepair = already && (
+    _isBadChannelName(existingRow.name) || !existingRow.pictureFile
+  );
+  if (already && !ch?.allowDuplicate && !_needsRepair) {
+    return {
+      added: false, already: true, id,
+      name: !_isBadChannelName(existingRow.name) ? existingRow.name : preview.name,
+      message: "هذه القناة محفوظة بالفعل",
+    };
   }
+  if (_needsRepair) ch = { ...ch, allowDuplicate: true };
 
   // ③ رقم ناقل صالح (وإلا لا اشتراك ولا تحويل)
   const numbers = getConnectedForwardNumbers(uid);
@@ -2126,11 +2288,31 @@ export async function webAddChannel(uid, ch) {
 
   // [FW-CHANNEL-NAME v8.84.0] keepIdAsName: يسمح بحفظ الصف باسم = المعرّف
   // (صفوف قديمة/مستوردة). refreshUserChannelMetadata تملأ الاسم الحقيقي لاحقاً.
-  const storedName = ch?.keepIdAsName ? id : String(preview.name || ch?.name || id.split("@")[0]).trim();
+  // ── [v8.98.6] ⑤ 🔴 الاسم كان يُكتب رقماً ─────────────────────────────────
+  // الترتيب القديم: preview.name (من واتساب) → ch.name → id.split("@")[0]
+  // ومشكلة `preview.name` أنه قد يكون رقم القناة نفسه (120363…@newsletter) أو "".
+  // فيُحفظ الرقم ويظهر في القائمة مكان الاسم، بينما **البحث كان يعرض الاسم
+  // الحقيقي** — وهذا بالضبط ما يراه المستخدم: اسم وصورة أثناء البحث، أرقام بعد الحفظ.
+  //
+  // الترتيب الجديد: اسم صريح من الواجهة → preview.name الصالح → الذاكرة → كود الدعوة.
+  // ولا نكتب رقماً أبداً: إن لم نجد اسماً نتركه null (الواجهة تعرض كوداً مقروءاً).
+  const _nameCandidates = [
+    ch?.name,                    // ما أرسلته الواجهة (قد يكون اسم نتيجة البحث)
+    preview?.name,               // من المعاينة (واتساب أو الصفحة)
+    _chNameRecall(String(id)),
+    preview?.inviteCode ? _chNameRecall(`invite:${preview.inviteCode}`) : null,
+    ch?.inviteCode ? _chNameRecall(`invite:${ch.inviteCode}`) : null,
+  ];
+  // [v8.98.6] ⑭ لا نحفظ الاسم من صفحة واتساب إن كان عاماً ("WhatsApp Channel")
+  const _firstGood = _nameCandidates.find((n) => !_isBadChannelName(n));
+  const storedName = ch?.keepIdAsName
+    ? id
+    : (_firstGood ? String(_firstGood).trim() : null);
+  if (storedName && storedName !== id) _chNameRemember(String(id), storedName);
 
   // [CH-PICTURE v8.95.0] 🐛 هذه كانت العلة: الصورة تُحسب في preview ثم تُرمى هنا.
   // نُخزّنها محلياً كملف حقيقي (data/channel-images/) حتى لا تختفي لو مات رابط الصورة.
-  const incomingPicture = String(ch?.picture || preview?.picture || "").trim();
+  const incomingPicture = String(ch?.picture || ch?.pictureUrl || preview?.picture || "").trim();
   let pictureFile = String(ch?.pictureFile || "").trim();
   if (incomingPicture && !pictureFile && /^https?:\/\//i.test(incomingPicture)) {
     try {
@@ -2289,7 +2471,9 @@ export async function webPreviewChannelFromSearch(uid, input) {
       return {
         ...p,
         picture: p.picture || page.imageUrl || null,
-        name: p.name || page.name,
+        // [v8.98.6] ⑫ لا تُرجع رقماً كاسم — الأفضل من الصفحة
+        name: (!_isBadChannelName(p.name) ? p.name : null)
+          || (!_isBadChannelName(page.name) ? page.name : null),
         subscribers: p.subscribers ?? page.followers ?? null,
         inviteCode: page.inviteCode,
         slug: page.slug || slug,
@@ -2301,7 +2485,7 @@ export async function webPreviewChannelFromSearch(uid, input) {
   if (!page) throw new Error("تعذّر قراءة بيانات هذه القناة");
   return {
     id: null,
-    name: page.name,
+    name: !_isBadChannelName(page.name) ? page.name : null,
     picture: page.imageUrl || null,
     subscribers: page.followers ?? null,
     description: "",
@@ -2324,37 +2508,88 @@ export async function webChannelImage(name) {
 const _imgFixRunning = new Set();
 export async function webEnsureChannelImages(uid) {
   uid = String(uid);
-  const list = userChannels(uid).filter((c) => !c.pictureFile);
-  if (!list.length) return { fixed: 0, pending: 0 };
+  // ── [v8.98.6] ⑨ 🔴 «قنواتي» القديمة محفوظة بلا اسم وبلا صورة ──────────────
+  // الدالة القديمة كانت تُصلح **الصور فقط**، وتتخطى أي قناة بلا صورة نهائياً،
+  // وتستدعي newsletterMetadata بلا مهلة (تُعلّق بدورها).
+  //
+  // الآن تُصلح الاثنين معاً:
+  //   • الاسم: يُستبدل الرقم باسم حقيقي من الذاكرة → صفحة الويب → واتساب
+  //   • الصورة: تُنزَّل وتُحفظ محلياً (pictureFile) بدل رابط قد يموت
+  // وبمهلة صارمة لكل قناة كي لا يتجمّد الطلب عند أول قناة بطيئة.
+  const list = userChannels(uid).filter(
+    (c) => !c.pictureFile || _isBadChannelName(c.name)
+  );
+  if (!list.length) return { fixed: 0, pending: 0, namesFixed: 0, imagesFixed: 0 };
   if (_imgFixRunning.has(uid)) return { fixed: 0, pending: list.length, busy: true };
   _imgFixRunning.add(uid);
-  let fixed = 0;
+  let imagesFixed = 0, namesFixed = 0;
   try {
     const sock = _sockForUser(uid);
-    for (const c of list) {
-      let pic = null;
-      if (sock?.newsletterMetadata && String(c.id).endsWith("@newsletter")) {
+    // حد أقصى 25 قناة في الطلب الواحد — الباقي يُصلح في الطلب التالي
+    for (const c of list.slice(0, 25)) {
+      const needName = _isBadChannelName(c.name);
+      const needPic = !c.pictureFile;
+      if (!needName && !needPic) continue;
+
+      let meta = null, pic = null, betterName = null;
+
+      // ① الذاكرة أولاً — فورية وبلا شبكة
+      if (needName) {
+        betterName = _chNameRecall(String(c.id))
+          || (c.inviteCode ? _chNameRecall(`invite:${c.inviteCode}`) : null);
+      }
+
+      // ② واتساب (بمهلة) — للاسم والصورة معاً
+      if ((!betterName || !pic) && sock && String(c.id).endsWith("@newsletter")) {
+        meta = await _chMetaTimed(sock, "jid", c.id, { timeoutMs: 7000 });
+        if (meta) {
+          if (!pic) pic = meta.preview || null;
+          if (needName && !_isBadChannelName(meta.name)) betterName = String(meta.name).trim();
+        }
+      }
+
+      // ③ صفحة الويب — البديل الأخير للاسم والصورة
+      const code = c.inviteCode || String(c.id).split("@")[0];
+      if ((!betterName || !pic) && code) {
         try {
-          const meta = await sock.newsletterMetadata("jid", c.id);
-          pic = meta?.preview || null;
+          const web = await _fetchChannelWebInfo(code);
+          if (web) {
+            if (!betterName && !_isBadChannelName(web.name)) betterName = String(web.name).trim();
+            if (!pic && web.image) pic = String(web.image).trim();
+          }
         } catch { }
       }
-      if (!pic && c.inviteCode) {
-        try { pic = (await _fetchChannelWebInfo(c.inviteCode))?.image || null; } catch { }
-      }
-      if (!pic && c.picture && /^https?:\/\//i.test(String(c.picture))) pic = c.picture;
-      if (!pic) continue;
-      const file = await _chCacheImage({ slug: String(c.id).split("@")[0], imageUrl: pic });
+
+      if (!pic && c.picture && /^https?:\/\//i.test(String(c.picture))) pic = String(c.picture);
+
+      if (!betterName && !pic) continue;
+
+      // ④ اكتب النتيجة في التخزين دفعة واحدة
       const chats = loadChats();
       const row = chats.channels.find((x) => x.id === c.id && String(x.ownerUid) === uid);
       if (!row) continue;
-      if (file) { row.pictureFile = file; row.picture = `/api/fw/channel/image/${encodeURIComponent(file)}`; fixed++; }
-      else { row.picture = pic; fixed++; }
-      saveChats(chats);
+      let touched = false;
+      if (betterName && _isBadChannelName(row.name)) {
+        row.name = betterName; touched = true; namesFixed++;
+        _chNameRemember(String(row.id), betterName);
+      }
+      if (pic && !row.pictureFile) {
+        try {
+          const file = await _chCacheImage({ slug: String(c.id).split("@")[0], imageUrl: pic });
+          if (file) { row.pictureFile = file; row.picture = `/api/fw/channel/image/${encodeURIComponent(file)}`; }
+          else { row.picture = pic; }
+          touched = true; imagesFixed++;
+        } catch { }
+      }
+      if (touched) saveChats(chats);
     }
-    if (fixed) _cacheInvalidate();
+    if (namesFixed || imagesFixed) _cacheInvalidate();
   } finally { _imgFixRunning.delete(uid); }
-  return { fixed, pending: list.length - fixed };
+  return {
+    fixed: imagesFixed + namesFixed,
+    imagesFixed, namesFixed,
+    pending: Math.max(0, list.length - 25),
+  };
 }
 
 /**

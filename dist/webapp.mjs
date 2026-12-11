@@ -2367,6 +2367,39 @@ function api(path, body){
     return j;
   });
 }
+// ── [v8.98.6] ⏱ api بنَفس مهلة (AbortController) ────────────────────────────
+// سبب «بضغط إضافة بنتظر زي 5 دقايق»: fetch كان بلا مهلة إطلاقاً. إذا علّق
+// واتساب على نداء newsletterMetadata، يبقى المتصفح منتظراً بلا حد.
+// الآن: كل طلب له سقف زمني، ورسالة صريحة عند التجاوز بدل التعليق الصامت.
+async function apiT(path, body, ms){
+  const ctrl = new AbortController();
+  const limit = Number(ms) || 20000;
+  const timer = setTimeout(() => ctrl.abort(), limit);
+  const opt = body
+    ? { method:"POST", headers:{ "Content-Type":"application/json", "x-webapp-token":TOKEN }, body: JSON.stringify(body), signal: ctrl.signal }
+    : { headers:{ "x-webapp-token":TOKEN }, signal: ctrl.signal };
+  try {
+    const r = await fetch(path, opt);
+    const txt = await r.text();
+    let j = {};
+    try { j = JSON.parse(txt); } catch {}
+    if (!r.ok) {
+      const why = j.error || (txt ? txt.slice(0, 160) : "بلا محتوى");
+      const e = new Error(why + " — HTTP " + r.status);
+      e.status = r.status;
+      throw e;
+    }
+    return j;
+  } catch (err) {
+    if (err && (err.name === "AbortError" || err.code === 20)) {
+      throw new Error("انتهت المهلة (" + Math.round(limit/1000) + "ث) — واتساب لم يستجب. أعد المحاولة أو تأكد أن الرقم متصل");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function toast(msg){
   const t = document.getElementById("toast");
   t.textContent = msg; t.classList.add("show");
@@ -2717,6 +2750,28 @@ function renderChannels(v){
   const saved = filt(ST.channels || []);
   const total = (ST.channels || []).length;
   const noPic = (ST.channels || []).filter(c => !c.pictureFile && !c.picture).length;
+  // ── [v8.98.6] ⑰ إصلاح تلقائي لمرة واحدة عند فتح القسم ────────────────────
+  // القنوات التي أُضيفت قبل الإصلاح محفوظة بأسماء رقمية وبلا صور. بدل مطالبة
+  // المستخدم بالضغط على زر إصلاح، نُشغّله مرة واحدة بهدوء عند الدخول.
+  // throttle: مرة كل 6 ساعات لكل مستخدم (لا نُثقل واتساب في كل تنقل).
+  try {
+    const _rk = "chAutoRepairAt:" + String(window.__uid || "");
+    const _last = Number(sessionStorage.getItem(_rk) || 0);
+    const _needs = (ST.channels || []).some(c => !c.pictureFile || /^\d+$/.test(String(c.name || "")));
+    if (_needs && Date.now() - _last > 6 * 3600 * 1000) {
+      sessionStorage.setItem(_rk, String(Date.now()));
+      setTimeout(() => {
+        apiT("/api/fw/channels/repair-images", {}, 90000)
+          .then(r => {
+            if (r && (r.namesFixed || r.imagesFixed)) {
+              toast("🔧 أُصلحت " + (r.namesFixed || 0) + " اسم و" + (r.imagesFixed || 0) + " صورة تلقائياً");
+              load();
+            }
+          })
+          .catch(() => {});
+      }, 1200);
+    }
+  } catch {}
   let html = "";
 
   // ───── ① صندوق البحث في النت ─────
@@ -2832,29 +2887,71 @@ async function chAddFromSearch(i){
   const r = (CHSR.results || [])[i];
   if (!r) return;
   CHSR.busy = i; chRenderSearchBox();
+  // ── [v8.98.6] 🔴 سبب «بتنضاف بعد 5 دقايق وبلا اسم/صورة» ──────────────────
+  //
+  // ① البطء: كان يستدعي /channels/preview ثم /channel/add بالتتابع، وكل واحد
+  //    ينادي newsletterMetadata على واتساب **بلا مهلة** ⇒ إن علّق واتساب
+  //    ينتظر الطلب عشرات الثواني × 3 نداءات ⇒ الزر يبدو ميتاً دقائق.
+  //    الحل: مهلة على مستوى المتصفح (AbortController) + عرض تقدم صريح.
+  //
+  // ② الاسم/الصورة: عند غياب id كان يبني رابطاً من inviteCode فارغ
+  //    ⇒ رابط فارغ بلا كود ⇒ تفشل الإضافة أو تُحفظ
+  //    بقيم ناقصة. وكان يرسل name/picture **داخل** هذا الفرع فقط.
+  //    الحل: نمرّر دائماً name وpicture والناتج من البحث كخطة احتياطية،
+  //    ولا نبني رابطاً فارغاً أبداً.
+  //
+  // ③ الصورة: نمرّرها من نتيجة البحث مباشرة (imageUrl) حتى لو فشلت المعاينة.
   try {
-    let id = null, name = r.name, picture = r.imageUrl, inviteCode = null, subs = r.followers;
-    // ① معاينة من صفحة whatschan (تجلب كود الدعوة وبيانات واتساب الأدق)
+    let id = null, inviteCode = null;
+    let name = r.name || null;                 // اسم نتيجة البحث — مرجع مضمون
+    let picture = r.imageUrl || r.picture || null;
+    let subs = r.followers ?? null;
+    CHSR.stage = "جارٍ قراءة القناة…"; chRenderSearchBox();
+
+    // ① معاينة (بمهلة 12 ثانية — لا تنتظر واتساب أكثر)
     try {
-      const p = await api("/api/fw/channels/preview", { slug: r.slug, url: r.pageUrl });
-      id = p.id || null; name = p.name || name; picture = p.picture || picture;
-      inviteCode = p.inviteCode || null; subs = p.subscribers ?? subs;
+      const p = await apiT("/api/fw/channels/preview", { slug: r.slug, url: r.pageUrl }, 12000);
+      id = p.id || null;
+      // لا نستبدل اسماً جيداً بأرقام
+      if (p.name && !/^\d+$/.test(String(p.name).trim())) name = p.name;
+      picture = p.picture || picture;
+      inviteCode = p.inviteCode || r.inviteCode || null;
+      subs = p.subscribers ?? subs;
       if (p.warn) toast("⚠️ " + p.warn);
-    } catch(e){ /* نكمل بالرابط */ }
-    // ② الإضافة (تمسك الصورة وتتابع القناة)
-    const payload = id
-      ? { id, name, picture, subscribers: subs, inviteCode, slug: r.slug }
-      : { input: "https://whatsapp.com/channel/" + (inviteCode || ""), name, slug: r.slug, picture };
-    const res = await api("/api/fw/channel/add", payload);
+    } catch(e){ /* نكمل ببيانات نتيجة البحث */ }
+
+    CHSR.stage = "جارٍ الحفظ…"; chRenderSearchBox();
+
+    // ② نبني الحمولة دائماً بالاسم والصورة من البحث كخطة احتياطية
+    const payload = {
+      name: name || null,
+      picture: picture || null,
+      subscribers: subs,
+      inviteCode: inviteCode || null,
+      slug: r.slug || null,
+      channelKey: r.channelKey || null,
+    };
+    if (id) {
+      payload.id = id;
+    } else if (inviteCode) {
+      payload.input = "https://whatsapp.com/channel/" + inviteCode;
+    } else if (r.slug) {
+      // معرّف غير متاح بعد — نُرسل الصفحة ليحلّها الخادم
+      payload.input = r.pageUrl || ("https://whatschan.com/channel/" + r.slug + "/");
+    } else {
+      throw new Error("لا يمكن تحديد القناة — لم أجد كود دعوة ولا معرّفاً");
+    }
+
+    const res = await apiT("/api/fw/channel/add", payload, 30000);
     r.done = true;
     if (res.warn) toast("⚠️ " + res.warn);
     else toast(res.already ? "ℹ️ القناة مضافة بالفعل" : "✅ تمت إضافة القناة والاشتراك فيها");
     await load();
     chRenderSearchBox();
   } catch(e){
-    toast("❌ " + e.message);
+    toast("❌ " + (e.message || "تعذّرت الإضافة"));
   } finally {
-    CHSR.busy = null;
+    CHSR.busy = null; CHSR.stage = "";
     if (document.getElementById("chSearchOut")) chRenderSearchBox();
   }
 }
@@ -2862,8 +2959,18 @@ async function chAddFromSearch(i){
 // 🖼 إصلاح صور القنوات القديمة
 async function chRepair(){
   try {
-    const r = await api("/api/fw/channels/repair-images", {});
-    toast(r.fixed ? "✅ أُصلحت صور " + r.fixed + " قناة" : "ℹ️ لم أجد صوراً جديدة");
+    // [v8.98.6] ⑯ الإصلاح صار يشمل **الأسماء** لا الصور فقط.
+    // كان الزر يقول «أُصلحت صور N قناة» بينما الأرقام مكان الأسماء تبقى.
+    const r = await apiT("/api/fw/channels/repair-images", {}, 60000);
+    const parts = [];
+    if (r.namesFixed) parts.push("أسماء " + r.namesFixed);
+    if (r.imagesFixed) parts.push("صور " + r.imagesFixed);
+    if (!parts.length) {
+      // لو لم يجد شيئاً نُصلحه، نُبلغ بالعدد المنتظر بدل «لم أجد»
+      toast(r.pending ? "ℹ️ تم إصلاح دفعة — بقي " + r.pending + " قناة، اضغط مرة أخرى" : "ℹ️ كل القنوات مكتملة الاسم والصورة");
+    } else {
+      toast("✅ أُصلح: " + parts.join(" · ") + (r.pending ? " — بقي " + r.pending + "، اضغط مرة أخرى" : ""));
+    }
     await load();
   } catch(e){ toast("❌ " + e.message); }
 }
