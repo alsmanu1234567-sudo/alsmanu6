@@ -296814,6 +296814,61 @@ let _memSweepStarted = false;
 // [RAM-HYGIENE] السبب الأول لتضخّم الرام: مجلدات جلسات ربط لم تكتمل
 // كان البوت يستعيدها كلها عند الإقلاع فيفتح سوكت (30–90MB) لكل واحد.
 // ══════════════════════════════════════════════════════════════════
+// ══════════════════════════════════════════════════════════════════
+// [LID-HYGIENE v8.98.9] 🔴 إصلاح الاختناق: انفجار ملفات lid-mapping
+// ──────────────────────────────────────────────────────────────────
+// القياس على السيرفر (11 ديسمبر 2026 · 13:37):
+//   ملفات الجلسة: 19,987 في 80MB — منها 15,910 ملف lid-mapping
+//   أعمارها 1.3 ساعة فقط (نُشئت أثناء التشغيل)
+//   النتيجة: كل قراءة مفتاح تمرّ عبر getFileLock + readFile على قرص 30ms/ملف
+//   ⇒ طابور أقفال هائل ⇒ messageMutex في handleMessage يتجمد ⇒
+//   لا ACK ⇒ واتساب يوقف التسليم ⇒ السوكت open لكن صامت تماماً.
+//
+// لماذا لا أستخدم maxAgeMs = 0؟ لأن خرائط LID لا يمكن إعادة بنائها مجاناً
+// (تعلّمنا ذلك سابقاً: حذفها كسر فك التشفير مع addressingMode=lid).
+// الحل: تقليم **كمّي** — نُبقي أحدث N ملف فقط، ونحذف الأقدم منها فقط عند
+// تجاوز السقف. الأحدث هي المستخدمة فعلاً في المحادثات الجارية.
+// ══════════════════════════════════════════════════════════════════
+const LID_SOFT_CAP = Math.max(2000, Number(process.env.WA_LID_CAP) || 6000);
+function _pruneLidMappings(authDir, cap = LID_SOFT_CAP) {
+  const out = { total: 0, removed: 0, kept: 0 };
+  try {
+    const fsx = fs6;
+    if (!fsx.existsSync(authDir)) return out;
+    const names = fsx.readdirSync(authDir).filter((n) => n.startsWith("lid-mapping-") && n.endsWith(".json"));
+    out.total = names.length;
+    if (names.length <= cap) { out.kept = names.length; return out; }
+    // أحدث أولاً
+    const withTime = [];
+    for (const n of names) {
+      try { withTime.push([n, fsx.statSync(__botRootJoin(authDir, n)).mtimeMs]); } catch { }
+    }
+    withTime.sort((a, b) => b[1] - a[1]);
+    for (const [n] of withTime.slice(cap)) {
+      try { fsx.unlinkSync(__botRootJoin(authDir, n)); out.removed++; } catch { }
+    }
+    out.kept = withTime.length - out.removed;
+    if (out.removed > 0) {
+      process.stderr.write("[LID-HYGIENE] 🧹 حُذف " + out.removed + " خريطة LID قديمة — أُبقي " + out.kept + " (كان " + out.total + ")\n");
+    }
+  } catch (e) { }
+  return out;
+}
+let _lidHygieneTimer = null;
+function _startLidHygiene() {
+  if (_lidHygieneTimer) return;
+  _lidHygieneTimer = setInterval(() => {
+    try {
+      const root = WA_SESSIONS_ROOT;
+      for (const d of fs6.readdirSync(root)) {
+        const full = __botRootJoin(root, d);
+        try { if (fs6.statSync(full).isDirectory()) _pruneLidMappings(full); } catch { }
+      }
+    } catch { }
+  }, 10 * 60 * 1000);
+  try { _lidHygieneTimer.unref?.(); } catch { }
+}
+try { _startLidHygiene(); } catch { }
 let _hygieneStarted = false;
 var _hygieneStats = { prunedAt: 0, prunedDirs: 0, freedSlots: 0 };
 async function _pruneJunkSessionDirs(reason, dryRun) {
