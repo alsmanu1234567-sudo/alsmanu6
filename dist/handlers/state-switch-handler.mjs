@@ -150,7 +150,10 @@ export async function handleText(bot2, msg) {
           // الآن: كتابة ذرّية + نسخة .bak + نسخة في bot-data (خارج تتبّع git).
           const { writeFileSync, mkdirSync, existsSync, renameSync, unlinkSync } = await import("fs");
           const body = JSON.stringify({ token: newToken, updatedAt: new Date().toISOString() }, null, 2);
-          const targets = ["data/telegram_token.json", "data/telegram_token.json.bak", "bot-data/telegram_token.json"];
+          // ═══ [v8.98.9] 🔴 الترتيب الحرج: bot-data أولاً (خارج المشروع) ═══
+          // data/ يُمحى عند كل إعادة تشغيل (index.js ينزّل نسخة GitHub جديدة)
+          // ⇒ التوكن المحفوظ يعود قديماً. bot-data رابط لـ bol/ خارج المشروع ⇒ ينجو.
+          const targets = ["bot-data/telegram_token.json", "data/telegram_token.json", "data/telegram_token.json.bak"];
           let wrote = 0;
           for (const file of targets) {
             try {
@@ -167,6 +170,18 @@ export async function handleText(bot2, msg) {
             }
           }
           if (!wrote) throw new Error("تعذّرت الكتابة في كل المسارات");
+          // ⚠️ التحقق: يجب أن يكون bot-data هو أول من نجح (البقاء بعد إعادة التشغيل)
+          try {
+            const { readFileSync: rfs, existsSync: efs } = await import("fs");
+            if (!efs("bot-data/telegram_token.json")) {
+              process.stderr.write("[TG-TOKEN] ⚠️ لم يُكتب التوكن في bot-data — قد يضيع عند إعادة التشغيل\n");
+            } else {
+              const check = JSON.parse(rfs("bot-data/telegram_token.json", "utf8"));
+              if (check.token !== newToken) throw new Error("عدم تطابق بعد الكتابة");
+            }
+          } catch (verifyErr) {
+            process.stderr.write("[TG-TOKEN] ⚠️ تحقق فشل: " + String(verifyErr?.message || verifyErr) + "\n");
+          }
         } catch (writeErr) {
           await bot2.sendMessage(chatId,
             `❌ *فشل حفظ التوكن — إعادة التشغيل مُلغاة*\n\nالخطأ: ${_mdEsc(writeErr?.message || "خطأ في الكتابة")}\n\nتأكد من صلاحيات مجلد data وحاول مجدداً.`,

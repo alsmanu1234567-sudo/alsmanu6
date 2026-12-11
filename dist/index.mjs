@@ -330147,10 +330147,15 @@ var BOT_COMMANDS = [
 // بلا أي رسالة خطأ. القاعدة الآن: **لا توكن مدمج أبداً**، وإن ضاع التوكن
 // نُبلّغ بصوت عالٍ بدل تشغيل بوت غريب.
 const _TG_TOKEN_RE = /^\d{8,12}:[\w-]{35,}$/;
+// ═══ [v8.98.9] 🔴 الترتيب الحرج — bot-data أولاً ═══
+// المشكلة: data/ داخل المشروع ويُمحى عند كل إعادة تشغيل (index.js يعيد التنزيل).
+// كان ترتيب القراءة يبدأ بـ data/ فتُقرأ نسخة قديمة/مُستعادة من git،
+// والتوكن الجديد في bot-data (خارج المشروع) يُهمَل ⇒ «غيّرت التوكن ولم يتغيّر».
+// الآن: bot-data أولاً (خارج المشروع، لا يُمحى)، ثم data/ كاحتياطي.
 const _TG_TOKEN_CANDIDATES = () => [
+  __botRootJoin(BOT_ROOT, "bot-data", "telegram_token.json"),
   __botRootJoin(BOT_ROOT, "data", "telegram_token.json"),
   __botRootJoin(BOT_ROOT, "data", "telegram_token.json.bak"),
-  __botRootJoin(BOT_ROOT, "bot-data", "telegram_token.json"),
 ];
 async function _readTelegramToken() {
   const { readFileSync, existsSync } = await import("fs");
