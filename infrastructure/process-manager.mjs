@@ -83,6 +83,10 @@ export function spawnBot(baseDir, options = {}) {
 
   let child        = null;
   let restartCount = 0;
+  /** [v8.98.9] هل إعادة التشغيل مطلوبة صراحةً (RecoveryManager/المشرف)؟ */
+  let requestedRestart = false;
+  /** يعلن أن التوقف القادم مقصود ⇒ process-manager يُعيد الإطلاق تلقائياً. */
+  const requestRestart = () => { requestedRestart = true; };
   let stopped      = false;
   // [RAM-ADAPTIVE] كل قتل OOM سريع (SIGKILL قبل دقيقتين من الإقلاع) يخفّض سقف الكومة
   const limitMb    = Number(options.memoryLimitMb) > 0 ? Number(options.memoryLimitMb) : readMemoryLimitMb();
@@ -137,10 +141,29 @@ export function spawnBot(baseDir, options = {}) {
         wrn(`[RAM-ADAPTIVE] توقف (SIGKILL) بعد ${Math.round(ranMs / 60000)} دقيقة — مرشّح OOM من حد الحاوية`);
       }
 
-      // خروج طبيعي بكود 0 — لا إعادة تشغيل
-      if (code === 0) {
-        process.exit(0);
-        return;
+      // ═══ [v8.98.9] 🔴 إصلاح «Bot exited with code: 0» — البوت كان يموت نهائياً ═══
+      //
+      // السلسلة المقيسة على السيرفر (11 ديسمبر 2026):
+      //   واتساب HTTP timeout ⇒ HealthMonitor يعتبر البوت غير سليم
+      //   ⇒ RecoveryManager.handleUnhealthyBot ⇒ childProcess.kill("SIGTERM")
+      //   ⇒ البوت يخرج بكود 0 (خروج نظيف لأن SIGTERM يُعالَج بسلام)
+      //   ⇒ هذا الفرع: "خروج طبيعي — لا إعادة تشغيل" ⇒ process.exit(0)
+      //   ⇒ **الأب يُقتل أيضاً** ⇒ لا شيء يعيد إطلاق البوت ⇒ توقف نهائي.
+      //
+      // وكان التعليق في recovery-manager يقول «process-manager سيُعيد الإطلاق
+      // عند exit» — وهذا لم يكن صحيحاً لهذا المسار.
+      //
+      // السلوك الجديد:
+      //   • requestRestart() قبل القتل ⇒ نعلم أنه إعادة تشغيل مقصودة ⇒ نُعيد الإطلاق
+      //   • متغير بيئة BOT_RESTART_ON_ZERO=1 للإجبار
+      //   • إن كانت الإيقاف مقصوداً (stop) فـ`stopped` يُلتقط أعلاه ولا نصل هنا
+      const _intended = requestedRestart || process.env.BOT_RESTART_ON_ZERO === "1";
+      requestedRestart = false;
+      if (code === 0 && !_intended) {
+        // خروج نظيف غير مطلوب من المشرف — نشكّ في انهيار صامت، لا نقتل الأب
+        wrn("⚠️  البوت خرج بكود 0 دون طلب إعادة تشغيل — نحاول الإطلاق من جديد بدل التوقف النهائي");
+      } else if (code === 0 && _intended) {
+        wrn("♻️  إعادة تشغيل مطلوبة من RecoveryManager (exit=0) — إعادة الإطلاق الآن");
       }
 
       // إعادة تشغيل تلقائية (عند crash أو SIGTERM من recovery manager)
@@ -167,6 +190,12 @@ export function spawnBot(baseDir, options = {}) {
   return {
     /** يُعيد مرجع العملية الفرعية الحالية. */
     getChild: () => child,
+    /**
+     * [v8.98.9] يُعلن أن التوقف القادم **مقصود** (إعادة تشغيل) وليس خروجاً نهائياً.
+     * يجب استدعاؤه **قبل** kill("SIGTERM") وإلا يعتبره process-manager خروجاً
+     * نظيفاً غير مطلوب ويقتل الأب (وهو سبب «Bot exited with code: 0»).
+     */
+    requestRestart,
     /** يُوقف إعادة التشغيل التلقائية وينهي العملية. */
     stop: () => {
       stopped = true;

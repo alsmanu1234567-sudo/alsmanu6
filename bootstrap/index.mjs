@@ -421,6 +421,10 @@ async function main() {
       // [RAM-GRACEFUL] إيقاف لطيف أولاً (SIGTERM) ثم SIGKILL بعد 10 ثوانٍ —
       // القتل المفاجئ يقصف جلسة واتساب ويجبر إعادة المسح/الاتصال البطيء.
       restart: (child) => {
+        // ═══ [v8.98.9] 🔴 إعلان إعادة التشغيل **قبل** القتل ═══
+        // بدونه: البوت يخرج بكود 0 ⇒ process-manager يعتبره «خروجاً طبيعياً»
+        // ⇒ process.exit(0) يقتل الأب ⇒ توقف نهائي «Bot exited with code: 0».
+        try { runner?.requestRestart?.(); } catch { }
         try { child.kill("SIGTERM"); } catch { }
         setTimeout(() => { try { if (!child.killed) child.kill("SIGKILL"); } catch { } }, 10_000).unref?.();
       },
@@ -448,7 +452,16 @@ async function main() {
     wrn(`تعذر تشغيل حارس الذاكرة: ${error.message}`);
   }
   await new Promise((resolveWait) => setTimeout(resolveWait, 8_000));
-  engine = await startEngine({ baseDir: BASE_DIR, childProcess: runner.getChild(), port }).catch((error) => {
+  engine = await startEngine({
+    baseDir: BASE_DIR,
+    childProcess: runner.getChild(),
+    port,
+    // ═══ [v8.98.9] 🔴 يُعلن إعادة التشغيل قبل القتل — إصلاح «Bot exited with code: 0» ═══
+    onRestart: async (reason) => {
+      try { runner.requestRestart(); } catch { }
+      process.stderr.write("[ENGINE-RESTART] intent declared: " + String(reason || "").slice(0, 80) + "\n");
+    },
+  }).catch((error) => {
     wrn(`Session Engine لم يبدأ: ${error.message}`);
     return null;
   });

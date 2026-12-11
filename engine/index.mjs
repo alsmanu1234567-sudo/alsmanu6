@@ -42,7 +42,7 @@ export class SessionEngine {
   #childProcess;
   #running = false;
 
-  constructor({ baseDir, childProcess, port = DEFAULT_PORT }) {
+  constructor({ baseDir, childProcess, port = DEFAULT_PORT, onRestart = null }) {
     this.#baseDir      = baseDir;
     this.#childProcess = childProcess;
 
@@ -60,8 +60,14 @@ export class SessionEngine {
       tracker: this.tracker,
       onRestart: async (reason) => {
         wrn(`🔁 RecoveryManager: طلب إعادة تشغيل — ${reason}`);
+        // ═══ [v8.98.9] 🔴 الإعلان قبل القتل — وإلا مات البوت نهائياً ═══
+        // كان: kill("SIGTERM") فقط ⇒ البوت يخرج بكود 0 ⇒ process-manager
+        // يعتبره «خروجاً طبيعياً» ⇒ process.exit(0) يقتل الأب ⇒ «Bot exited with code: 0».
+        // الآن: نُعلن أولاً عبر onRestart (requestRestart في process-manager)
+        // ثم نقتل. ومع ذلك نُبقي القتل احتياطاً إن لم يُمرَّر onRestart.
+        try { if (typeof onRestart === "function") await onRestart(reason); } catch { }
         if (this.#childProcess) {
-          this.#childProcess.kill("SIGTERM");
+          try { this.#childProcess.kill("SIGTERM"); } catch { }
         }
       },
     });
@@ -154,10 +160,10 @@ export class SessionEngine {
  * @param {number} [options.port=5000]
  * @returns {Promise<SessionEngine>}
  */
-export async function startEngine({ baseDir, childProcess = null, port = DEFAULT_PORT }) {
+export async function startEngine({ baseDir, childProcess = null, port = DEFAULT_PORT, onRestart = null }) {
   section("Session Engine");
 
-  const engine = new SessionEngine({ baseDir, childProcess, port });
+  const engine = new SessionEngine({ baseDir, childProcess, port, onRestart });
 
   // ── 1. فحص وتقرير صحة التخزين ────────────────────────────
   inf("📦 فحص ملفات الجلسات المحفوظة...");
