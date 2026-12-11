@@ -9,13 +9,25 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const BIN_DIR = join(HERE, "..", "data", "bin");
+// ═══ [AUTO-TUNNEL v8.98.9] 🔴 كان data/bin داخل المشروع ═══
+// index.js يمسح المشروع كل إعادة تشغيل ⇒ cloudflared (~30MB) يُنزَّل من
+// GitHub في كل إقلاع ⇒ بطء + فشل عند أي عائق شبكة ⇒ لا رابط ⇒ «أعد التشغيل».
+// الآن: في bol/ (خارج المشروع) إن وُجد، وإلا data/bin كاحتياطي.
+const _extDeps = String(process.env.BOT_EXTERNAL_DEPS_DIR || "").trim();
+const BIN_DIR = _extDeps ? join(_extDeps, "bin")
+  : (process.env.BOT_BASE_DIR ? join(process.env.BOT_BASE_DIR, "..", "bol", "bin") : join(HERE, "..", "data", "bin"));
 const BIN_PATH = join(BIN_DIR, "cloudflared");
+// مسار احتياطي قديم (data/bin) — نستخدمه لو كان موجوداً بلا إعادة تنزيل
+const LEGACY_BIN = join(HERE, "..", "data", "bin", "cloudflared");
 const PROVIDER = "cloudflare-quick-tunnel";
 const URL_RE = /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/i;
-const RETRY_MS = 10 * 60 * 1000;
-const HEALTH_MS = 3 * 60 * 1000;
-const MAX_RECREATES_PER_HOUR = 3;
+// ═══ [AUTO-TUNNEL v8.98.9] 🔴 كان 10 دقائق و3 محاولات/ساعة ═══
+// النتيجة: النفق يسقط ⇒ البوت ينتظر 10 دقائق ⇒ يفشل ⇒ ينتظر 20 ⇒ ...
+// ثم يتوقف نهائياً عند 3 محاولات ⇒ «لازم أعيد التشغيل عشان الرابط يشتغل».
+const RETRY_MS = 60 * 1000;          // دقيقة بدل 10
+const HEALTH_MS = 60 * 1000;         // فحص كل دقيقة بدل 3
+const MAX_RECREATES_PER_HOUR = 40;   // 40 بدل 3
+
 
 let currentUrl = null;
 let currentProvider = null;
@@ -121,6 +133,17 @@ async function ensureCloudflared(log) {
       }
     } catch {}
   }
+  // [AUTO-TUNNEL] استخدم النسخة القديمة (data/bin) بدل إعادة تنزيلها
+  try {
+    if (existsSync(LEGACY_BIN) && statSync(LEGACY_BIN).size > 10_000_000) {
+      mkdirSync(BIN_DIR, { recursive: true, mode: 0o700 });
+      const { copyFileSync } = await import("node:fs");
+      copyFileSync(LEGACY_BIN, BIN_PATH);
+      chmodSync(BIN_PATH, 0o755);
+      log("[PUBLIC-LINK] نُسخ cloudflared من المسار القديم بدل إعادة التنزيل");
+      return true;
+    }
+  } catch {}
   mkdirSync(BIN_DIR, { recursive: true, mode: 0o700 });
   const asset = process.arch === "x64" ? "cloudflared-linux-amd64"
     : process.arch === "arm64" ? "cloudflared-linux-arm64"
@@ -203,7 +226,7 @@ function spawnCloudflared(port, log) {
     const verifyCandidate = async (url) => {
       if (verifying || done) return;
       verifying = true;
-      const ok = await verifyUntilReady(url, Date.now() + 25_000);
+      const ok = await verifyUntilReady(url, Date.now() + 60_000);
       if (ok) finish(url);
       else {
         verifying = false;
@@ -265,7 +288,20 @@ function publishVerified(url, proc, logger, onUrl) {
 function startHealthWatch() {
   if (healthTimer) return;
   healthTimer = setInterval(async () => {
-    if (healthBusy || stopped || !currentUrl) return;
+    // ═══ [AUTO-TUNNEL] كان: `if (... || !currentUrl) return;` ═══
+    // ⇒ إذا سقط النفق ولم يوجد رابط، **لا شيء يحدث أبداً** — يبقى البوت بلا
+    //    رابط حتى تضغط Restart يدوياً.
+    // الآن: إن لم يوجد رابط، نُنشئ واحداً فوراً (هذا هو الإصلاح الجوهري).
+    if (healthBusy || stopped) return;
+    if (!currentUrl) {
+      if (!lastArgs) return;
+      healthBusy = true;
+      try {
+        logOf(lastArgs.logger)("[PUBLIC-LINK] لا رابط — إنشاء تلقائي الآن…");
+        await startTunnel(lastArgs.port, lastArgs.logger, lastArgs.onUrl).catch(() => {});
+      } finally { healthBusy = false; }
+      return;
+    }
     healthBusy = true;
     try {
       if (await probeTunnel(currentUrl, 10_000)) {
@@ -273,7 +309,7 @@ function startHealthWatch() {
         return;
       }
       healthFails += 1;
-      if (healthFails < 2) return;
+      if (healthFails < 3) return;   // 3 فحوص متتالية (3 دقائق) بدل 2
       const old = cloudflared;
       clearPublicLink();
       if (old) {
