@@ -108,13 +108,80 @@ export async function handleIncoming({ uid, sock, msg, notify = true } = {}) {
 }
 
 /** «انضم الآن» يدوياً من الويب آب: نحتاج سوكتاً حياً لنفس المستخدم. */
-export async function processNow({ uid, text, sock = null } = {}) {
+export async function processNow({ uid, text, sock = null, welcome = true } = {}) {
   const key = String(uid || "").trim();
   const live = sock || sockForUid(key);
   if (!live) return { ok: false, error: "واتساب غير متصل الآن — لا يوجد سوكت حيّ لهذا الحساب. أرسل رسالة من البوت أولاً ثم أعد المحاولة." };
   const settings = engine.saveAutoJoinSettings(key, { enabled: true });
   const out = await engine.autoJoinFromMessage({ uid: key, sock: live, text, settings, save: (next) => engine.saveAutoJoinSettings(key, next) });
-  return { ok: true, ...out };
+
+  // ── [v8.98.8] 🎉 الترحيب المتكرر بعد الانضمام الناجح ──────────────────────
+  //
+  // شرط التشغيل (مهم): البوت يجب أن يكون **عضواً فعلياً** في المجموعة.
+  // واتساب يرفض الإرسال قبل القبول، ولذلك:
+  //   • `status === "joined"` ⇒ انضم فعلاً ⇒ نرسل فوراً.
+  //   • `status === "pending"` (طلب انضمام بانتظار المشرف) ⇒ **لا إرسال**،
+  //     ونُبلّغ المستخدم بالسبب بدل صمت أو فشل 50 محاولة.
+  // هذا هو «التأكد» الذي طلبته: لا نُطلق الـ50 إلا بعد دخول حقيقي.
+  const welcomes = [];
+  if (welcome !== false && Array.isArray(out?.accepted)) {
+    const cfg = engine.getAutoJoinSettings(key);
+    for (const item of out.accepted) {
+      const gid = item?.jid || item?.metadata?.jid || null;
+      const gname = item?.metadata?.subject || item?.metadata?.name || "";
+      if (!gid || !String(gid).endsWith("@g.us")) {
+        welcomes.push({ jid: gid, ok: false, sent: 0, skipped: true, reason: "معرّف المجموعة غير معروف" });
+        continue;
+      }
+      if (item.status === "pending") {
+        welcomes.push({
+          jid: gid, ok: false, sent: 0, skipped: true,
+          reason: "الطلب بانتظار موافقة المشرف — سيُرسل الترحيب بعد القبول",
+          pending: true,
+        });
+        continue;
+      }
+      if (!cfg.welcomeEnabled) {
+        welcomes.push({ jid: gid, ok: false, sent: 0, skipped: true, reason: "الميزة معطّلة" });
+        continue;
+      }
+      try {
+        const r = await engine.maybeSendWelcome({ uid: key, sock: live, groupId: gid, groupName: gname });
+        welcomes.push({ jid: gid, groupName: gname, ...r });
+      } catch (e) {
+        welcomes.push({ jid: gid, ok: false, sent: 0, error: String(e?.message || e).slice(0, 160) });
+      }
+    }
+  }
+
+  return { ok: true, ...out, welcomes };
+}
+
+/**
+ * [v8.98.8] 🎉 إرسال ترحيب **مباشر** إلى مجموعة محددة — للاختبار وللطلبات المعلّقة
+ * التي قُبلت لاحقاً. لا يمرّ بمسار الانضمام.
+ */
+export async function sendWelcomeNow({ uid, groupId, sock = null, count = null, text = null } = {}) {
+  const key = String(uid || "").trim();
+  const live = sock || sockForUid(key);
+  if (!live) return { ok: false, error: "واتساب غير متصل الآن" };
+  const cfg = engine.getAutoJoinSettings(key);
+  const body = text != null ? String(text) : cfg.welcomeText;
+  if (!String(body || "").trim()) return { ok: false, error: "اكتب رسالة الترحيب أولاً" };
+  const run = await engine.sendWelcomeBurst({
+    sock: live,
+    groupId,
+    text: body,
+    count: count != null ? Number(count) : cfg.welcomeCount,
+    delayMs: cfg.welcomeDelayMs,
+  });
+  // سجّل
+  try {
+    const log = Array.isArray(cfg.welcomeLog) ? cfg.welcomeLog.slice(-49) : [];
+    log.push({ at: Date.now(), groupId: String(groupId || ""), groupName: "", sent: run.sent, failed: run.failed, error: run.error || null });
+    engine.saveAutoJoinSettings(key, { welcomeLog: log });
+  } catch { }
+  return run;
 }
 
 export function counts(uid, rows = []) {

@@ -89,6 +89,50 @@
     </div>`;
   }
 
+  // ── [v8.98.8] 🎉 بطاقة الترحيب المتكرر ──────────────────────────────────
+  function welcomeCard(data) {
+    const s = data?.settings || {};
+    const log = Array.isArray(s.welcomeLog) ? s.welcomeLog : [];
+    const logRows = log.slice(-6).reverse().map((r) => {
+      const when = r.at ? new Date(r.at).toLocaleString('ar-EG', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' }) : '—';
+      const okCls = r.sent > 0 ? 'ok' : 'bad';
+      return `<div class="aj-row" style="border-bottom:1px solid #eee;padding:6px 0;font-size:12px">
+        <span class="${okCls}" style="min-width:60px">${r.sent > 0 ? '✅ ' + r.sent + '×' : '❌ 0'}</span>
+        <span style="flex:1">${esc(r.groupName || r.groupId || '')}</span>
+        <span style="opacity:.6">${esc(when)}</span>
+      </div>${r.error ? `<div style="font-size:11px;color:#c00;padding:2px 0 6px">${esc(r.error)}</div>` : ''}`;
+    }).join('');
+
+    return `<div class="aj-card">
+      <h3>🎉 رسالة الترحيب المتكررة</h3>
+      <div class="aj-hint" style="margin-bottom:10px">
+        بعد أن <b>ينضم البوت فعلياً</b> لمجموعة، يرسل رسالتك العدد الذي تحدده بأقصى سرعة.
+        لا يُرسل شيئاً لمجموعة لم تنضم إليها، ولا لطلب معلّق قبل موافقة المشرف.
+      </div>
+      <label class="aj-row"><input type="checkbox" id="aj-welcome-enabled" ${s.welcomeEnabled ? 'checked' : ''}><span>تفعيل الترحيب التلقائي بعد كل انضمام</span></label>
+      <label class="aj-field" style="margin-top:10px;display:block">
+        <span>نص رسالة الترحيب</span>
+        <textarea id="aj-welcome-text" rows="3" maxlength="1000" placeholder="مثال: أهلاً بكم جميعاً في المجموعة 🌹"
+          style="width:100%;padding:8px;border-radius:8px;border:1px solid #ddd;font-family:inherit">${esc(s.welcomeText || '')}</textarea>
+        <small>النص نفسه يُرسل في كل مرة — الرسالة المتكررة، وليست رسالة باسم كل عضو</small>
+      </label>
+      <div class="aj-grid" style="margin-top:10px">
+        <label class="aj-field"><span>عدد المرات</span>
+          <input id="aj-welcome-count" type="number" min="1" max="200" value="${esc(s.welcomeCount || 50)}">
+          <small>افتراضي 50 · أقصى 200</small></label>
+        <label class="aj-field"><span>فاصل بين الرسائل (مللي)</span>
+          <input id="aj-welcome-delay" type="number" min="0" max="2000" value="${esc(s.welcomeDelayMs || 0)}">
+          <small>0 = أقصى سرعة ممكنة</small></label>
+      </div>
+      <div class="aj-actions" style="margin-top:12px">
+        <button class="aj-btn primary" id="aj-welcome-save" type="button">💾 حفظ الترحيب</button>
+        <button class="aj-btn" id="aj-welcome-test" type="button">🧪 جرّب الآن</button>
+      </div>
+      <div id="aj-welcome-out" style="margin-top:10px"></div>
+      ${logRows ? `<div style="margin-top:14px"><div style="font-size:12px;opacity:.7;margin-bottom:6px">آخر المحاولات</div>${logRows}</div>` : ''}
+    </div>`;
+  }
+
   function processCard() {
     return `<div class="aj-card">
       <h3>➕ انضم لرابط الآن</h3>
@@ -193,6 +237,7 @@
       <div class="aj-head"><span style="font-size:26px">🔗</span><div><b>الانضمام التلقائي للمجموعات</b><small>روابط chat.whatsapp.com التي تصل في الرسائل تُفحص وتُعالَج حسب السياسة — مرة واحدة لكل رابط وبحدّ يومي.</small></div></div>
       <div id="aj-stats">${statsRow(state.data)}</div>
       <div id="aj-settings">${settingsCard(state.data)}</div>
+      <div id="aj-welcome">${welcomeCard(state.data)}</div>
       <div id="aj-process">${processCard()}</div>
       <div id="aj-history">${historyCard(state.data)}</div>
       ${state.message ? `<div class="aj-hint">${esc(state.message)}</div>` : ''}
@@ -204,6 +249,7 @@
     const s = el('aj-stats'); if (s) s.innerHTML = statsRow(state.data);
     const h = el('aj-history'); if (h) h.innerHTML = historyCard(state.data);
     const g = el('aj-settings'); if (g) g.innerHTML = settingsCard(state.data);
+    const w = el('aj-welcome'); if (w) w.innerHTML = welcomeCard(state.data);
     wire();
   }
 
@@ -212,10 +258,74 @@
     el('aj-join')?.addEventListener('click', () => process(true));
     el('aj-preview')?.addEventListener('click', () => process(false));
     el('aj-clear')?.addEventListener('click', clearHistory);
+    el('aj-welcome-save')?.addEventListener('click', saveWelcome);
+    el('aj-welcome-test')?.addEventListener('click', testWelcome);
     root?.querySelectorAll('.aj-tab').forEach((button) => button.addEventListener('click', () => {
       state.filter = button.dataset.filter || '';
       refreshRegions();
     }));
+  }
+
+  // ── [v8.98.8] 🎉 حفظ إعدادات الترحيب ─────────────────────────────────────
+  async function saveWelcome() {
+    if (state.busy) return;
+    state.busy = true;
+    const btn = el('aj-welcome-save');
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ جارٍ الحفظ…'; }
+    try {
+      const payload = {
+        welcomeEnabled: !!checked('aj-welcome-enabled'),
+        welcomeText: val('aj-welcome-text') || '',
+        welcomeCount: Number(val('aj-welcome-count')) || 50,
+        welcomeDelayMs: Number(val('aj-welcome-delay')) || 0,
+      };
+      // [v8.98.8] تحقق محلي — لا نُرسل إعداداً ناقصاً ثم نتعجّب من الفشل
+      if (payload.welcomeEnabled && !String(payload.welcomeText).trim()) {
+        throw new Error('اكتب نص رسالة الترحيب أولاً — لا معنى للتفعيل بنص فارغ');
+      }
+      state.data = await api('/api/wa/auto-join/settings', payload);
+      state.message = '✅ حُفظ إعداد الترحيب';
+      toast('✅ حُفظ إعداد الترحيب (' + payload.welcomeCount + ' مرة)');
+      refreshRegions();
+    } catch (error) {
+      toast('❌ ' + error.message);
+      const out = el('aj-welcome-out');
+      if (out) out.innerHTML = '<div class="aj-hint" style="color:#c00">❌ ' + esc(error.message) + '</div>';
+    } finally {
+      state.busy = false;
+      if (btn) { btn.disabled = false; btn.textContent = '💾 حفظ الترحيب'; }
+    }
+  }
+
+  // ── [v8.98.8] 🧪 إرسال تجريبي الآن إلى مجموعة محددة ───────────────────────
+  async function testWelcome() {
+    if (state.busy) return;
+    const groupId = window.prompt('أرسل الترحيب التجريبي إلى أي مجموعة؟\n\nالصق معرّف المجموعة (ينتهي بـ @g.us)، أو رابط دعوة لتحويله:');
+    if (!groupId || !groupId.trim()) return;
+    const gid = groupId.trim();
+    state.busy = true;
+    const btn = el('aj-welcome-test');
+    const out = el('aj-welcome-out');
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ جارٍ الإرسال…'; }
+    if (out) out.innerHTML = '<div class="aj-hint">⏳ جارٍ إرسال الترحيب…</div>';
+    try {
+      const r = await api('/api/wa/auto-join/welcome/test', {
+        groupId: gid,
+        count: Number(val('aj-welcome-count')) || 50,
+        text: val('aj-welcome-text') || '',
+      });
+      if (out) out.innerHTML = r.ok
+        ? '<div class="aj-hint" style="color:#0a0">✅ أُرسلت <b>' + r.sent + '</b> رسالة' +
+          (r.failed ? ' · فشلت ' + r.failed : '') + '</div>'
+        : '<div class="aj-hint" style="color:#c00">❌ ' + esc(r.error || 'فشل الإرسال') + '</div>';
+      toast(r.ok ? '✅ أُرسلت ' + r.sent + ' رسالة' : '❌ ' + (r.error || 'فشل'));
+    } catch (error) {
+      if (out) out.innerHTML = '<div class="aj-hint" style="color:#c00">❌ ' + esc(error.message) + '</div>';
+      toast('❌ ' + error.message);
+    } finally {
+      state.busy = false;
+      if (btn) { btn.disabled = false; btn.textContent = '🧪 جرّب الآن'; }
+    }
   }
 
   async function save() {

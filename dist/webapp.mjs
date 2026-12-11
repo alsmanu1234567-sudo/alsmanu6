@@ -1983,13 +1983,67 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     if (body.enabled !== undefined) patch.enabled = body.enabled === true || body.enabled === "true";
     if (body.dailyLimit !== undefined) patch.dailyLimit = Number(body.dailyLimit) || 0;
     if (body.memberThreshold !== undefined) patch.memberThreshold = Number(body.memberThreshold) || 0;
+    // ── [v8.98.8] 🔴 سبب «أحفظ فيرجع الحد للصفر» ──────────────────────────
+    // الواجهة تُرسل `minMembers` (الحد الأدنى للأعضاء) — والمحرّك يدعمه تماماً
+    // في normalizeAutoJoinSettings. لكن **هذا المسار لم يكن يقرأه** فكان يُسقطه
+    // بصمت، فيعود الحقل إلى 0 (قيمته الافتراضية) عند كل حفظ.
+    // هذا هو العطل الكلاسيكي: الحقل موجود في الواجهة والمحرّك، وغائب في الرابط.
+    if (body.minMembers !== undefined) patch.minMembers = Number(body.minMembers) || 0;
+    // [v8.98.8] نفس الثغرة في أسماء بديلة كانت تُهمل
+    if (body.minMemberCount !== undefined && body.minMembers === undefined) patch.minMembers = Number(body.minMemberCount) || 0;
+    if (body.dailyLimit !== undefined && Number(body.dailyLimit) < 0) patch.dailyLimit = 0;
     if (body.requireJoinRequest !== undefined) patch.requireJoinRequest = body.requireJoinRequest === true || body.requireJoinRequest === "true";
     if (body.notifyTelegram !== undefined) patch.notifyTelegram = body.notifyTelegram === true || body.notifyTelegram === "true";
+    // [v8.98.8] 🎉 خيارات الترحيب (ميزة v8.98.8)
+    if (body.welcomeEnabled !== undefined) patch.welcomeEnabled = body.welcomeEnabled === true || body.welcomeEnabled === "true";
+    if (body.welcomeText !== undefined) patch.welcomeText = String(body.welcomeText || "").slice(0, 1000);
+    if (body.welcomeCount !== undefined) patch.welcomeCount = Math.max(1, Math.min(200, Number(body.welcomeCount) || 50));
+    if (body.welcomeDelayMs !== undefined) patch.welcomeDelayMs = Math.max(0, Math.min(2000, Number(body.welcomeDelayMs) || 0));
     AutoJoinRT.engine.saveAutoJoinSettings(uid, patch);
     return { ok: true, ...AutoJoinRT.snapshot(uid) };
   }));
 
   // «انضم الآن»: نص يحتوي رابط دعوة أو رمزاً مباشراً
+  // ── [v8.98.8] 🎉 مسارات الترحيب المتكرر ──────────────────────────────────
+  // إرسال تجريبي مباشر إلى مجموعة (للاختبار أو لطلب معلّق قُبل لاحقاً)
+  app.post("/api/wa/auto-join/welcome/test", parseJson, guard(async (uid, req) => {
+    const raw = String(req.body?.groupId || "").trim();
+    const count = req.body?.count != null ? Number(req.body.count) : null;
+    const text = req.body?.text != null ? String(req.body.text) : null;
+    if (!raw) throw new Error("أرسل معرّف المجموعة (@g.us) أو رابط دعوة");
+
+    // رابط دعوة ⇒ نحلّه أولاً (نفس منطق الإضافة)
+    let gid = raw;
+    if (!gid.endsWith("@g.us")) {
+      const m = raw.match(/chat\.whatsapp\.com\/(?:invite\/)?([A-Za-z0-9_-]{6,80})/);
+      if (!m) throw new Error("معرّف غير صالح — الصق معرّفاً ينتهي بـ@g.us أو رابط دعوة");
+      const info = await AutoJoinRT.engine.inspectInvite(
+        AutoJoinRT.sockForUid ? AutoJoinRT.sockForUid(uid) : null, m[1]
+      ).catch(() => null);
+      if (info?.id) gid = info.id;
+      else {
+        // نجرب عبر محرك الانضمام للتحقق
+        const pv = await AutoJoinRT.processNow({ uid, text: raw, welcome: false }).catch(() => null);
+        const acc = pv?.accepted?.[0];
+        if (acc?.jid) gid = acc.jid;
+        else throw new Error("تعذّر تحويل الرابط إلى معرّف مجموعة — انضم إليها أولاً");
+      }
+    }
+
+    const run = await AutoJoinRT.sendWelcomeNow({ uid, groupId: gid, count, text });
+    return {
+      ok: !!run.ok, sent: run.sent, failed: run.failed,
+      error: run.error || null, stoppedEarly: !!run.stoppedEarly,
+      groupId: gid, ...AutoJoinRT.snapshot(uid),
+    };
+  }));
+
+  // آخر سجلات الترحيب
+  app.get("/api/wa/auto-join/welcome/log", guard(async (uid) => {
+    const s = AutoJoinRT.engine.getAutoJoinSettings(String(uid));
+    return { log: Array.isArray(s.welcomeLog) ? s.welcomeLog.slice(-50).reverse() : [] };
+  }));
+
   app.post("/api/wa/auto-join/process", parseJson, guard(async (uid, req) => {
     const raw = String(req.body?.text || req.body?.code || "").trim();
     if (!raw) throw new Error("ألصق رابط الدعوة أو رمزه أولاً");

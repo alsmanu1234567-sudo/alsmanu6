@@ -13,6 +13,13 @@ export const AUTO_JOIN_DEFAULTS = Object.freeze({
   minMembers: 0,
   requireJoinRequest: false,
   notifyTelegram: false,
+  // ── [v8.98.8] 🎉 رسالة الترحيب المتكررة ─────────────────────────────────
+  // عند نجاح الانضمام، يرسل البوت رسالة الترحيب `welcomeCount` مرة بسرعة عالية.
+  welcomeEnabled: false,
+  welcomeText: '',
+  welcomeCount: 50,
+  welcomeDelayMs: 0,
+  welcomeLog: [],
   dayKey: '',
   usedToday: 0,
   // Invite codes are local runtime state, not part of a backup/export.
@@ -149,6 +156,21 @@ export function normalizeAutoJoinSettings(raw = {}, now = Date.now()) {
     minMembers,
     requireJoinRequest: source.requireJoinRequest === true || source.joinRequest === true,
     notifyTelegram: source.notifyTelegram === true,
+    // [v8.98.8] 🎉 الترحيب
+    welcomeEnabled: source.welcomeEnabled === true,
+    welcomeText: typeof source.welcomeText === "string" ? source.welcomeText.slice(0, 1000) : "",
+    welcomeCount: Math.max(1, Math.min(200, Math.trunc(Number(source.welcomeCount) || 50))),
+    welcomeDelayMs: Math.max(0, Math.min(2000, Math.trunc(Number(source.welcomeDelayMs) || 0))),
+    welcomeLog: Array.isArray(source.welcomeLog)
+      ? source.welcomeLog.slice(-50).map((x) => ({
+          at: Number(x?.at) || 0,
+          groupId: String(x?.groupId || ""),
+          groupName: String(x?.groupName || ""),
+          sent: Number(x?.sent) || 0,
+          failed: Number(x?.failed) || 0,
+          error: x?.error ? String(x.error).slice(0, 160) : null,
+        }))
+      : [],
     dayKey: day,
     usedToday,
     seenCodes: boundedCodes,
@@ -595,6 +617,140 @@ export function autoJoinFromMessage(input = {}, legacyMessage, legacySock, legac
   });
   locks.set(key, tracked);
   return current;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// [v8.98.8] 🎉 محرّك الترحيب المتكرر — «أرسل رسالتي N مرة بسرعة فائقة».
+//
+// الفكرة: بعد نجاح الانضمام لمجموعة، يرسل البوت **رسالة الترحيب التي كتبها
+// المستخدم** عدداً كبيراً من المرات (افتراضياً 50) بأقصى سرعة.
+//
+// قيود مقصودة (لتجنّب الحجب والإساءة):
+//   • فقط عند انضمام **ناجح فعلي** — لا للطلبات المعلّقة (pending) لأن
+//     واتساب يرفض الإرسال قبل الموافقة، ولا لمجموعة لم تنضم إليها.
+//   • حد أقصى 200 رسالة (وافتراضي 50).
+//   • تحقق من صحة النص قبل البدء — لا نرسل 50 مرة ثم نكتشف أن النص فارغ.
+//   • إيقاف تلقائي عند أول فشل متكرر (3 متتالية) لتجنّب محاولات عبثية.
+//   • تسجيل النتيجة في welcomeLog لتظهر في الواجهة.
+// ═══════════════════════════════════════════════════════════════════════════
+
+const WELCOME_MAX = 200;
+const WELCOME_MAX_CONSECUTIVE_FAILS = 3;
+
+/** يجعل الـ socket يرسل الرسالة ثم يتنفس قليلاً — يحافظ على السرعة والاستقرار. */
+function _sleep(ms) { return new Promise((r) => setTimeout(r, Math.max(0, ms))); }
+
+/**
+ * يرسل رسالة الترحيب عدة مرات إلى مجموعة بعد انضمام ناجح.
+ *
+ * @param {object} args
+ * @param {object} args.sock       سوكت واتساب الحيّ (يجب أن يملك sendMessage)
+ * @param {string} args.groupId    معرّف المجموعة (…@g.us)
+ * @param {string} args.text       نص الترحيب
+ * @param {number} [args.count]    عدد المرات (1..200، افتراضي 50)
+ * @param {number} [args.delayMs]  فاصل بين الرسائل بالمللي (0=أقصى سرعة)
+ * @param {string} [args.groupName]
+ * @param {(info:object)=>void} [args.onProgress]  تقرير تقدم اختياري
+ * @returns {Promise<{ok:boolean, sent:number, failed:number, error:string|null, stoppedEarly:boolean}>}
+ */
+export async function sendWelcomeBurst({
+  sock,
+  groupId,
+  text,
+  count = 50,
+  delayMs = 0,
+  groupName = '',
+  onProgress = null,
+} = {}) {
+  const result = { ok: false, sent: 0, failed: 0, error: null, stoppedEarly: false };
+
+  // ① تحقق مبكر — لا نبدأ ثم نفشل
+  if (!sock || typeof sock.sendMessage !== 'function') {
+    result.error = 'لا يوجد اتصال واتساب نشط';
+    return result;
+  }
+  if (!groupId || !String(groupId).endsWith('@g.us')) {
+    result.error = 'معرّف المجموعة غير صالح — يجب أن ينتهي بـ@g.us';
+    return result;
+  }
+  const body = String(text == null ? '' : text).trim();
+  if (!body) {
+    result.error = 'نص رسالة الترحيب فارغ — اكتب الرسالة أولاً';
+    return result;
+  }
+  if (body.length > 4000) {
+    result.error = 'نص الترحيب طويل جداً (الحد 4000 حرف)';
+    return result;
+  }
+
+  const total = Math.max(1, Math.min(WELCOME_MAX, Math.trunc(Number(count) || 50)));
+  const gap = Math.max(0, Math.min(2000, Math.trunc(Number(delayMs) || 0)));
+
+  let consecutiveFails = 0;
+
+  for (let i = 0; i < total; i++) {
+    try {
+      await sock.sendMessage(groupId, { text: body });
+      result.sent += 1;
+      consecutiveFails = 0;
+    } catch (error) {
+      result.failed += 1;
+      consecutiveFails += 1;
+      result.error = String(error?.message || error).slice(0, 180);
+      // ② إيقاف ذكي: فشل متتالٍ يعني أن الإرسال ممنوع (لا عضو / مجموعة مغلقة)
+      if (consecutiveFails >= WELCOME_MAX_CONSECUTIVE_FAILS) {
+        result.stoppedEarly = true;
+        result.error = (result.error || '') + ' — أُوقف بعد 3 محاولات فاشلة متتالية';
+        break;
+      }
+    }
+    if (typeof onProgress === 'function') {
+      try { onProgress({ done: i + 1, total, sent: result.sent, failed: result.failed }); } catch { }
+    }
+    if (gap > 0 && i < total - 1) await _sleep(gap);
+  }
+
+  result.ok = result.sent > 0;
+  if (!result.ok && !result.error) result.error = 'لم تُرسل أي رسالة';
+  return result;
+}
+
+/**
+ * [v8.98.8] 🎉 يرسل الترحيب بناءً على إعدادات المستخدم — بعد انضمام ناجح.
+ * يُستدعى من onResult في مسار الانضمام، أو من زر «جرّب الترحيب».
+ */
+export async function maybeSendWelcome({ uid, sock, groupId, groupName = '', now = Date.now() } = {}) {
+  const key = uidKey(uid);
+  if (!key) return { skipped: true, reason: 'uid-invalid' };
+  const settings = getAutoJoinSettings(key, now);
+  if (!settings.welcomeEnabled) return { skipped: true, reason: 'disabled' };
+  if (!settings.welcomeText) return { skipped: true, reason: 'empty-text' };
+
+  const run = await sendWelcomeBurst({
+    sock,
+    groupId,
+    text: settings.welcomeText,
+    count: settings.welcomeCount,
+    delayMs: settings.welcomeDelayMs,
+    groupName,
+  });
+
+  // سجّل النتيجة في الحالة (للعرض في الواجهة)
+  try {
+    const current = getAutoJoinSettings(key, now);
+    const log = Array.isArray(current.welcomeLog) ? current.welcomeLog.slice(-49) : [];
+    log.push({
+      at: now,
+      groupId: String(groupId || ''),
+      groupName: String(groupName || ''),
+      sent: run.sent,
+      failed: run.failed,
+      error: run.error ? String(run.error).slice(0, 160) : null,
+    });
+    saveAutoJoinSettings(key, { welcomeLog: log }, now);
+  } catch { }
+
+  return run;
 }
 
 export function _resetAutoJoinForTest() {
