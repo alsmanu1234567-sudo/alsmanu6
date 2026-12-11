@@ -305795,9 +305795,24 @@ function createDevDiagService() {
     // ← هذا لا يقرأ ذاكرة الخادم، بل **يطالب هاتفك** بإعادة إرسال التاريخ.
     // ══════════════════════════════════════════════════════════════════
     if (op === "fetch-history") {
-      const jid0 = String(payload.jid || "").trim();
+      let jid0 = String(payload.jid || "").trim();
+      // [AUTO-JID] لو لم يُحدَّد JID، نختار المحادثة الأكثر نشاطاً تلقائياً
+      // (من سجل الرسائل) — لأن زر لوحة المطور لا يعرف JID مسبقاً.
+      if (!jid0) {
+        try {
+          const cands = _chatLogMod.listChats ? _chatLogMod.listChats(uid, 50) : [];
+          let best = null;
+          for (const c of cands) {
+            const j = String(c?.jid || c?.id || "");
+            if (!/@(?:g\.us|s\.whatsapp\.net)$/.test(j)) continue;
+            const n = Number(c?.count || c?.messages || 0);
+            if (!best || n > best.n) best = { jid: j, n };
+          }
+          if (best) jid0 = best.jid;
+        } catch { }
+      }
       if (!jid0 || !/@(?:g\.us|s\.whatsapp\.net)$/.test(jid0)) {
-        return { ok: false, message: "اختر محادثة أولاً (JID ينتهي بـ @g.us أو @s.whatsapp.net)" };
+        return { ok: false, message: "لم أجد محادثة معروفة. أرسل أي رسالة واتساب أولاً ثم أعد المحاولة، أو حدّد JID يدوياً." };
       }
       const sk = _chatLogMod.sockFor(uid, jid0) || sockOf(uid);
       if (!sk) return { ok: false, message: "لا يوجد سوكت واتساب حي — أعد الربط" };
@@ -306035,6 +306050,15 @@ function createDevDiagService() {
   }
   async function action(uid, name, payload = {}) {
     devOnly(uid);
+    // ═══ [v8.98.9] 🔗 توجيه عمليات واتساب المتقدمة ═══
+    // هذه العمليات تعيش في whatsappAction (تحتاج sock + JID + سجل الرسائل)،
+    // بينما أزرار «أدوات الإصلاح» في لوحة المطور تُرسل كل شيء إلى action().
+    // بدون هذا التوجيه يصل name غير معروف ⇒ الصمت أو خطأ غامض.
+    const _WA_OPS = new Set(["fetch-history", "resync-state", "session-health", "check-group", "group-info", "send-text", "resend-media", "refresh-groups"]);
+    if (_WA_OPS.has(String(name))) {
+      try { return await whatsappAction(uid, name, payload); }
+      catch (e) { return { ok: false, message: String(e?.message || e).slice(0, 240) }; }
+    }
     const sock = sockOf(uid);
     switch (String(name)) {
       case "resume": { setMessageProcessingPaused(uid, false); saveUser(uid, { messageProcessingPaused: false }); return { ok: true, message: "تم تشغيل معالجة الرسائل" }; }

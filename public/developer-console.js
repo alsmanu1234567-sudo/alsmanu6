@@ -180,6 +180,9 @@ async function mlStream(path,onEvent){
    <button class="secondary" data-rd="clear-dedup">🗂 تفريغ ذاكرة التكرار</button>
    <button class="secondary" data-rd="refresh-groups">👥 اختبار قراءة المجموعات</button>
    <button class="secondary" data-rd="self-check">🩺 فحص شامل</button>
+   <button class="primary" data-rd="fetch-history" title="يطلب من هاتفك إعادة إرسال تاريخ المحادثة">📥 طلب جلب الرسائل من الهاتف</button>
+   <button class="secondary" data-rd="resync-state" title="إعادة مزامنة حالة التطبيق (المجموعات/الجهات)">🔄 إعادة مزامنة الحالة</button>
+   <button class="secondary" data-rd="session-health" title="تشخيص مفاتيح التشفير والجلسة بأرقام">💊 صحة الجلسة</button>
    <button class="primary" data-rd="auto-connect">🔌 توصيل من الجلسة المحفوظة</button>
    <button class="secondary" data-rd="rescan-sockets">🧷 فحص وإصلاح السوكتات</button>
    <button class="secondary" data-rd="clear-trace">♻️ تفريغ السجل</button>
