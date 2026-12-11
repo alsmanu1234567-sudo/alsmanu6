@@ -17,8 +17,19 @@ import * as voRam from "./lib/vo-ram.mjs";
 import { tokenForUser, ownerUid, webappBaseUrl, isSafePublicBase } from "./webapp-auth.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+// ═══ [v8.98.12] 🔴 مفتاح المطوّر كان يضيع كل إقلاع ═══
+// كان KEY_FILE في data/ داخل المشروع ⇒ يُمحى مع كل تحديث/إقلاع
+// ⇒ devKey() يولّد مفتاحاً جديداً ⇒ كل الروابط القديمة 401 صامتة.
+// الحل: bot-data/ (symlink إلى bol/ خارج المشروع) أولاً، ثم data/ احتياطاً.
+const _botDataDir = (() => {
+  try {
+    const c = join(__dirname, "..", "bot-data");
+    if (existsSync(c)) return c;
+  } catch { }
+  return join(__dirname, "..", "data");
+})();
 const DATA_DIR = join(__dirname, "..", "data");
-const KEY_FILE = join(DATA_DIR, "dev-key.txt");
+const KEY_FILE = join(_botDataDir, "dev-key.txt");
 const AUTO_FILE = join(DATA_DIR, "dev-automation.json");
 
 const store = () => globalThis.__CHATLOG__ || chatLogMod;
