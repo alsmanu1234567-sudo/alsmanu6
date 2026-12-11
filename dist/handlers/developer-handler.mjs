@@ -118,8 +118,15 @@ export async function handleCallback(bot, query) {
     if (data === 'dev_open_web') {await _deps.openDeveloperWeb(bot,chatId,userId);return true;}
     if (data === 'dev_revoke_web') {await _deps.revokeDeveloperWeb(bot,chatId,userId);return true;}
     if (data === 'dev_panel') {
-      const { sendDevPanel: sendDevPanel2 } = await _deps._mod_messages2();
-      await sendDevPanel2(bot, chatId, userId);
+      // [v8.98.9] 🔴 _mod_messages2 قد لا تحتوي sendDevPanel ⇒ undefined
+      // ⇒ "sendDevPanel2 is not a function" ⇒ dev_panel لا يعمل إطلاقاً.
+      // الحل: جرّب المصدر الأصلي أولاً، ثم messages2 كاحتياطي، ثم رد صريح.
+      let _sdp = _deps.sendDevPanel;
+      if (typeof _sdp !== "function") {
+        try { const m = await _deps._mod_messages2(); if (typeof m?.sendDevPanel === "function") _sdp = m.sendDevPanel; } catch { }
+      }
+      if (typeof _sdp === "function") await _sdp(bot, chatId, userId);
+      else await bot.sendMessage(chatId, "⚠️ لوحة التحكم غير متاحة مؤقتاً — أعد المحاولة.").catch(() => { });
       return true;
     }
     if (data === 'dev_texts') { await _deps.handleDevTexts(bot, chatId, userId); return true; }

@@ -12,10 +12,15 @@ import { fileURLToPath } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname  = dirname(__filename);
 
+// ═══ [v8.98.9] 🔴 كان الافتراضي no-op ⇒ كل خطأ plugin يُمحى بصمت ═══
+// CATASTROPHIC-DIAGNOSIS-FIX: setLogger لم تكن مُستدعاة **إطلاقاً** في المشروع
+// (0 مرة)، فكل خطأ في loadPlugin وكل استثناء في handleCallback كان يُبتلع
+// بلا أي أثر ⇒ «أضغط الزر ولا يحدث شيء» بلا سجل ولا سبب.
+// الآن: الافتراضي يكتب على stderr مباشرة، فمهما كان الاستدعاء نرى الخطأ.
 let _logger = {
-  info:  (obj, msg) => {},
-  warn:  (obj, msg) => {},
-  error: (obj, msg) => {},
+  info:  (obj, msg) => { try { process.stderr.write("[PLUGIN] " + (msg || "") + " " + JSON.stringify(obj || {}) + "\n"); } catch { } },
+  warn:  (obj, msg) => { try { process.stderr.write("[PLUGIN:WARN] " + (msg || "") + " " + JSON.stringify(obj || {}) + "\n"); } catch { } },
+  error: (obj, msg) => { try { process.stderr.write("[PLUGIN:ERR] " + (msg || "") + " " + JSON.stringify(obj || {}) + "\n"); } catch { } },
 };
 
 export function setLogger(logger) {
@@ -145,6 +150,10 @@ export function distributeDeps(deps) {
 
 export function recordError(name, errorMsg) {
   _reg.setHealth(name, 'degraded', errorMsg);
+  // [v8.98.9] نكتب على stderr مباشرة بغض النظر عن _logger — لا نثق بأي logger
+  try {
+    process.stderr.write("[PLUGIN-ERROR] " + name + " ⇒ " + String(errorMsg).slice(0, 300) + "\n");
+  } catch { }
   _logger.warn({ name, error: errorMsg }, 'PluginLoader: plugin error recorded');
 }
 

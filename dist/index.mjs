@@ -330412,9 +330412,45 @@ async function startBot() {
     };
 
     // ── deps الـ callback-handler ─────────────────────────────────────────────
+    // ═══ [v8.98.9] 🔴 السبب الجذري لعطل «الأزرار لا تعمل و/start يعمل» ═══
+    //
+    // system-handler (cbOrder=1) يطلب من _deps:
+    //   handleStart · handleHelp · showConnect · handleLinkQr · handleLinkNumber
+    //   · showHelp · showInfo2 · showMyMsgsCommands · viewOnceCommand
+    //   · toggleMyMsgsCommand · toggleAllMyMsgsCommands · handleBuyMizajStars
+    //   · handleMsgToDev · getWelcomeText · mainMenuKeyboard ...
+    //
+    // وlinking-handler (cbOrder=2) يطلب:
+    //   showConnect · handleLinkQr · handleLinkNumber · handleLinkingCallback
+    //
+    // لكن _p5CbDeps كانت تنسخ _p5CommonDeps التي **لا تحتوي أي منها**!
+    // ⇒ كل handleCallback يرمي "TypeError: _deps.X is not a function"
+    // ⇒ dispatchCallback يبتلعه (recordError ← _logger كان no-op)
+    // ⇒ **لا شيء يحدث، لا رسالة، لا خطأ، لا سجل** — بالضبط ما تراه.
+    //
+    // والدليل: _p5TxtDeps يحوي هذه الدوال صراحةً ⇒ /start و/link يعملان.
+    //
+    // الإصلاح: نُضيف لكل ما تحتاجه الوحدات المسجَّلة في cb.
     const _p5CbDeps = {
       ..._p5CommonDeps,
       logger,
+      // Navigation & menus المطلوبة من system-handler (cbOrder=1)
+      handleStart, handleHelp, showHelp, showInfo2,
+      showConnect, handleLinkQr, handleLinkNumber,
+      showMyMsgsCommands: typeof showMyMsgsCommands !== "undefined" ? showMyMsgsCommands : undefined,
+      toggleMyMsgsCommand: typeof toggleMyMsgsCommand !== "undefined" ? toggleMyMsgsCommand : undefined,
+      toggleAllMyMsgsCommands: typeof toggleAllMyMsgsCommands !== "undefined" ? toggleAllMyMsgsCommands : undefined,
+      viewOnceCommand: (uid, arg) => _viewOnceCommand(uid, arg),
+      // دستورات أخرى تطلبها الوحدات
+      showFeatures: typeof showFeatures !== "undefined" ? showFeatures : undefined,
+      handleNumbersMenu: typeof handleNumbersMenu !== "undefined" ? handleNumbersMenu : undefined,
+      // [v8.98.9] ai-handler يطلب handleAiMenu وhandleAiCallback2
+      handleAiMenu,
+      handleAiCallback2,
+      groupWorldServiceOverride: null,
+      // [v8.98.9] ما تطلبه الوحدات الأخرى ولم يكن مُمرَّراً
+      reportsMenuKeyboard, statusMenuKeyboard, groupsMenuKeyboard,
+      handleNumbersCallback, handleGroupsCallback,
       // Callback sub-handlers (functions defined in index.mjs)
       handleMsgsCallback, handleMyMsgsCallback, handleLinkingCallback,
       handleNumbersCallback, handleNumberCallback,

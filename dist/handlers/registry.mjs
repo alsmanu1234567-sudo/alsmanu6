@@ -61,6 +61,7 @@ export async function dispatchText(bot, msg) {
       const handled = await h.handleText(bot, msg);
       if (handled) return true;
     } catch (e) {
+      try { process.stderr.write("[TXT-ERR] " + manifest.name + " ⇒ " + String(e?.message || e).slice(0, 300) + "\n"); } catch { }
       _loader.recordError(manifest.name, String(e));
     }
   }
@@ -76,8 +77,14 @@ export async function dispatchCallback(bot, query) {
     if (typeof h.handleCallback !== 'function') continue;
     try {
       const handled = await h.handleCallback(bot, query);
-      if (handled) return true;
+      if (handled) {
+        // [v8.98.9] تتبّع: أي plugin عالج الزر — يمنع «لا يحدث شيء» الغامض
+        try { process.stderr.write("[CB-OK] " + String(query.data || "").slice(0, 40) + " ⇒ " + manifest.name + "\n"); } catch { }
+        return true;
+      }
     } catch (e) {
+      // [v8.98.9] نُظهر الخطأ الكامل بدل الابتلاع الصامت
+      try { process.stderr.write("[CB-ERR] " + manifest.name + " data=" + String(query.data || "").slice(0, 40) + " ⇒ " + String(e?.stack || e).slice(0, 500) + "\n"); } catch { }
       _loader.recordError(manifest.name, String(e));
     }
   }
