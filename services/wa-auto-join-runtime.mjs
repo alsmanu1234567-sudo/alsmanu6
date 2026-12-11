@@ -77,6 +77,26 @@ export async function handleText({ uid, sock, text, source = "whatsapp" } = {}) 
     save: (next) => engine.saveAutoJoinSettings(key, next),
     onResult: async ({ card }) => {
       try { if (engine.getAutoJoinSettings(key).notifyTelegram) await notifyOwner(key, card?.text || card); } catch { }
+      // ═══ [v8.98.9] 🔴 إصلاح: الترحيب لم يكن يُستدعى في مسار الانضمام الحقيقي ═══
+      // كان sendWelcomeBurst مُستدعى في processNow (زر يدوي) فقط، بينما المسار
+      // الفعلي (handleIncoming ← رسائل واردة ← كشف رابط دعوة ← انضمام) لا
+      // يستدعيه إطلاقاً ⇒ «الميزة تبدو غير شغالة» رغم سلامة محرّكها.
+      // الآن: بعد انضمام ناجح من المسار التلقائي يُرسل الترحيب أيضاً.
+      try {
+        const _cfg = engine.getAutoJoinSettings(key);
+        if (_cfg.welcomeEnabled && _cfg.welcomeText) {
+          const _gid = card?.jid || card?.metadata?.jid || null;
+          const _gname = card?.metadata?.subject || card?.metadata?.name || card?.groupName || "";
+          if (_gid && String(_gid).endsWith("@g.us") && card?.status !== "pending") {
+            const _w = await engine.maybeSendWelcome({ uid: key, sock, groupId: _gid, groupName: _gname });
+            process.stderr.write("[AUTOJOIN-WELCOME] " + _gid + " sent=" + (_w?.sent || 0) + " failed=" + (_w?.failed || 0) + " skip=" + (_w?.skipped ? (_w.reason || "yes") : "no") + "\n");
+          } else {
+            process.stderr.write("[AUTOJOIN-WELCOME] skip gid=" + String(_gid) + " status=" + String(card?.status) + "\n");
+          }
+        } else {
+          process.stderr.write("[AUTOJOIN-WELCOME] disabled enabled=" + !!_cfg.welcomeEnabled + " hasText=" + !!_cfg.welcomeText + "\n");
+        }
+      } catch (e) { process.stderr.write("[AUTOJOIN-WELCOME] ERR " + String(e?.message || e).slice(0, 120) + "\n"); }
     },
   });
   return { ok: true, source, ...out };

@@ -70,6 +70,31 @@
       ${phone ? `<div class="mm-grid">${features.map((f, i) => `<section class="mm-card"><h3>${esc(f.name)}</h3><p class="mut">${esc(f.help)}</p><label>الكود</label><input id="mm-cmd-${i}" value="${esc(f.command)}" dir="auto"><label><input type="checkbox" id="mm-enabled-${i}" ${f.enabled ? 'checked' : ''}> الميزة مفعّلة</label><button data-feature="${i}" type="button">حفظ</button></section>`).join('')}</div>
       <section class="mm-card"><h3>⚡ الأكواد الخاصة</h3><p class="mut">أوامر إضافية تكتبها في واتساب.</p>${(data.customCodes || []).map((c, i) => `<details><summary>${c.enabled === false ? '⛔' : '✅'} ${esc(c.trigger)} · ${esc(c.replyType || 'text')}</summary><label>الكود</label><input id="mm-ct-${i}" value="${esc(c.trigger)}"><label>المطابقة</label><select id="mm-cm-${i}">${opts([['exact','تطابق تام'],['contains','يحتوي'],['starts','يبدأ بـ'],['ends','ينتهي بـ']], c.matchType || 'exact')}</select><label>نوع الرد</label><select id="mm-cr-${i}">${opts([['text','نص'],['rotating','متناوب'],['ai','ذكاء اصطناعي'],['image','بحث صور']], c.replyType || 'text')}</select><label>المحتوى</label><textarea id="mm-cc-${i}">${esc(c.replyContent)}</textarea><label><input id="mm-ce-${i}" type="checkbox" ${c.enabled !== false ? 'checked' : ''}> مفعّل</label><div class="row"><button data-save-code="${i}" type="button">حفظ</button><button class="alt" data-del-code="${i}" type="button">حذف</button></div></details>`).join('')}<details><summary>＋ إضافة كود</summary><label>الكود</label><input id="mm-new-trigger" placeholder="!مرحبا"><label>المطابقة</label><select id="mm-new-match">${opts([['exact','تطابق تام'],['contains','يحتوي'],['starts','يبدأ بـ'],['ends','ينتهي بـ']], 'exact')}</select><label>نوع الرد</label><select id="mm-new-type">${opts([['text','نص'],['rotating','متناوب'],['ai','ذكاء اصطناعي'],['image','بحث صور']], 'text')}</select><label>المحتوى</label><textarea id="mm-new-content"></textarea><button id="mm-add" type="button">إضافة</button></details></section>
       <section class="mm-card"><h3>🔗 مجموعة تنزيل الروابط</h3><p class="mut">اترك المعرف فارغاً لإلغاء التحديد.</p><input id="mm-group" value="${esc(data.linkVideoGroupJid)}" placeholder="…@g.us" dir="ltr"><button id="mm-group-save" type="button">حفظ المجموعة</button></section>` : ''}
+      ${phone ? `<section class="mm-card"><h3>📌 نسخ الرسائل بالتفاعل</h3>
+        <p class="mut">حدّد إيموجي ومجموعة مصدر ومجموعة هدف. عندما يتفاعل أي شخص في مجموعة المصدر بهذا الإيموجي على رسالة، تُنسخ الرسالة وتُرسل إلى مجموعة الهدف.</p>
+        <label><input type="checkbox" id="mm-rc-enabled" ${data.reactCopy?.enabled ? 'checked' : ''}> تفعيل الميزة</label>
+        <div class="mm-grid" style="margin-top:10px">
+          <div><label>الإيموجي</label><input id="mm-rc-emoji" value="${esc(data.reactCopy?.emoji || '📌')}" maxlength="24" dir="auto" placeholder="📌"></div>
+          <div><label>مجموعة المصدر (مراقبة)</label><input id="mm-rc-from" value="${esc(data.reactCopy?.from || '')}" placeholder="…@g.us" dir="ltr"></div>
+          <div><label>مجموعة الهدف (إرسال)</label><input id="mm-rc-to" value="${esc(data.reactCopy?.to || '')}" placeholder="…@g.us" dir="ltr"></div>
+        </div>
+        <div style="margin-top:10px;display:grid;gap:6px">
+          <label><input type="checkbox" id="mm-rc-all" ${data.reactCopy?.allSenders ? 'checked' : ''}> كل المرسلين (وليس صاحب الرقم فقط)</label>
+          <label><input type="checkbox" id="mm-rc-vo" ${data.reactCopy?.viewOnce ? 'checked' : ''}> نسخ رسائل «عرض لمرة واحدة» أيضاً</label>
+          <label><input type="checkbox" id="mm-rc-del" ${data.reactCopy?.deleteOriginal ? 'checked' : ''}> حذف الرسالة الأصلية بعد النسخ</label>
+        </div>
+        <div class="row"><button id="mm-rc-save" type="button">💾 حفظ إعدادات النسخ</button><button class="alt" id="mm-rc-diag" type="button">🔍 تشخيص</button></div>
+        <p id="mm-rc-state" class="mut"></p>
+        <details><summary>❓ كيف أعرف معرّف المجموعة؟</summary><p class="mut">انسخه من قسم «المجموعات» أو من رابط الدعوة. الصيغة تنتهي بـ <code dir="ltr">@g.us</code>.</p></details>
+      </section>` : ''}
+      ${phone ? `<section class="mm-card"><h3>🛡️ حماية البيانات من الحذف</h3>
+        <p class="mut">يأخذ البوت نسخة كاملة (مضغوطة) من القنوات والردود وصورها كل 30 دقيقة ويحفظها في مجلد مستقل، ويمكنك الاستعادة بضغطة إن حُذف شيء بعد إعادة التشغيل.</p>
+        <p id="mm-dg-status" class="mut">⏳ جارٍ قراءة الحالة…</p>
+        <div class="row">
+          <button id="mm-dg-snap" type="button">📸 نسخة الآن</button>
+          <button class="alt" id="mm-dg-restore" type="button">♻️ استعادة أحدث نسخة</button>
+        </div>
+      </section>` : ''}
       ${phone ? `<section class="mm-card"><h3>🔑 رمز ربط رقم</h3><p class="mut">ينشئ جلسة Android مستقلة ويعرض الكود عند جاهزيته.</p><input id="mm-pair-phone" placeholder="الرقم مع رمز الدولة" dir="ltr"><button id="mm-pair" type="button">طلب رمز الربط</button><p id="mm-pair-result" class="mut"></p></section>` : ''}
     </div>`;
     wire();
@@ -120,6 +145,70 @@
     el('mm-group-save')?.addEventListener('click', async () => {
       try { await api('/api/my-msgs/group', { phone, jid: value('mm-group') }); await refresh(); toast('تم حفظ المجموعة'); }
       catch (error) { toast('❌ ' + error.message); }
+    });
+    // ═══ [v8.98.9] 📌 نسخ بالتفاعل — استعادة ميزة كانت محذوفة من الواجهة ═══
+    // ملاحظة السطر الأول في هذا الملف كان: «… بلا نسخ بالتفاعل أو حالات» —
+    // أي أن الميزة أُزيلت عمداً من الواجهة بينما بقيت كاملة في الباك إند
+    // (`/api/my-msgs/react-copy` + محرّك attachReactCopy). هذا سبب «وين راحت».
+    el('mm-rc-save')?.addEventListener('click', async () => {
+      const st = el('mm-rc-state'); const b = el('mm-rc-save');
+      b.disabled = true; st.textContent = '⏳ جارٍ الحفظ…';
+      try {
+        await api('/api/my-msgs/react-copy', {
+          phone,
+          enabled: !!el('mm-rc-enabled').checked,
+          emoji: value('mm-rc-emoji'),
+          from: value('mm-rc-from'),
+          to: value('mm-rc-to'),
+          allSenders: !!el('mm-rc-all').checked,
+          viewOnce: !!el('mm-rc-vo').checked,
+          deleteOriginal: !!el('mm-rc-del').checked,
+        });
+        st.textContent = '✅ حُفظت إعدادات النسخ بالتفاعل';
+        toast('✅ تم حفظ إعدادات النسخ بالتفاعل');
+        await refresh();
+      } catch (error) { st.textContent = '❌ ' + error.message; toast('❌ ' + error.message); }
+      finally { b.disabled = false; }
+    });
+    el('mm-rc-diag')?.addEventListener('click', async () => {
+      const st = el('mm-rc-state'); st.textContent = '⏳ جارٍ التشخيص…';
+      try {
+        const d = await api('/api/my-msgs/react-copy/diag?phone=' + encodeURIComponent(phone));
+        const recent = Array.isArray(d?.recentReactions) ? d.recentReactions.slice(-3) : [];
+        st.textContent = `🔍 المحرّك: ${d?.attached ? 'موصول ✅' : 'غير موصول ⚠️'} · إعدادات محمّلة: ${d?.hasSettings ? 'نعم' : 'لا'}${recent.length ? ' · آخر تفاعلات: ' + recent.map(r => r.emoji || '?').join(' ') : ''}`;
+      } catch (error) { st.textContent = '⚠️ تعذّر التشخيص: ' + error.message; }
+    });
+    // ═══ [v8.98.9] 🛡️ حرس البيانات ═══
+    const dgStatus = async () => {
+      const st = el('mm-dg-status'); if (!st) return;
+      try {
+        const d = await api('/api/data-guard/status');
+        st.textContent = d.latest
+          ? `✅ أحدث نسخة: ${d.latest.file} · ${(d.latest.bytes / 1048576).toFixed(2)}MB · ${new Date(d.latest.at).toLocaleString('ar')}`
+          : '⚠️ لا توجد نسخة بعد — اضغط «نسخة الآن».';
+      } catch (e) { st.textContent = '⚠️ تعذّر قراءة الحالة: ' + e.message; }
+    };
+    dgStatus();
+    el('mm-dg-snap')?.addEventListener('click', async () => {
+      const st = el('mm-dg-status'); const b = el('mm-dg-snap');
+      b.disabled = true; st.textContent = '⏳ جارٍ إنشاء اللقطة…';
+      try {
+        const r = await api('/api/data-guard/snapshot', {});
+        st.textContent = `✅ حُفظت ${r.files} ملف (${(r.bytes / 1048576).toFixed(2)}MB) — ${r.file}`;
+        toast('✅ تم إنشاء نسخة احتياطية');
+      } catch (e) { st.textContent = '❌ ' + e.message; }
+      finally { b.disabled = false; }
+    });
+    el('mm-dg-restore')?.addEventListener('click', async () => {
+      if (!window.confirm('استعادة أحدث نسخة؟ سيُستبدل ما هو موجود الآن في القنوات والردود والصور.')) return;
+      const st = el('mm-dg-status'); const b = el('mm-dg-restore');
+      b.disabled = true; st.textContent = '⏳ جارٍ الاستعادة…';
+      try {
+        const r = await api('/api/data-guard/restore', {});
+        st.textContent = `✅ استُعيد ${r.written} ملف (تُخطّي ${r.skipped}) من ${r.file}`;
+        toast('✅ تمت الاستعادة');
+      } catch (e) { st.textContent = '❌ ' + e.message; }
+      finally { b.disabled = false; }
     });
     el('mm-pair')?.addEventListener('click', async () => {
       const resultEl = el('mm-pair-result');

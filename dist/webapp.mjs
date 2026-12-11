@@ -677,10 +677,51 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     res.setHeader('Cache-Control', 'private, max-age=120');
     res.end(image.buffer);
   }));
+  // ═══ [v8.98.9] 🛡️ حرس البيانات الدائمة — عرض/لقطة/استعادة ═══
+  // سبب الحاجة: bot-data وdata/auto-reply-media وdata/channel-images محجوبة عن git
+  // ⇒ أي إعادة بناء للمجلد تمسح القنوات والردود وصورها. هذه المسارات تمنح
+  // المستخدم إدارةً كاملة للنسخ الاحتياطية من الويب آب بلا سطر أوامر.
+  const PG = () => import('../services/persist-guard.mjs');
+  app.get('/api/data-guard/status', guard(async () => {
+    const m = await PG();
+    const latest = m.latestSnapshotOnDisk();
+    const fs = await import('node:fs');
+    let bytes = 0, at = 0;
+    if (latest) { try { const st = fs.statSync(latest); bytes = st.size; at = st.mtimeMs; } catch { } }
+    return {
+      ok: true,
+      protectedDirs: [...m.PROTECTED_DIRS],
+      backupsDir: m.backupsDirFor(),
+      latest: latest ? { file: String(latest).split('/').pop(), bytes, at } : null,
+    };
+  }));
+  app.post('/api/data-guard/snapshot', parseJson, guard(async () => {
+    const m = await PG();
+    const snap = m.buildSnapshot({ rootDir: process.cwd() });
+    if (!snap.ok) throw new Error(snap.error || 'لا توجد بيانات لحفظها');
+    const saved = m.saveSnapshotToDisk(snap.payload, { keep: 5 });
+    if (!saved.ok) throw new Error(saved.error || 'تعذّر حفظ اللقطة');
+    return { ok: true, files: snap.files, bytes: snap.bytes, dirs: snap.dirs, file: String(saved.file).split('/').pop(), savedAt: snap.at };
+  }));
+  app.post('/api/data-guard/restore', parseJson, guard(async (uid, req) => {
+    const m = await PG();
+    const fs = await import('node:fs');
+    const want = String(req.body?.file || '').trim();
+    const target = want ? String(m.backupsDirFor()).replace(/\/+$/, '') + '/' + want.replace(/[^\w.-]/g, '') : m.latestSnapshotOnDisk();
+    if (!target || !fs.existsSync(target)) throw new Error('لا توجد لقطة بهذا الاسم');
+    const res = m.restoreSnapshot(fs.readFileSync(target), { rootDir: process.cwd() });
+    return { ok: true, ...res, file: String(target).split('/').pop() };
+  }));
   // [FACILITATIONS-L3] قوالب جاهزة + عمليات جماعية على الردود
   app.get('/api/replies/templates', guard(async () => reply().templates()));
   app.post('/api/replies/template', parseJson, guard(async (uid, req) => reply().applyTemplate(req.body?.id)));
   app.post('/api/replies/bulk', parseJson, guard(async (uid, req) => reply().bulk(uid, req.body || {})));
+  // ═══ [v8.98.9] 🚫 استثناء مجموعات/أشخاص من رد بعينه ═══
+  // الميزة لم تكن موجودة في الويب آب إطلاقاً (المحرّك يدعمها عبر blockedChats).
+  app.get('/api/replies/exclusions', guard(async (uid, req) => reply().exclusions(uid, req.query?.id)));
+  app.post('/api/replies/exclusions', parseJson, guard(async (uid, req) => reply().setExclusions(uid, req.body?.id, req.body?.chats)));
+  app.post('/api/replies/exclusions/add', parseJson, guard(async (uid, req) => reply().addExclusion(uid, req.body?.id, req.body?.chat)));
+  app.post('/api/replies/exclusions/remove', parseJson, guard(async (uid, req) => reply().removeExclusion(uid, req.body?.id, req.body?.chat)));
   app.get('/api/replies/typing',guard(async uid=>reply().typing(uid)));
   // ══ [SITE-PROJECTS v8.94.0] 📦 مشاريع مواقع على القرص + معاينة + استيراد رابط ══
   const SP = () => import('../services/site-projects.mjs');

@@ -68,3 +68,5 @@ data/channel-images
 
 # [v8.98.1] مجلد العمل المؤقت للوسائط — يُنشأ ويُحذف تلقائياً
 .media-tmp/
+*.bak
+data/webapp-tokens.json.*

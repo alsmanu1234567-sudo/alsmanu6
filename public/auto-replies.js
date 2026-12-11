@@ -698,6 +698,23 @@
       <section class="ar-form-section"><h3>٣ · لمن وأين؟</h3>${select('arTarget','الهدف',[['all','الجميع — يشمل صاحب الرقم ورسائله'],['unknown','🕵️ شخص غير معروف — الخاص فقط'],['self','رسائلي أنا فقط'],['specific','شخص محدد'],['multiple','عدة أشخاص']],editing.target||'all')}<p id="arTargetNote" class="ar-target-note">الجميع يشمل الرسائل الواردة ورسائل صاحب الرقم نفسه.</p><div id="arNumbersWrap">${area('arNumbers','الأرقام الدولية',(editing.targetNumbers||[]).join('\n'),'رقم لكل سطر مع مفتاح الدولة، بدون علامة +.')}</div>${select('arScope','النطاق',[['both','الخاص والمجموعات'],['private','الخاص فقط'],['groups','المجموعات فقط']],editing.scope==='group'?'groups':editing.scope||'both')}</section>
       <details class="ar-advanced"><summary>⚙️ الحدود والجدولة واللغة</summary><div class="ar-grid">${input('arDaily','الحد اليومي (0 بلا حد)',editing.dailyLimit||0,'number','min="0" max="100000"')}${input('arPerUser','حد كل شخص / 8 ساعات',editing.perUserLimit||0,'number','min="0" max="100000"')}${input('arFrom','من',editing.scheduleFrom||'','time')}${input('arTo','إلى',editing.scheduleTo||'','time')}</div>${select('arLang','فلتر اللغة',[['','كل اللغات'],['arabic','عربي'],['english','إنجليزي']],editing.langFilter||'')}</details>
       <label class="ar-check"><input type="checkbox" id="arActive" ${editing.isActive!==false?'checked':''}> الرد مفعّل</label>
+      <!-- ═══ [v8.98.9] 🚫 استثناء مجموعات/أشخاص ═══ -->
+      <div class="ar-excl" id="arExclBox" style="margin-top:14px;border:1px solid #e5e7eb;border-radius:12px;padding:12px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+          <strong style="font-size:14px">🚫 استثناء من هذا الرد</strong>
+          <button type="button" class="btn btn-s" id="arExclPick" style="padding:6px 12px">＋ إضافة استثناء</button>
+        </div>
+        <p class="ar-note" style="margin:8px 0 0">هذه المحادثات لن يردّ عليها البوت بهذا الرد تحديداً.</p>
+        <div id="arExclList" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px"></div>
+        <div id="arExclPicker" hidden style="margin-top:12px;border-top:1px solid #eef2f7;padding-top:10px">
+          <input class="ar-gsearch" id="arExclSearch" placeholder="ابحث باسم المجموعة…" style="width:100%;margin-bottom:8px">
+          <div id="arExclGroups" style="max-height:240px;overflow:auto"></div>
+          <div style="display:flex;gap:8px;margin-top:10px">
+            <button type="button" class="btn btn-p" id="arExclDone" style="flex:1">✅ تم</button>
+            <button type="button" class="btn btn-s" id="arExclCancel">إلغاء</button>
+          </div>
+        </div>
+      </div>
       <!-- [CMD-OPT-IN v8.83.0] 🎯 مفتاح لكل رد: نص الزر/الخطوة إذا كان أمراً يُنفَّذ فعلياً -->
       <label class="ar-check" style="align-items:flex-start;gap:8px;margin-top:8px">
         <input type="checkbox" id="arRunCmd" ${editing.runAsCommand?'checked':''} style="margin-top:3px">
@@ -706,6 +723,15 @@
         </span>
       </label><p class="ar-note">🧪 «إرسال تجربة» يرسل هذا الرد الآن إلى رقمك على واتساب لتتأكد أنه يعمل (يُحفظ الرد أولاً).</p><div class="ar-form-actions"><button class="btn btn-s" type="button" id="arTest">🧪 إرسال تجربة</button><button class="btn btn-s" type="button" id="arCancel">إلغاء</button><button class="btn btn-p" id="arSave" type="submit">💾 حفظ الرد</button></div></form>`);
     click('arClose',close);click('arCancel',close);
+    // ═══ [v8.98.9] 🚫 ربط أزرار الاستثناء ═══
+    try {
+      arExclLoad();
+      const _pick = $('arExclPick'), _pk = $('arExclPicker'), _done = $('arExclDone'), _cx = $('arExclCancel'), _srch = $('arExclSearch');
+      if (_pick) _pick.onclick = () => { _pk.hidden = false; _srch.value=''; arExclRenderGroups(''); _srch.focus(); };
+      if (_done) _done.onclick = () => { _pk.hidden = true; toast(`✅ ${arExclSel.size} استثناء — يُحفظ مع الرد`); };
+      if (_cx) _cx.onclick = () => { _pk.hidden = true; };
+      if (_srch) _srch.oninput = () => arExclRenderGroups(_srch.value);
+    } catch (e) { /* لا نُعطّل المحرر إن فشل شيء هنا */ }
     const syncNumbers=()=>{const target=$('arTarget').value;$('arNumbersWrap').style.display=['specific','multiple'].includes(target)?'':'none';const unknown=target==='unknown';$('arCase').disabled=unknown;if(unknown)$('arCase').checked=false;const scope=$('arScope');if(unknown){scope.value='private';scope.disabled=true;}else{scope.disabled=false;}const note=$('arTargetNote');if(note)note.textContent=target==='all'?'الجميع يشمل الرسائل الواردة ورسائل صاحب الرقم نفسه.':target==='unknown'?'يعمل في الخاص فقط مع غير الموجودين في قسم الأشخاص. اترك الكلمة فارغة لمطابقة أي رسالة، والتطابق غير حساس لحالة الأحرف.':target==='self'?'هذا الخيار يطابق رسائل الرقم المرتبط فقط.':'اختر الأرقام المستهدفة في الحقل أدناه.'}; $('arTarget').addEventListener('change',syncNumbers);syncNumbers();
     $('arType').addEventListener('change',()=>{
       $('arTypeFields').innerHTML=makeBody($('arType').value,{});
@@ -730,10 +756,72 @@
     });
     $('arForm').addEventListener('submit',saveEditor);
   }
+  // ═══════════════════════════════════════════════════════════════════════
+  // [v8.98.9] 🚫 استثناء مجموعات/أشخاص من هذا الرد
+  // اللوحة تعمل مستقلة تماماً: تختار ← تُحفظ في arExclSel ← "تم" تُغلق القائمة
+  // ويعرض الشرائح المختارة. لا تلمس شيئاً آخر في المحرر ⇒ لا تُكسر الواجهة.
+  // ═══════════════════════════════════════════════════════════════════════
+  let arExclSel = new Set();
+  let arExclGroups = [];
+
+  function arExclRenderChips(){
+    const box = $('arExclList'); if(!box) return;
+    if(!arExclSel.size){ box.innerHTML = '<span class="ar-note" style="opacity:.65">لا توجد استثناءات — البوت يردّ في كل المحادثات.</span>'; return; }
+    box.innerHTML = Array.from(arExclSel).map(jid => {
+      const g = arExclGroups.find(x => x.id === jid);
+      const name = g ? g.name : (String(jid).split('@')[0]);
+      return `<span class="chip" data-jid="${e(jid)}" style="display:inline-flex;align-items:center;gap:6px;background:#fee2e2;color:#991b1b;border-radius:999px;padding:6px 10px;font-size:13px">${e(name)}<button type="button" class="x" data-rm="${e(jid)}" style="background:none;border:0;color:#991b1b;cursor:pointer;font-size:16px;line-height:1">×</button></span>`;
+    }).join('');
+    box.querySelectorAll('[data-rm]').forEach(b => {
+      b.onclick = () => { arExclSel.delete(b.getAttribute('data-rm')); arExclRenderChips(); arExclRenderGroups(); };
+    });
+  }
+
+  function arExclRenderGroups(q){
+    const box = $('arExclGroups'); if(!box) return;
+    const term = String(q || '').trim().toLowerCase();
+    const list = arExclGroups.filter(g => !term || String(g.name).toLowerCase().includes(term));
+    if(!list.length){
+      box.innerHTML = '<p class="ar-note" style="padding:12px;text-align:center">لا توجد مجموعات متاحة. تأكد من ربط واتساب ثم اضغط «تحديث».</p>';
+      return;
+    }
+    box.innerHTML = list.map(g => {
+      const on = arExclSel.has(g.id);
+      return `<label style="display:flex;align-items:center;gap:10px;padding:9px 6px;border-bottom:1px solid #f3f4f6;cursor:pointer">
+        <input type="checkbox" data-gid="${e(g.id)}" ${on?'checked':''} style="width:18px;height:18px;flex:0 0 auto">
+        <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px">${e(g.name)}</span>
+        ${g.participants ? `<span class="ar-note" style="font-size:12px;opacity:.6">${g.participants} عضو</span>` : ''}
+      </label>`;
+    }).join('');
+    box.querySelectorAll('[data-gid]').forEach(cb => {
+      cb.onchange = () => {
+        const gid = cb.getAttribute('data-gid');
+        if(cb.checked) arExclSel.add(gid); else arExclSel.delete(gid);
+        arExclRenderChips();
+      };
+    });
+  }
+
+  async function arExclLoad(){
+    try {
+      const r = await api('/api/replies/' + (editing.id ? `exclusions?id=${encodeURIComponent(editing.id)}` : 'exclusions?id='));
+      arExclGroups = Array.isArray(r?.groups) ? r.groups : [];
+      arExclSel = new Set(Array.isArray(r?.blockedChats) ? r.blockedChats : (editing.blockedChats || []));
+    } catch {
+      arExclGroups = [];
+      arExclSel = new Set(Array.isArray(editing.blockedChats) ? editing.blockedChats : []);
+    }
+    // أي مجموعة مستثناة لكن غير موجودة في القائمة — نضيفها بالاسم الرقمي
+    arExclRenderChips(); arExclRenderGroups('');
+  }
+
   async function saveEditor(event){
     event.preventDefault();const b=$('arSave');b.disabled=true;b.textContent='جارٍ الحفظ…';
     try{
-      const type=$('arType').value; const payload={id:editing.id,folder:($('arFolder')?.value||'').trim(),trigger:$('arTrigger').value,triggerType:$('arMatch').value,caseSensitive:$('arCase').checked,runAsCommand:Boolean($('arRunCmd')?.checked),replyType:type,target:$('arTarget').value,targetNumbers:$('arNumbers').value,scope:$('arScope').value,dailyLimit:$('arDaily').value,perUserLimit:$('arPerUser').value,scheduleFrom:$('arFrom').value,scheduleTo:$('arTo').value,langFilter:$('arLang').value,isActive:$('arActive').checked,replyContent:$('arContent')?.value||''};
+      const type=$('arType').value; const payload={id:editing.id,folder:($('arFolder')?.value||'').trim(),trigger:$('arTrigger').value,triggerType:$('arMatch').value,caseSensitive:$('arCase').checked,runAsCommand:Boolean($('arRunCmd')?.checked),replyType:type,target:$('arTarget').value,targetNumbers:$('arNumbers').value,scope:$('arScope').value,dailyLimit:$('arDaily').value,perUserLimit:$('arPerUser').value,scheduleFrom:$('arFrom').value,scheduleTo:$('arTo').value,langFilter:$('arLang').value,isActive:$('arActive').checked,
+        // [v8.98.9] الاستثناءات تُحفظ مع الرد — مصدرها arExclSel
+        blockedChats:Array.from(arExclSel),
+        replyContent:$('arContent')?.value||''};
       if(type==='html'){
         // [SITE-AUTOCREATE v8.94.2] المشروع يُنشأ تلقائياً إن لم يكن موجوداً،
         // ثم يُحفظ الكود الحالي في index.html قبل حفظ الرد — بلا أي زر إضافي.

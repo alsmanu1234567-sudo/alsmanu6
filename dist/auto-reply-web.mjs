@@ -79,6 +79,18 @@ export function validateWebReply(uid, input, existing = {}) {
   }
   if(replyType.startsWith('button_')) validateInteractiveConfig(replyType,replyContent);
   if(replyType==='carousel'){ validateCarousel(replyContent); replyContent=sanitizeCarouselImages(uid,replyContent); }
+  // ═══ [v8.98.9] 🚫 استثناء مجموعات/أشخاص من الرد ═══
+  // الميزة كانت موجودة في المحرّك (services/auto-reply-routing.isBlockedConversation)
+  // وفي تيليجرام، لكنها **غائبة تماماً من الويب آب** ⇒ «ضغطت استثناء فلم تجيء القائمة».
+  // هنا: نحفظها في نفس الحقل الذي يقرأه المحرّك (blockedChats) بصيغة JID كاملة.
+  let blockedChats = Array.isArray(existing.blockedChats) ? [...existing.blockedChats] : [];
+  if (Array.isArray(input.blockedChats)) {
+    blockedChats = [...new Set(
+      input.blockedChats
+        .map((x) => String(x || '').trim())
+        .filter((x) => x && x.length <= 80 && /^[\w.-]+@(g\.us|s\.whatsapp\.net|lid)$/.test(x))
+    )].slice(0, 500);
+  }
   const langFilter=String(input.langFilter||''); if(!['','arabic','english'].includes(langFilter)) throw Error('فلتر اللغة غير صالح');
   const scheduleFrom=String(input.scheduleFrom||''),scheduleTo=String(input.scheduleTo||'');
   const time=/^(?:[01]\d|2[0-3]):[0-5]\d$/;
@@ -90,6 +102,7 @@ export function validateWebReply(uid, input, existing = {}) {
   return {...base,trigger,triggerType,caseSensitive:input.caseSensitive===true,replyType,replyContent,target,targetNumbers,scope,folder,
     ...(siteProjectId ? {siteProjectId} : {}),
     ...(imageRef ? {imageRef} : {}),
+    blockedChats,
     isActive: input.isActive !== false,
     // [CMD-OPT-IN v8.83.0] 🎯 مفتاح «تشغيل الأوامر» لكل رد — يُحفظ مع الرد
     runAsCommand: input.runAsCommand === true,
@@ -98,7 +111,7 @@ export function validateWebReply(uid, input, existing = {}) {
     ...(["xo_ultra","xo_multi","ludo"].includes(replyType) ? {xoFallbackEnabled:input.xoFallbackEnabled !== false, xoFallbackText:STR(input.xoFallbackText||"",2000,"رسالة الرابط")} : {}),
     ...(MEDIA.has(replyType) ? {_audioMime: STR(input._audioMime || existing._audioMime || '',120,'نوع الملف'), _fileName: STR(input._fileName || existing._fileName || '',160,'اسم الملف')} : {})};
 }
-export function createAutoReplyWebService({getUserReplies,inMemoryDB,persistReplies,getReplyStat,getUserNumbers,updateNumber,getUser,saveUser}) {
+export function createAutoReplyWebService({getUserReplies,inMemoryDB,persistReplies,getReplyStat,getUserNumbers,updateNumber,getUser,saveUser,getGroupsForExclusion=null}) {
   const list=uid=>getUserReplies(String(uid)).map(r=>({...r, usage:getReplyStat(String(uid),r.id)}));
   function write(uid, replies) { inMemoryDB.autoReplies.set(String(uid), replies); persistReplies(); }
   function find(uid,id) {const r=getUserReplies(String(uid)).find(x=>String(x.id)===String(id)); if(!r) throw Error('الرد غير موجود'); return r;}
@@ -112,6 +125,49 @@ export function createAutoReplyWebService({getUserReplies,inMemoryDB,persistRepl
     all(uid,on){if(typeof on!=='boolean')throw Error('الحالة غير صالحة');uid=String(uid);write(uid,getUserReplies(uid).map(x=>({...x,isActive:on})));return {ok:true};},
     duplicate(uid,id){uid=String(uid);const old=find(uid,id);const copy={...structuredClone(old),id:randomUUID(),trigger:old.trigger,createdAt:new Date().toISOString(),isActive:false};write(uid,[...getUserReplies(uid),copy]);return copy;},
     import(uid,data){uid=String(uid);if(!Array.isArray(data)||!data.length||data.length>500)throw Error('أدخل مصفوفة تضم من 1 إلى 500 رد'); const previous=getUserReplies(uid); const items=data.map(x=>({...validateWebReply(uid,x,previous.find(r=>r.replyType===x.replyType && r.replyContent===x.replyContent)||{}),id:randomUUID(),createdAt:new Date().toISOString()}));write(uid,[...getUserReplies(uid),...items]);return {count:items.length};},
+    // ─── [v8.98.9] 🚫 استثناءات المحادثات (مجموعات/أشخاص) ─────────────────
+    // تُرجع القائمة الحالية + كل المجموعات المتاحة للاختيار.
+    exclusions(uid, id) {
+      uid = String(uid);
+      const r = find(uid, id);
+      const blocked = Array.isArray(r.blockedChats) ? [...r.blockedChats] : [];
+      let groups = [];
+      try {
+        if (typeof getGroupsForExclusion === 'function') groups = getGroupsForExclusion(uid) || [];
+      } catch { groups = []; }
+      return { ok: true, replyId: r.id, trigger: r.trigger, blockedChats: blocked, groups };
+    },
+    setExclusions(uid, id, chats) {
+      uid = String(uid);
+      const old = find(uid, id);
+      const list = [...new Set(
+        (Array.isArray(chats) ? chats : [])
+          .map((x) => String(x || '').trim())
+          .filter((x) => x && x.length <= 80 && /^[\w.-]+@(g\.us|s\.whatsapp\.net|lid)$/.test(x))
+      )].slice(0, 500);
+      write(uid, getUserReplies(uid).map((x) => (x === old ? { ...x, blockedChats: list } : x)));
+      return { ok: true, blockedChats: list, count: list.length };
+    },
+    addExclusion(uid, id, chat) {
+      uid = String(uid);
+      const old = find(uid, id);
+      const cur = Array.isArray(old.blockedChats) ? [...old.blockedChats] : [];
+      const v = String(chat || '').trim();
+      if (!v || !/^[\w.-]+@(g\.us|s\.whatsapp\.net|lid)$/.test(v)) throw Error('معرّف محادثة غير صالح');
+      if (cur.includes(v)) return { ok: true, blockedChats: cur, added: false };
+      if (cur.length >= 500) throw Error('الحد الأقصى 500 استثناء');
+      const next = [...cur, v];
+      write(uid, getUserReplies(uid).map((x) => (x === old ? { ...x, blockedChats: next } : x)));
+      return { ok: true, blockedChats: next, added: true };
+    },
+    removeExclusion(uid, id, chat) {
+      uid = String(uid);
+      const old = find(uid, id);
+      const v = String(chat || '').trim();
+      const next = (Array.isArray(old.blockedChats) ? old.blockedChats : []).filter((x) => String(x) !== v);
+      write(uid, getUserReplies(uid).map((x) => (x === old ? { ...x, blockedChats: next } : x)));
+      return { ok: true, blockedChats: next, removed: next.length < (old.blockedChats || []).length };
+    },
     numbers(uid){return getUserNumbers(String(uid)).map(n=>({id:n.id,number:n.number,label:n.label,randomDelayEnabled:!!n.randomDelayEnabled}));},
     delay(uid,id,on){if(typeof on!=='boolean')throw Error('الحالة غير صالحة');const n=getUserNumbers(String(uid)).find(n=>String(n.id)===String(id));if(!n)throw Error('الرقم غير موجود');if(!updateNumber(String(uid),n.id,{randomDelayEnabled:on}))throw Error('تعذر حفظ الإعداد');return {ok:true};},
     templates() { return { templates: listTemplates() }; },

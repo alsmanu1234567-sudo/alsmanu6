@@ -302,15 +302,41 @@ async function vault(){
   }
  }
 
+ // ═══ [v8.98.9] 🔴 إصلاح «جاري تنزيل بس ما بحصل شي» ═══
+ // الكود القديم كان يُنزّل عبر <a download> داخل iframe معزول (sandbox) — وهو
+ // محظور في متصفحات كثيرة ⇒ ينقر المستخدم ولا يحدث شيء. والأسوأ: كان يطبع
+ // «✅ نُزّلت النسخة» بلا تحقق، ويُخفي نتيجة إرسال تيليجرام الموجودة في الرد.
+ //
+ // الإصلاح:
+ //   ① نُظهر نتيجة تيليجرام أولاً — لأنها القناة المضمونة في وضع الويب آب
+ //   ② نحاول التنزيل المحلي كخيار إضافي (may fail silently in sandbox)
+ //   ③ نُخبر بوضوح: فشل التنزيل ≠ فشل التصدير — الملف عندك على تيليجرام
  function download(r){
+  const info = (r && r.filename ? `${r.filename} · ${r.fileCount || 0} ملف · ${((r.bytes||0)/1024).toFixed(1)} KB` : '');
+  // ① تيليجرام — القناة المضمونة
+  const tg = r && r.telegram ? r.telegram : null;
+  if (tg && tg.attempted && tg.ok) {
+    msg(`✅ أُرسل الملف إلى تلجرام${r?.telegramNotice ? ' — ' + r.telegramNotice : ''}\n📦 ${info}\n📲 افتح محادثة البوت في تلجرام وحمّله من هناك.`);
+    return;
+  }
+  if (tg && tg.attempted && !tg.ok) {
+    msg(`⚠️ فشل الإرسال إلى تلجرام: ${tg.error || 'سبب غير معروف'}\n📦 ${info}${r?.savedOnDisk ? `\n💾 لكنه محفوظ على السيرفر: ${r.savedOnDisk.file}` : ''}`);
+    // لا نعود — قد ينجح التنزيل المحلي
+  }
+  // ② محاولة التنزيل المحلي (قد تفشل في iframe معزول)
   try{
    const bin=atob(r.dataBase64), arr=new Uint8Array(bin.length);
    for(let i=0;i<bin.length;i++)arr[i]=bin.charCodeAt(i);
    const blob=new Blob([arr],{type:'application/zip'});
-   const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=r.filename||'wa-session.zip';
-   document.body.append(a); a.click(); setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1500);
-   msg(`✅ نُزّلت النسخة: ${r.filename} · ${r.fileCount} ملف · ${(r.bytes/1024).toFixed(1)} KB${r.savedOnDisk?` · حُفظت على السيرفر: ${r.savedOnDisk.file}`:''}`);
-  }catch(e){ msg('تعذّر التنزيل: '+e.message); }
+   const url=URL.createObjectURL(blob);
+   const a=document.createElement('a'); a.href=url; a.download=r.filename||'wa-session.zip'; a.rel='noopener';
+   document.body.append(a); a.click();
+   setTimeout(()=>{URL.revokeObjectURL(url);a.remove()},2000);
+   // ③ تحقق فعلي: هل بدأ المتصفح التنزيل؟ لا نستطيع الجزم — لذا نُخبر بالحقيقة
+   msg(`📦 ${info}\n${r?.savedOnDisk ? `💾 محفوظ على السيرفر: ${r.savedOnDisk.file}\n` : ''}ℹ️ إن لم يبدأ التنزيل تلقائياً (بعض المتصفحات تحظره داخل التطبيق)، فاستخدم زر «📲 أرسل إلى تلجرام» أو حمّل من محادثة البوت.`);
+  }catch(e){
+   msg(`⚠️ تعذّر التنزيل في هذا المتصفح: ${e.message}\n📦 ${info}${r?.savedOnDisk ? `\n💾 محفوظ على السيرفر: ${r.savedOnDisk.file}` : ''}\n📲 استخدم زر «أرسل إلى تلجرام».`);
+  }
  }
 
  el('vt-refresh').onclick=e=>action(e.currentTarget,load);

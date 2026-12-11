@@ -329858,6 +329858,38 @@ async function startBot() {
     // ═══ [v8.98.9] 🧹 تنظيف الحجر الصحي عند كل إقلاع (47,499 ملف / 189MB) ═══
     try { _pruneQuarantine(WA_SESSIONS_ROOT, 2); } catch { }
     try { _startSessionHygiene(); } catch { }
+    // ═══ [v8.98.9] 🛡️ حرس البيانات الدائمة — علاج «القنوات والصور تُحذف» ═══
+    //
+    // القياس: bot-data/ وdata/auto-reply-media/ وdata/channel-images/ كلها
+    // في .gitignore (0 ملف في git) ⇒ أي إعادة بناء للمجلد تمسحها بلا استعادة.
+    // وbackup-areas ينسخ حقول JSON فقط — لا ملفات وسائط.
+    //
+    // الحل: لقطة مضغوطة (gzip) لكل المجلدات المحمية كل 30 دقيقة، تُحفظ في
+    // data/persist-backups (خارج المجلدات المحمية نفسها)، مع استعادة تلقائية
+    // إن وُجد أحد المجلدات فارغاً بعد إقلاع.
+    try {
+      const _pg = await import("../services/persist-guard.mjs");
+      const _root = BOT_ROOT;
+      // ① استعادة تلقائية: إن كان bot-data فارغاً أو مفقوداً وثمة لقطة ⇒ نستعيد
+      try {
+        const _fs = await import("node:fs");
+        const _bd = __botRootJoin(_root, "bot-data");
+        const _empty = !_fs.existsSync(_bd) || _fs.readdirSync(_bd).filter((n) => !n.startsWith("persist-backups")).length === 0;
+        if (_empty) {
+          const _latest = _pg.latestSnapshotOnDisk();
+          if (_latest) {
+            const _buf = _fs.readFileSync(_latest);
+            const _res = _pg.restoreSnapshot(_buf, { rootDir: _root });
+            process.stderr.write("[PERSIST-GUARD] 🔄 استعادة تلقائية: " + _res.written + " ملف من " + _latest.split("/").pop() + "\n");
+            try { logger.warn({ restored: _res.written, files: _res.files }, "[PERSIST-GUARD] استعادة تلقائية بعد فقدان البيانات"); } catch { }
+          } else {
+            process.stderr.write("[PERSIST-GUARD] bot-data فارغ ولا لقطة — سيبدأ من جديد\n");
+          }
+        }
+      } catch (e) { process.stderr.write("[PERSIST-GUARD] تعذّرت الاستعادة: " + String(e?.message || e).slice(0, 100) + "\n"); }
+      // ② تشغيل الحرس الدوري
+      globalThis.__PERSIST_GUARD__ = _pg.startPersistGuard({ rootDir: _root, intervalMs: 30 * 60 * 1000, keep: 5, logger });
+    } catch (e) { try { logger.warn({ e }, "[PERSIST-GUARD] تعذّر التشغيل"); } catch { } }
     restoreAllSessions().catch((err) => logger.error({ err }, "Session restore failed"));
   }, 5e3);
   await bot.setMyCommands(BOT_COMMANDS).catch(() => {
@@ -334777,7 +334809,20 @@ try {
           node: process.version,
         };
       } catch (e) { return { error: String(e?.message || e) }; }
-    }, statusService:_statusMod.getStatusService(), memberService:createGroupMemberManager({inMemoryDB,getUser,getBot:()=>botRef}), messagesService:createMessagesWebService({getUser,saveUser,getContacts,inMemoryDB}), replyService: createAutoReplyWebService({getUserReplies,inMemoryDB,persistReplies,getReplyStat,getUserNumbers,updateNumber,getUser,saveUser}), aiService:aiWebService, myMsgsService:createMyMsgsWebService({getUser,inMemoryDB,metaAiImage:_myMsgsMetaImage,startPairingSession,
+    }, statusService:_statusMod.getStatusService(), memberService:createGroupMemberManager({inMemoryDB,getUser,getBot:()=>botRef}), messagesService:createMessagesWebService({getUser,saveUser,getContacts,inMemoryDB}), replyService: createAutoReplyWebService({getUserReplies,inMemoryDB,persistReplies,getReplyStat,getUserNumbers,updateNumber,getUser,saveUser,
+    // ═══ [v8.98.9] 🚫 مصدر قائمة المجموعات لقسم «استثناء من الرد» ═══
+    // كان قسم الاستثناء غائباً من الويب آب تماماً. الآن نُمرّر المجموعات
+    // المخزّنة في groupsCache (تُملأ تلقائياً من واتساب بعد الربط).
+    getGroupsForExclusion: (uid) => {
+      try {
+        const key = String(uid || "");
+        const list = inMemoryDB.groupsCache?.get(key) || inMemoryDB.groupsCache?.get(uid) || [];
+        if (Array.isArray(list) && list.length) {
+          return list.map((g) => ({ id: g.id, name: g.subject || g.name || String(g.id || "").split("@")[0], participants: g.participants || 0 }));
+        }
+      } catch { }
+      return [];
+    }}), aiService:aiWebService, myMsgsService:createMyMsgsWebService({getUser,inMemoryDB,metaAiImage:_myMsgsMetaImage,startPairingSession,
       // [NUMBER-INFO v8.67.0] سوكت حيّ لرقم القسم + جهات الاتصال المحفوظة
       resolveSock:(uid,phone)=>{try{const found=_waSockMod.resolveSockDetailed(String(uid),{numberSocks:_numberSocks,sessions,memorySessions:inMemoryDB.sessions,phone:String(phone||'')});const sock=found?.sock||_waSockMod.unwrapSock(found?.value);if(sock)return sock;const live=globalThis.__LIVE_SOCK_FOR_UID__;if(typeof live==='function'){const s2=live(String(uid));if(s2)return s2;}}catch{}return null;},
       getContacts:(uid)=>{try{return inMemoryDB.contacts?.get?.(String(uid))||getContacts?.(String(uid))||[];}catch{return [];}}}), siteGenService:createSiteGenWebService({developerId:DEVELOPER_ID}) });
