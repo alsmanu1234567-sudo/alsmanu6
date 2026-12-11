@@ -575,7 +575,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     mkdirSync(target, { recursive: true });
     let written = 0;
     for (const entry of entries) {
-      const name = entry.name.replace(/\\/g, "/").replace(/^\.?\//, "");
+      const name = entry.name.replace(/\\/g, "/").replace(new RegExp("^[.]?/"), "");
       if (!name || name.includes("..") || name.startsWith("/")) continue;
       const dest = join(target, name);
       if (!dest.startsWith(target)) continue;
@@ -2015,7 +2015,7 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     // رابط دعوة ⇒ نحلّه أولاً (نفس منطق الإضافة)
     let gid = raw;
     if (!gid.endsWith("@g.us")) {
-      const m = raw.match(/chat\.whatsapp\.com\/(?:invite\/)?([A-Za-z0-9_-]{6,80})/);
+      const m = raw.match(new RegExp("chat[.]whatsapp[.]com/(?:invite/)?([A-Za-z0-9_-]{6,80})"));
       if (!m) throw new Error("معرّف غير صالح — الصق معرّفاً ينتهي بـ@g.us أو رابط دعوة");
       const info = await AutoJoinRT.engine.inspectInvite(
         AutoJoinRT.sockForUid ? AutoJoinRT.sockForUid(uid) : null, m[1]
@@ -2428,10 +2428,16 @@ let GROUPS_ERROR = "";
 const picCache = {};
 
 function api(path, body){
+  // [v8.98.9] ⏱ مهلة صارمة: كان fetch بلا مهلة إطلاقاً. إن علّق السيرفر
+  // على أي نقطة تُصبح الواجهة عالقة على «جارٍ التحميل» للأبد بلا أي رسالة.
+  // الآن بعد 20 ثانية نُطلق استثناءً صريحاً يُظهر السبب ويُعلّق زر الإعادة.
+  const _ctrl = new AbortController();
+  const _timer = setTimeout(()=>_ctrl.abort(), 20000);
   const opt = body
-    ? { method:"POST", headers:{ "Content-Type":"application/json", "x-webapp-token":TOKEN }, body: JSON.stringify(body) }
-    : { headers:{ "x-webapp-token":TOKEN } };
+    ? { method:"POST", headers:{ "Content-Type":"application/json", "x-webapp-token":TOKEN }, body: JSON.stringify(body), signal:_ctrl.signal }
+    : { headers:{ "x-webapp-token":TOKEN }, signal:_ctrl.signal };
   return fetch(path, opt).then(async r => {
+    clearTimeout(_timer);
     const txt = await r.text();
     let j = {};
     try { j = JSON.parse(txt); } catch {}
@@ -2443,6 +2449,9 @@ function api(path, body){
       throw e;
     }
     return j;
+  }).catch(e => {
+    clearTimeout(_timer);
+    throw e.name === "AbortError" ? new Error("انتهت المهلة (20 ثانية) — السيرفر لم يستجب") : e;
   });
 }
 // ── [v8.98.6] ⏱ api بنَفس مهلة (AbortController) ────────────────────────────
@@ -3006,7 +3015,7 @@ async function chAddBulk(){
   const btn = document.getElementById("chBulkBtn");
   const text = (ta?.value || "").trim();
   if (!text) return toast("⚠️ الصق رابطاً واحداً على الأقل");
-  const count = (text.match(/whatsapp\.com\/channel\//gi) || []).length
+  const count = (text.match(new RegExp("[w]hatsapp[.]com/channel/", "gi")) || []).length
              + (text.match(/[\d]{8,}@newsletter/gi) || []).length;
   if (!count) return toast("⚠️ لم أجد أي رابط قناة صالح في النص");
 
@@ -3050,7 +3059,7 @@ function updateBulkCount(){
   const el = document.getElementById("chBulkCount");
   if (!ta || !el) return;
   const t = ta.value || "";
-  const n = (t.match(/whatsapp\.com\/channel\//gi) || []).length
+  const n = (t.match(new RegExp("[w]hatsapp[.]com/channel/", "gi")) || []).length
           + (t.match(/[\d]{8,}@newsletter/gi) || []).length;
   el.textContent = n ? "🔗 " + n + " رابط" : "";
 }
@@ -3366,7 +3375,7 @@ function openGroupInviteBox(){
         : '') +
       '<div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">' +
         '<button class="btn btn-p" id="grInviteBtn" onclick="grAddByInvite()">➕ إضافة</button>' +
-        '<button class="btn" onclick="document.getElementById(\'grInviteBox\').style.display=\'none\'">إلغاء</button>' +
+        '<button class="btn" onclick="document.getElementById(&quot;grInviteBox&quot;).style.display=&quot;none&quot;">إلغاء</button>' +
       '</div>' +
       '<div id="grInviteOut" style="margin-top:10px"></div>' +
     '</div>';
@@ -3381,7 +3390,7 @@ async function grAddByInvite(){
   const text = (ta?.value || "").trim();
   if (!text) return toast("⚠️ الصق رابطاً واحداً على الأقل");
 
-  const links = (text.match(/chat\.whatsapp\.com\/(?:invite\/)?[A-Za-z0-9]{10,40}/gi) || []);
+  const links = (text.match(new RegExp("chat[.]whatsapp[.]com/(?:invite/)?[A-Za-z0-9]{10,40}", "gi")) || []);
   const jids = (text.match(/[\d-]{8,}@g\.us/gi) || []);
   const total = links.length + jids.length;
   if (!total) return toast("⚠️ لم أجد رابط دعوة صالحاً (chat.whatsapp.com/…)");
