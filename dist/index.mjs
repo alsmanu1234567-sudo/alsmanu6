@@ -330159,14 +330159,24 @@ const _TG_TOKEN_CANDIDATES = () => [
 ];
 async function _readTelegramToken() {
   const { readFileSync, existsSync } = await import("fs");
+  const _scan = [];
   for (const file of _TG_TOKEN_CANDIDATES()) {
     try {
-      if (!existsSync(file)) continue;
-      const parsed = JSON.parse(readFileSync(file, "utf8"));
+      if (!existsSync(file)) { _scan.push(`❌ مفقود: ${file}`); continue; }
+      let parsed;
+      try { parsed = JSON.parse(readFileSync(file, "utf8")); }
+      catch (e) { _scan.push(`❌ JSON تالف: ${file} (${e.message})`); continue; }
       const t = String(parsed?.token || "").trim();
-      if (_TG_TOKEN_RE.test(t)) return { token: t, from: file };
-    } catch { }
+      if (!t) { _scan.push(`❌ بلا حقل token: ${file}`); continue; }
+      if (!_TG_TOKEN_RE.test(t)) { _scan.push(`❌ صيغة غير صالحة (طول ${t.length}): ${file}`); continue; }
+      _scan.push(`✅ صالح: ${file}`);
+      try { process.stderr.write("\n[TOKEN-SCAN] " + _scan.join("\n[TOKEN-SCAN] ") + "\n"); } catch { }
+      return { token: t, from: file };
+    } catch (e) {
+      _scan.push(`❌ خطأ قراءة: ${file} (${e?.message || e})`);
+    }
   }
+  try { process.stderr.write("\n[TOKEN-SCAN] فُحصت كل المسارات:\n[TOKEN-SCAN] " + (_scan.join("\n[TOKEN-SCAN] ") || "(لا مسارات)") + "\n"); } catch { }
   return { token: "", from: null };
 }
 async function _writeTelegramToken(token) {
@@ -330198,7 +330208,9 @@ async function startBot() {
       logger.error("[TELEGRAM] ⛔ لا يوجد توكن بوت صالح — لن يبدأ تيليجرام.");
       process.stderr.write(
         "\n[TELEGRAM] ⛔ لا يوجد توكن بوت تيليجرام صالح.\n" +
-        "   الملف المطلوب: data/telegram_token.json بصيغة {\"token\": \"123456789:AA...\"}\n" +
+        "   الملف المطلوب (بأولوية): bot-data/telegram_token.json بصيغة {\"token\": \"123456789:AA...\"}\n" +
+        "   المسارات المفحوصة:\n" +
+        _TG_TOKEN_CANDIDATES().map((f, i) => `     ${i + 1}. ${f}`).join("\n") + "\n" +
         "   لن يبدأ البوت بدل منك ببوت آخر. أرسل /start للبوت الآخر أو أعد ربط توكنك.\n\n"
       );
     } catch { }
