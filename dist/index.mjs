@@ -330465,12 +330465,37 @@ async function startBot() {
       showHelp, showInfo2, handleMsgToDev, handleBuyMizajStars,
     };
 
-    _txtHandlerMod.setDeps(_p5TxtDeps);
-    _cbHandlerMod.setDeps(_p5CbDeps);
-
-    // إعادة تسجيل معالج الرسائل ومعالج الـ callbacks للوحدات المستخرجة
-    _routerMod.setMessageHandler(_txtHandlerMod.handleTextMessage);
-    _dispatcherMod.setCallbackHandler(_cbHandlerMod.handleCallback);
+    // ═══ [v8.98.9] 🔴 عزل حرج: كل مرحلة في try/catch مستقل ═══
+    //
+    // السبب: كانت هذه المراحل بلا أي حماية. أي استثناء واحد — في بناء
+    // _p5TxtDeps أو _p5CbDeps أو في setDeps — يوقف **كل المراحل التالية**
+    // بلا سجل ولا أثر، لأن main() يبتلع الخطأ في .catch.
+    // ⇒ بالضبط: /start يعمل (نصوص) والأزرار لا تعمل (callbacks) أو العكس.
+    //
+    // الآن: كل مرحلة معزولة. فشل واحدة لا يمنع الأخريات، ويُطبع السبب كاملاً.
+    let _txtOk = false, _cbOk = false;
+    try {
+      _txtHandlerMod.setDeps(_p5TxtDeps);
+      _routerMod.setMessageHandler(_txtHandlerMod.handleTextMessage);
+      _txtOk = true;
+      process.stderr.write("[P5-WIRE] ✅ text-handler موصول\n");
+    } catch (e) {
+      process.stderr.write("[P5-WIRE] ❌ فشل text-handler: " + String(e?.stack || e).slice(0, 600) + "\n");
+    }
+    try {
+      _cbHandlerMod.setDeps(_p5CbDeps);
+      _dispatcherMod.setCallbackHandler(_cbHandlerMod.handleCallback);
+      _cbOk = true;
+      process.stderr.write("[P5-WIRE] ✅ callback-handler موصول — الأزرار تعمل\n");
+    } catch (e) {
+      process.stderr.write("[P5-WIRE] ❌ فشل callback-handler: " + String(e?.stack || e).slice(0, 600) + "\n");
+    }
+    // فحص نهائي: هل أي مفتاح في _p5CbDeps قيمته undefined؟
+    // (undefined لا يرمي، لكنه ينتج "is not a function" عند الاستخدام)
+    try {
+      const _undef = Object.entries(_p5CbDeps).filter(([k, v]) => v === undefined && !k.startsWith("_")).map(([k]) => k);
+      if (_undef.length) process.stderr.write("[P5-WIRE] ⚠️ مفاتيح undefined في _p5CbDeps: " + _undef.join(", ") + "\n");
+    } catch { }
 
     logger.info({ phase: 5 }, '[PATCH_PHASE5_HANDLERS_EXTRACTED] Text & Callback handlers extracted to separate modules');
   }
