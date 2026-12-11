@@ -301774,8 +301774,12 @@ async function checkUserSubscription(bot2, userId) {
       if (status === "left" || status === "kicked") {
         missing.push({ name: ch.name, url: ch.url });
       }
-    } catch {
-      missing.push({ name: ch.name, url: ch.url });
+    } catch (e) {
+      // [GUARD-FIX v8.98.11] فشل الفحص ≠ عدم اشتراك.
+      // عند تغيير التوكن لبوت آخر: البوت الجديد ليس مشرفاً ⇒ 403 لكل مستخدم
+      // ⇒ كان يُحجب الجميع عن كل الأزرار بلا أثر. الآن: يُسجَّل ويُتجاوَز.
+      const _gm = String(e?.message || e);
+      try { process.stderr.write("[GUARD-ERR] \u26A0\uFE0F تعذّر فحص \"" + ch.name + "\": " + _gm.slice(0, 120) + " \u21D2 يُتجاوَز (لا يُحجب)\n"); } catch { }
     }
   }
   return { subscribed: missing.length === 0, missing };
@@ -330358,6 +330362,11 @@ async function startBot() {
   // ── [PATCH_PHASE6_FIX] تعريف المتغيرا�� الناقصة من _p5TxtDeps ──────────��─────────────────────
   const _botInfo = await bot.getMe().catch(() => ({}));
   BOT_USERNAME = _botInfo.username || '';
+  // [v8.98.11] هوية البوت الحيّ — يُقارن عند تغيير التوكن لتحذير المطوّر
+  try {
+    globalThis.__CURRENT_BOT_ID__ = String(_botInfo.id || "");
+    process.stderr.write("[TG-IDENT] \u{1F916} البوت الحالي: @" + (_botInfo.username || "?") + " (id " + (_botInfo.id || "?") + ")\n");
+  } catch { }
   const DEVELOPER_NAME = _botInfo.first_name || '\u0627\u0644\u0645\u0637\u0648\u0651\u0631';
   // ── Phase 5: Text & Callback Handlers Extraction [PATCH_PHASE5_HANDLERS_EXTRACTED] ──────────────
   {
@@ -330649,9 +330658,12 @@ async function startBot() {
       workerManager.pingWorker(userId);
       const bypassCallbacks = ["home", "cancel", "back", "noop"];
       const data = query.data || "";
+      // [v8.98.11] أثَر مطلق: أي ضغطة تصل البوت الحالي تُطبع هنا حتى لو حُجبت لاحقاً
+      try { process.stderr.write("[CB-RAW] " + data.slice(0, 40) + " ← user " + userId + " @ " + (BOT_USERNAME || "?") + "\n"); } catch { }
       if (!bypassCallbacks.includes(data)) {
         const { subscribed, missing } = await checkUserSubscription(bot, userId);
         if (!subscribed) {
+          try { process.stderr.write("[CB-GUARD] \u26D4 حُجبت " + data.slice(0, 40) + " \u2190 " + userId + " | قنوات: " + missing.map((m) => m.name).join(", ") + "\n"); } catch { }
           const text = buildChannelRequiredMessage(missing);
           await bot.answerCallbackQuery(query.id, { text: "\u274C \u0627\u0634\u062A\u0631\u0643 \u0641\u064A \u0627\u0644\u0642\u0646\u0627\u0629 \u0623\u0648\u0644\u0627\u064B" });
           await bot.sendMessage(query.message.chat.id, text, {
@@ -330672,6 +330684,18 @@ async function startBot() {
     }
   });
   bot.on("polling_error", (err) => {
+    // [v8.98.11] 409/401 كانا يُبتلعان بصمت (ETELEGRAM) ⇒ بوت «زومبي»: العملية حيّة ولا تستقبل شيئاً
+    try {
+      const _m = String(err?.message || err || "");
+      if (/409|Conflict/i.test(_m)) {
+        process.stderr.write("[TG-POLL-ERR] \u{1F6A8} 409 Conflict \u2014 نسخة أخرى تعمل بنفس التوكن الآن! " + _m.slice(0, 200) + "\n");
+        return;
+      }
+      if (/401|Unauthorized/i.test(_m)) {
+        process.stderr.write("[TG-POLL-ERR] \u{1F6A8} 401 Unauthorized \u2014 التوكن مرفوض/ملغى. " + _m.slice(0, 200) + "\n");
+        return;
+      }
+    } catch { }
     if (err?.code !== "ETELEGRAM") logger.error({ err }, "Polling error");
   });
   const devId = parseInt(DEVELOPER_ID);

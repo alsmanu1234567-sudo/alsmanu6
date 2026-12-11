@@ -190,10 +190,23 @@ export async function handleText(bot2, msg) {
           return true;
         }
         process.env.TELEGRAM_BOT_TOKEN = newToken;
+        // [v8.98.11] تحذير تغيير الهوية — أزرار تلجرام مرتبطة بالبوت الذي أرسلها
+        const _prevId = String(globalThis.__CURRENT_BOT_ID__ || "");
+        const _newId  = String(botInfo.id || "");
+        const _idChanged = _prevId && _newId && _prevId !== _newId;
+        try { globalThis.__PREV_BOT_ID__ = _prevId; globalThis.__CURRENT_BOT_ID__ = _newId; } catch { }
+        if (_idChanged) {
+          process.stderr.write("[TG-IDENT] \u26A0\uFE0F تغيير هوية: " + _prevId + " \u2192 " + _newId + " \u2014 الأزرار القديمة ستصبح بلا مفعول\n");
+        }
         await bot2.sendMessage(chatId,
           `✅ *تم التحقق وحفظ التوكن بنجاح!*\n\n` +
-          `🤖 البوت الجديد: @${_mdEsc(botInfo.username || "?")} (${_mdEsc(botInfo.first_name || "?")})\n\n` +
-          `🔄 سيُعاد تشغيل البوت خلال 3 ثوانٍ بالتوكن الجديد...`,
+          `🤖 البوت الجديد: @${_mdEsc(botInfo.username || "?")} (${_mdEsc(botInfo.first_name || "?")})\n` +
+          (_idChanged
+            ? `\n⚠️ *تنبيه: هذا بوت مختلف* (id ${_mdEsc(_newId)} بدل ${_mdEsc(_prevId)})\n` +
+              `الأزرار والرسائل القديمة ستبقى مرتبطة بالبوت السابق ولن تستجيب.\n` +
+              `افتح محادثة البوت الجديد مباشرة وأرسل /start لتحصل على أزرار جديدة تعمل.\n`
+            : `\n`) +
+          `\n🔄 سيُعاد تشغيل البوت خلال 3 ثوانٍ بالتوكن الجديد...`,
           { parse_mode: "Markdown" }
         );
         // ═══ [v8.98.9] 🔴 لا process.exit(0) — كان يقتل الأب (عطل ㊳) ═══
