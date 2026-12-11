@@ -253621,9 +253621,12 @@ var init_pre_key_manager = __esm({
 import { AsyncLocalStorage } from "async_hooks";
 import { randomBytes as randomBytes5 } from "crypto";
 function makeCacheableSignalKeyStore(store, logger2, _cache) {
+  // ═══ [v8.98.9] 🧠 ذاكرة مفاتيح دائمة (لا TTL) ═══
+  // TTL 5 دقائق كان يُسقط جلسات التشفير من الذاكرة فيضطر البايلز لقراءتها من
+  // القرص (30ms/ملف) — مع 230 مجموعة يتراكم الطابور ويحدث «الجلسة الصمّاء».
+  // الإصلاح: stdTTL = 0 (بلا انتهاء) — الذاكرة هي المصدر.
   const cache = _cache || new index_default({
-    stdTTL: DEFAULT_CACHE_TTLS.SIGNAL_STORE,
-    // 5 minutes
+    stdTTL: Number(process.env.WA_KEY_CACHE_TTL || 0),
     useClones: false,
     deleteOnExpire: true
   });
@@ -253868,6 +253871,32 @@ var init_auth_utils = __esm({
 // ../../node_modules/.pnpm/@whiskeysockets+baileys@7.0.0-rc13_sharp@0.34.5/node_modules/@whiskeysockets/baileys/lib/Utils/use-multi-file-auth-state.js
 import { mkdir, readFile, stat, unlink, writeFile } from "fs/promises";
 import { join as join2 } from "path";
+// ═══ [v8.98.9] 🧹 تنظيف الحجر الصحي — سبب الاختناق ═══
+// القياس: 47,499 ملف / 189MB في bot-data/quarantine (93% من البيانات)
+// نسخ احتياطية للجلسة بلا حد أقصى ولا كود تنظيف إطلاقاً.
+// كل عملية مسح تبطؤ خطياً ⇒ إشباع event loop ⇒ صمت.
+function _pruneQuarantine(rootDir, keep = 2) {
+  const fsx = fs6;
+  const out = { removed: 0, kept: 0, files: 0 };
+  try {
+    const qRoot = __botRootJoin(String(rootDir), "..", "..", "bot-data", "quarantine");
+    if (!fsx.existsSync(qRoot)) return out;
+    const dirs = fsx.readdirSync(qRoot, { withFileTypes: true })
+      .filter((e) => e.isDirectory()).map((e) => e.name).sort().reverse();
+    out.kept = Math.min(dirs.length, keep);
+    for (const d of dirs.slice(keep)) {
+      try {
+        const full = __botRootJoin(qRoot, d);
+        const cnt = fsx.readdirSync(full).length;
+        fsx.rmSync(full, { recursive: true, force: true });
+        out.removed++; out.files += cnt;
+      } catch (e) { }
+    }
+    if (out.removed > 0)
+      process.stderr.write("[QUARANTINE-PRUNE] حُذفت " + out.removed + " نسخة (" + out.files + " ملف)' + BS + 'n");
+  } catch (e) { }
+  return out;
+}
 var fileLocks, getFileLock, useMultiFileAuthState;
 var init_use_multi_file_auth_state = __esm({
   "../../node_modules/.pnpm/@whiskeysockets+baileys@7.0.0-rc13_sharp@0.34.5/node_modules/@whiskeysockets/baileys/lib/Utils/use-multi-file-auth-state.js"() {
@@ -253891,16 +253920,23 @@ var init_use_multi_file_auth_state = __esm({
         return mutex.acquire().then(async (release2) => {
           try {
             await writeFile(filePath, JSON.stringify(data, BufferJSON.replacer));
+            try { _fileCache.set(fixFileName(file), data); } catch { }
           } finally {
             release2();
           }
         });
       };
+      // ═══ [v8.98.9] ⚡ ذاكرة قراءة دائمة لمخزن الملفات ═══
+      // القرص 30ms/ملف × آلاف الملفات ⇒ mutex طويل ⇒ تأخر ACK ⇒ صمت.
+      // كل قراءة تُخدَم من الذاكرة (0.01ms)؛ كل كتابة تُثبَّت على القرص فوراً.
+      const _fileCache = new Map();
       const readData = async (file) => {
+        const _key = fixFileName(file);
+        if (_fileCache.has(_key)) return _fileCache.get(_key);
         try {
-          const filePath = join2(folder, fixFileName(file));
+          const filePath = join2(folder, _key);
           const mutex = getFileLock(filePath);
-          return await mutex.acquire().then(async (release2) => {
+          const _v = await mutex.acquire().then(async (release2) => {
             try {
               const data = await readFile(filePath, { encoding: "utf-8" });
               return JSON.parse(data, BufferJSON.reviver);
@@ -253908,6 +253944,8 @@ var init_use_multi_file_auth_state = __esm({
               release2();
             }
           });
+          _fileCache.set(_key, _v);
+          return _v;
         } catch (error) {
           return null;
         }
@@ -263361,13 +263399,31 @@ var init_socket = __esm({
       ws.on("CB:ib,,downgrade_webclient", () => {
         void end(new import_boom14.Boom("Multi-device beta not joined", { statusCode: DisconnectReason.multideviceMismatch }));
       });
+      // ═══ [v8.98.9] 🔴 تفريغ طابور «غير متصل» — Issue #2960 ═══
+      // المشكلة: واتساب يرسل offline_preview count=N («لديك N حزمة متراكمة»)،
+      // والرد الافتراضي طلب واحد بـcount=100 ثم يتوقف. الخادم ينتظر طلبات
+      // إضافية فلا تُرسل علامة CB:ib,,offline ⇒ يبقى العميل في «وضع عدم اتصال»
+      // ⇒ السوكت open لكن لا رسائل حيّة. مع 230 مجموعة يصل الطابور لمئات الحزم.
+      // الحل الموثّق: نُكرّر الطلب كل 2.5s حتى تصل علامة CB:ib,,offline.
       ws.on("CB:ib,,offline_preview", async (node) => {
-        logger2.info("offline preview received", JSON.stringify(node));
-        await sendNode({
-          tag: "ib",
-          attrs: {},
-          content: [{ tag: "offline_batch", attrs: { count: "100" } }]
-        });
+        const _pv = getBinaryNodeChild(node, "offline_preview");
+        const _offTotal = Number(_pv?.attrs?.count) || Number(node?.attrs?.count) || 0;
+        process.stderr.write("[OFFLINE-DRAIN] preview count=" + _offTotal + "\n");
+        await sendNode({ tag: "ib", attrs: {}, content: [{ tag: "offline_batch", attrs: { count: "100" } }] });
+        if (_offTotal > 100) {
+          globalThis.__OFFLINE_DONE__ = false;
+          (async () => {
+            for (let i = 0; i < 60; i++) {
+              await new Promise((r) => setTimeout(r, 2500));
+              if (globalThis.__OFFLINE_DONE__) break;
+              try {
+                await sendNode({ tag: "ib", attrs: {}, content: [{ tag: "offline_batch", attrs: { count: "100" } }] });
+                process.stderr.write("[OFFLINE-DRAIN] batch " + (i + 2) + " sent\n");
+              } catch { break; }
+            }
+            process.stderr.write("[OFFLINE-DRAIN] loop end done=" + globalThis.__OFFLINE_DONE__ + "\n");
+          })();
+        }
       });
       ws.on("CB:ib,,edge_routing", (node) => {
         const edgeRoutingNode = getBinaryNodeChild(node, "edge_routing");
@@ -263386,6 +263442,8 @@ var init_socket = __esm({
         ev.emit("connection.update", { connection: "connecting", receivedPendingNotifications: false, qr: void 0 });
       });
       ws.on("CB:ib,,offline", (node) => {
+        globalThis.__OFFLINE_DONE__ = true;
+        process.stderr.write("[OFFLINE-DRAIN] ✅ COMPLETE" + "\n");
         const child = getBinaryNodeChild(node, "offline");
         const offlineNotifs = +(child?.attrs.count || 0);
         logger2.info(`handled ${offlineNotifs} offline messages/notifications`);
@@ -294556,6 +294614,11 @@ let _waVersion = null;
 let _waVersionAt = 0;
 let _skewChecked = false;
 async function _getWaVersion() {
+  // ═══ [v8.98.9] 🔴 الاحتياطي الحاسم: الإصدار المدمج [2,3000,1043857760] قديم
+  // وواتساب يرفضه بـ405 (client_too_old). الجلب من sw.js قد يفشل (شبكة/حجب).
+  // الإصدار المُختبَر على هذا السيرفر: [2,3000,1058544755] ⇒ SOCKET OPEN.
+  const KNOWN_GOOD_VERSION = (process.env.WA_FALLBACK_VERSION || "2,3000,1058544755")
+    .split(",").map(Number).filter((x) => Number.isFinite(x));
   // [WA-VERSION-LIVE] إصلاح موثّق في Baileys: الإصدار المدمج/`fetchLatestBaileysVersion`
   // يصبح قديماً وواتساب يرفضه بـ405 (client_too_old) فيمنع إكمال ربط الجهاز.
   // الحل الموثّق: `fetchLatestWaWebVersion()` لأنه يقرأ client_revision من
@@ -294580,9 +294643,14 @@ async function _getWaVersion() {
     if (!version && typeof installedBaileys.fetchLatestBaileysVersion === "function") {
       try { version = pick(await withTimeout(installedBaileys.fetchLatestBaileysVersion())); } catch { }
     }
+    if (!version && KNOWN_GOOD_VERSION.length === 3) {
+      version = KNOWN_GOOD_VERSION;
+      try { logger.warn({ version }, "[WA-VERSION] الجلب فشل — استخدام الاحتياطي المُختبَر"); } catch { }
+    }
     if (version) {
       _waVersion = version;
       _waVersionAt = Date.now();
+      process.stderr.write("[WA-VERSION] FINAL=[" + _waVersion.join(",") + "]" + "\n");
       try { logger.info({ version: _waVersion, source: "sw.js" }, "[WA-VERSION] استخدام إصدار WhatsApp Web الحيّ"); } catch { }
     }
   } catch (e) {
@@ -297169,10 +297237,16 @@ function registerMessageHandler(sock, userId) {
         },
         // [WA-SOCKET-WATCHDOG] سوكت ميت بلا حدث close: أغلقه وأعد الاتصال من الجلسة المحفوظة
         onSocketSilent: () => {
-          try { logger.warn({ userId }, "[WA-WATCHDOG] إعادة اتصال قسرية لسوكت واتساب صامت"); } catch { }
-          _teardownSock(sock, { userId, reason: "silent-watchdog" });
-          const retry = setTimeout(() => { try { reconnectSession(userId, null).catch(() => { }); } catch { } }, 2000);
-          try { retry.unref?.(); } catch { }
+          // ═══ [v8.98.9] 🔴 الحل النهائي: إعادة تشغيل العملية ═══
+          // القياس: 75 حزمة CB:message وصلت لكن كلها بطوابع عمرها 51 دقيقة,
+          // pendingNotifs=false, ولا رسالة حيّة. هذا «جلسة صمّاء» (Issue #2491).
+          // السبب: messageMutex بلا مهلة — يعلق فيتوقف ACK فيوقف واتساب التسليم.
+          // **إعادة إنشاء السوكت لا تُصلحها** (3 مُبلِّغين: «comes up deaf again»).
+          // الحل الوحيد المُثبت: إعادة تشغيل العملية كاملة.
+          try { logger.error({ userId }, "[WA-WATCHDOG] جلسة صمّاء — إعادة تشغيل العملية"); } catch { }
+          process.stderr.write("[WA-WATCHDOG] DEAF-SESSION restart pid=" + process.pid + "\n");
+          try { const _s = sessions.get(userId) || {}; _s.connState = "close"; sessions.set(userId, _s); } catch { }
+          setTimeout(() => { try { process.exit(42); } catch { } }, 1500);
         },
       }
     );
@@ -329781,6 +329855,8 @@ async function startBot() {
   setTimeout(async () => {
     // [RAM-HYGIENE] احذف مجلدات الربط غير المكتملة قبل الاستعادة — وإلا فُتح سوكت لكل واحدة
     try { await _pruneJunkSessionDirs("boot"); } catch { }
+    // ═══ [v8.98.9] 🧹 تنظيف الحجر الصحي عند كل إقلاع (47,499 ملف / 189MB) ═══
+    try { _pruneQuarantine(WA_SESSIONS_ROOT, 2); } catch { }
     try { _startSessionHygiene(); } catch { }
     restoreAllSessions().catch((err) => logger.error({ err }, "Session restore failed"));
   }, 5e3);
