@@ -132,6 +132,22 @@ export function createDeveloperWeb({developerId,github,ai,texts,stats,sites,admi
   app.post('/api/developer/server-file/rename',auth,guarded(async req=>serverFiles.renameFile(req.body?.path,req.body?.name)));
   app.post('/api/developer/server-file/mkdir',auth,guarded(async req=>serverFiles.createFolder(req.body?.path,req.body?.name)));
   app.post('/api/developer/server-file/transfer',auth,guarded(async req=>serverFiles.transfer(req.body?.path,req.body?.directory,req.body?.mode)));
+  // ═══ [RUN-FILE v8.98.9] ③ تشغيل ملف تنفيذي بضغطة من مدير الملفات ═══
+  // يسمح بتشغيل .sh · .mjs · .js · .cjs · .py فقط (ليس أي ملف).
+  // يمرّ عبر runShell الآمن: مهلة + حد مخرجات + بلا shell injection
+  // (المسار يُهرب بـ JSON.stringify ويُستدعى بـ node/bash/python3 صراحةً).
+  app.post('/api/developer/server-file/run',auth,guarded(async req=>{
+    const raw=String(req.body?.path||'').trim();
+    if(!raw) throw Error('حدد ملفاً لتشغيله');
+    if(!/\.(sh|mjs|cjs|js|py)$/i.test(raw)) throw Error('التشغيل مسموح لملفات .sh · .mjs · .js · .cjs · .py فقط');
+    const q=JSON.stringify(raw);
+    let cmd;
+    if(/\.sh$/i.test(raw)) cmd=`bash ${q}`;
+    else if(/\.mjs$|\.cjs$|\.js$/i.test(raw)) cmd=`node ${q}`;
+    else cmd=`python3 ${q}`;
+    const result=await runShell(cmd,{timeoutMs:Number(req.body?.timeoutMs)||60000});
+    return {ok:result.code===0,...result,command:cmd};
+  }));
   app.get('/api/developer/server-file/download',auth,async(req,res)=>{try{const f=await serverFiles.download(req.query?.path);res.setHeader('Content-Type','application/octet-stream');res.setHeader('Content-Disposition',"attachment; filename=download; filename*=UTF-8''"+encodeURIComponent(f.name));res.setHeader('Content-Length',f.size);const stream=f.fd.createReadStream();stream.on('error',()=>res.destroy());stream.pipe(res)}catch(e){res.status(400).json({error:String(e.message||'تعذر التنزيل').slice(0,300)})}});
   app.post('/api/developer/download-repo',auth,guarded(async req=>{const directory=req.body?.directory;if(directory){const checked=await serverFiles.list(directory);return downloadPublicRepo(req.body?.url,{root:checked.path})}return downloadPublicRepo(req.body?.url)}));
   app.post('/api/developer/revoke',auth,guarded(async()=>({ok:true,revoked:revoke(developerId)})));

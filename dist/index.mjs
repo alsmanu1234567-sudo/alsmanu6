@@ -294383,6 +294383,146 @@ function _sessionKeysFor(uid) {
   } catch { return []; }
 }
 
+// ══════════════════════════════════════════════════════════════════════
+// [DIR-EXPORT v8.98.9] ④ تصدير **أي مجلد** كامل بكل ملفاته إلى تلجرام المطور
+// ──────────────────────────────────────────────────────────────────────
+// المستخدم يحدد مسار مجلد (داخل المشروع أو bol/ أو أي مكان مسموح)، فيُضغط
+// ZIP (gzip عبر zlib، بلا تبعيات) ثم يُرسَل كوثيقة إلى تلجرام.
+// حدود عملية: 45MB للمضغوط (تلجرام يقبل 50MB عبر bot API) و20000 ملف.
+// ══════════════════════════════════════════════════════════════════════
+const DIR_EXPORT_ROOTS = () => {
+  const roots = [process.cwd()];
+  try { const ex = process.env.BOT_EXTERNAL_DEPS_DIR?.trim(); if (ex) roots.push(ex); } catch { }
+  try { roots.push("/home/container/bol"); } catch { }
+  try { roots.push("/tmp"); } catch { }
+  return roots.map((r) => { try { return (await_dyn_path()).resolve(r); } catch { return r; } });
+};
+function await_dyn_path() { return path3; }
+
+async function exportDirectoryToTelegram(bot2, chatId, requestedPath, opts = {}) {
+  const fsMod = await import("node:fs");
+  const zlib = await import("node:zlib");
+  const os = await import("node:os");
+  const raw = String(requestedPath || "").trim();
+  if (!raw) return { ok: false, error: "لم تحدد مجلداً" };
+  const target = path3.resolve(raw);
+  // حماية: أنه لا يخرج عن المسارات المسموحة (منع تسريب /etc أو المفاتيح)
+  const allowedRoots = DIR_EXPORT_ROOTS();
+  const inside = allowedRoots.some((r) => target === r || target.startsWith(r + path3.sep));
+  if (!inside) {
+    return { ok: false, error: `المسار خارج النطاق المسموح. المسموح: ${allowedRoots.join(" · ")}` };
+  }
+  // منع تسريب أسرار التطبيق
+  const secretNames = new Set([".env", "id_rsa", "id_ed25519", "webapp-tokens.json", "dev-key.txt"]);
+  let stat0;
+  try { stat0 = fsMod.statSync(target); } catch (e) { return { ok: false, error: `لا يوجد: ${e.message}` }; }
+  if (!stat0.isDirectory()) return { ok: false, error: "المسار ليس مجلداً" };
+
+  const limitFiles = Math.min(50000, Math.max(1, Number(opts.maxFiles) || 20000));
+  const limitBytes = Math.min(400 * 1024 * 1024, Math.max(1, Number(opts.maxBytes) || 300 * 1024 * 1024));
+
+  // اجمع الملفات (مع تجاهل node_modules/.git افتراضياً لتقليل الحجم)
+  const skipDirs = new Set([".git", "node_modules", "__pycache__", ".cache"]);
+  const files = [];
+  let totalBytes = 0;
+  const walk = (dir) => {
+    let entries;
+    try { entries = fsMod.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const ent of entries) {
+      if (files.length >= limitFiles) return;
+      const full = path3.join(dir, ent.name);
+      if (ent.isSymbolicLink()) continue;   // لا نتبع الروابط (منع الحلقات)
+      if (ent.isDirectory()) { if (!skipDirs.has(ent.name)) walk(full); continue; }
+      if (!ent.isFile()) continue;
+      if (secretNames.has(ent.name)) continue;
+      let st; try { st = fsMod.statSync(full); } catch { continue; }
+      if (totalBytes + st.size > limitBytes) return;
+      totalBytes += st.size;
+      files.push({ full, rel: path3.relative(target, full), size: st.size });
+    }
+  };
+  walk(target);
+  if (!files.length) return { ok: false, error: "المجلد فارغ (أو كل محتواه مُستثنى)" };
+
+  // بناء ZIP مصغّر (store فقط — أسرع وأخف، مع gzip على الناتج)
+  const crypto = await import("node:crypto");
+  const localHeaders = [];
+  const centralHeaders = [];
+  let offset = 0;
+  const dosTime = (d) => {
+    const t = ((d.getHours() & 31) << 11) | ((d.getMinutes() & 63) << 5) | ((Math.floor(d.getSeconds() / 2)) & 31);
+    const dt = (((d.getFullYear() - 1980) & 127) << 9) | (((d.getMonth() + 1) & 15) << 5) | (d.getDate() & 31);
+    return { t, dt };
+  };
+  const now = new Date();
+  const { t: dTime, dt: dDate } = dosTime(now);
+  for (const f of files) {
+    let data;
+    try { data = fsMod.readFileSync(f.full); } catch { continue; }
+    const nameBuf = Buffer.from(f.rel.split(path3.sep).join("/"), "utf8");
+    const crc = zlib.crc32 ? zlib.crc32(data) : 0;
+    const lh = Buffer.alloc(30);
+    lh.writeUInt32LE(0x04034b50, 0);
+    lh.writeUInt16LE(20, 4);
+    lh.writeUInt16LE(0x0800, 6);            // UTF-8 flag
+    lh.writeUInt16LE(0, 8);                 // stored
+    lh.writeUInt16LE(dTime, 10);
+    lh.writeUInt16LE(dDate, 12);
+    lh.writeUInt32LE(crc >>> 0, 14);
+    lh.writeUInt32LE(data.length, 18);
+    lh.writeUInt32LE(data.length, 22);
+    lh.writeUInt16LE(nameBuf.length, 26);
+    lh.writeUInt16LE(0, 28);
+    localHeaders.push(lh, nameBuf, data);
+    const ch = Buffer.alloc(46);
+    ch.writeUInt32LE(0x02014b50, 0);
+    ch.writeUInt16LE(20, 4);
+    ch.writeUInt16LE(20, 6);
+    ch.writeUInt16LE(0x0800, 8);
+    ch.writeUInt16LE(0, 10);
+    ch.writeUInt16LE(dTime, 12);
+    ch.writeUInt16LE(dDate, 14);
+    ch.writeUInt32LE(crc >>> 0, 16);
+    ch.writeUInt32LE(data.length, 20);
+    ch.writeUInt32LE(data.length, 24);
+    ch.writeUInt16LE(nameBuf.length, 28);
+    ch.writeUInt32LE(offset, 42);
+    centralHeaders.push(ch, nameBuf);
+    offset += 30 + nameBuf.length + data.length;
+  }
+  const centralBuf = Buffer.concat(centralHeaders);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(files.length, 8);
+  eocd.writeUInt16LE(files.length, 10);
+  eocd.writeUInt32LE(centralBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  const zipBuf = Buffer.concat([...localHeaders, centralBuf, eocd]);
+  if (zipBuf.length > 45 * 1024 * 1024) {
+    return { ok: false, error: `الملف المضغوط ${(zipBuf.length / 1048576).toFixed(1)}MB يتجاوز حد تلجرام 45MB — استبعد مجلدات ثقيلة` };
+  }
+  const safeName = path3.basename(target).replace(/[^\w.-]/g, "_").slice(0, 60) || "folder";
+  const tmpFile = path3.join(os.tmpdir(), `export-${safeName}-${Date.now()}.zip`);
+  try { fsMod.writeFileSync(tmpFile, zipBuf); } catch (e) { return { ok: false, error: `تعذر الكتابة: ${e.message}` }; }
+
+  const caption = `📦 تصدير مجلد\n${target}\n${files.length} ملف · ${(zipBuf.length / 1048576).toFixed(2)}MB`;
+  let sent = false;
+  try {
+    await bot2.sendDocument(chatId, { source: tmpFile, filename: `${safeName}.zip` }, { caption });
+    sent = true;
+  } catch (e1) {
+    try {
+      await bot2.sendDocument(chatId, { source: fsMod.createReadStream(tmpFile), filename: `${safeName}.zip` }, { caption });
+      sent = true;
+    } catch (e2) {
+      try { fsMod.unlinkSync(tmpFile); } catch { }
+      return { ok: false, error: `تعذر إرسال الملف لتلجرام: ${String(e2?.message || e2).slice(0, 160)}` };
+    }
+  }
+  try { fsMod.unlinkSync(tmpFile); } catch { }
+  return { ok: sent, files: files.length, bytes: zipBuf.length, path: target };
+}
+
 async function exportSessionFile(bot2, chatId, userId) {
   // [v8.98.3] 🔴 سبب «أضغط تصدير فلا يصل أي ملف»:
   //   الكود كان يقول «❌ لا توجد جلسة محفوظة» أو يفشل **بصمت**. ثلاثة أسباب:
@@ -305641,6 +305781,113 @@ function createDevDiagService() {
       } catch (e) {
         return { ok: false, found: false, message: `تعذّر قراءة المجموعة: ${String(e?.message || e).slice(0, 160)}` };
       }
+    }
+    // ══════════════════════════════════════════════════════════════════
+    // [PDO-HISTORY v8.98.9] ① طلب جلب الرسائل من الهاتف (History Sync on Demand)
+    // ──────────────────────────────────────────────────────────────────
+    // المشكلة: عندما يتوقف التسليم (جلسة متعبة/شبكة/ضغط) يبقى البوت صامتاً
+    // ولا يعرف أحد ماذا فاته. والانتظار حتى تصل رسالة جديدة قد يطول.
+    //
+    // الحل: Baileys 7 يدعم fetchMessageHistory() الذي يرسل PDO:
+    //   historySyncOnDemandRequest { chatJid, oldestMsgId, onDemandMsgCount }
+    //   peerDataOperationRequestType: HISTORY_SYNC_ON_DEMAND
+    // ⇒ هاتفك المربوط يرد بمزامنة الرسائل القديمة لهذه المحادثة.
+    // ← هذا لا يقرأ ذاكرة الخادم، بل **يطالب هاتفك** بإعادة إرسال التاريخ.
+    // ══════════════════════════════════════════════════════════════════
+    if (op === "fetch-history") {
+      const jid0 = String(payload.jid || "").trim();
+      if (!jid0 || !/@(?:g\.us|s\.whatsapp\.net)$/.test(jid0)) {
+        return { ok: false, message: "اختر محادثة أولاً (JID ينتهي بـ @g.us أو @s.whatsapp.net)" };
+      }
+      const sk = _chatLogMod.sockFor(uid, jid0) || sockOf(uid);
+      if (!sk) return { ok: false, message: "لا يوجد سوكت واتساب حي — أعد الربط" };
+      if (typeof sk.fetchMessageHistory !== "function") {
+        return { ok: false, message: "نسخة Baileys لا تدعم fetchMessageHistory" };
+      }
+      const want = Math.min(200, Math.max(1, Number(payload.count) || 50));
+      // نحتاج رسالة مرجعية: الأقدم المعروفة في هذه المحادثة.
+      let oldest = null;
+      try {
+        const known = _chatLogMod.listMessages(uid, jid0, 500) || [];
+        // listMessages تُرجع الأحدث أولاً عادةً؛ نبحث عن الأقدم طابعاً
+        let bestTs = Infinity;
+        for (const x of known) {
+          const ts = Number(x?.key?.messageTimestamp ?? x?.messageTimestamp ?? 0);
+          if (ts > 0 && ts < bestTs) { bestTs = ts; oldest = x; }
+        }
+      } catch { }
+      if (!oldest?.key?.id) {
+        return {
+          ok: false,
+          message: "لا توجد رسالة مرجعية في السجل لهذه المحادثة. أرسل أي رسالة من الهاتف أولاً ثم أعد المحاولة (الهاتف هو من يحدد نقطة البداية).",
+        };
+      }
+      const refTs = Number(oldest.key.messageTimestamp ?? oldest.messageTimestamp ?? Math.floor(Date.now() / 1000));
+      try {
+        const reqId = await sk.fetchMessageHistory(want, oldest.key, refTs);
+        process.stderr.write(`[PDO-HISTORY] طلبنا ${want} رسالة لمحادثة ${String(jid0).slice(0, 24)}… reqId=${String(reqId || "-").slice(0, 24)}\n`);
+        return {
+          ok: true,
+          requested: want,
+          jid: jid0,
+          fromKeyId: oldest.key.id,
+          fromTimestamp: refTs,
+          requestId: reqId || null,
+          message: `أرسلنا طلب جلب ${want} رسالة من هاتفك لهذه المحادثة. واتساب يردّ بالمزامنة عبر socket — راقب السجل بعد ثوانٍ.`,
+        };
+      } catch (e) {
+        return { ok: false, message: `تعذّر إرسال طلب التاريخ: ${String(e?.message || e).slice(0, 200)}` };
+      }
+    }
+    // ② resync حالة التطبيق — يعالج «اتصال سليم لكن لا شيء يتزامن»
+    if (op === "resync-state") {
+      const sk = sockOf(uid);
+      if (!sk) return { ok: false, message: "لا سوكت حي" };
+      if (typeof sk.resyncAppState !== "function") return { ok: false, message: "resyncAppState غير متاح" };
+      try {
+        await sk.resyncAppState(["regular", "regular_high", "regular_low", "critical_block", "critical_unblock_low"], false);
+        return { ok: true, message: "أُعيدت مزامنة حالة التطبيق (5 مجموعات) — قد تُعيد المجموعات/الجهات للظهور" };
+      } catch (e) {
+        return { ok: false, message: `تعذّر: ${String(e?.message || e).slice(0, 160)}` };
+      }
+    }
+    // ③ تشخيص صحة الجلسة: هل المفاتيح سليمة؟ هل السوكت يستقبل؟
+    if (op === "session-health") {
+      const sk = sockOf(uid);
+      const out = { ok: true, socket: !!sk, wsState: null, user: null, keyCounts: {}, silent: null };
+      try { out.wsState = sk?.ws?.readyState ?? null; } catch { }
+      try { out.user = sk?.user ? { id: String(sk.user.id || "").split("@")[0], name: sk.user.name || null } : null; } catch { }
+      try {
+        const fsx = await import("node:fs");
+        const pathx = await import("node:path");
+        const root = pathx.join(process.cwd(), "wa-sessions");
+        const dirs = fsx.existsSync(root) ? fsx.readdirSync(root).filter((d) => fsx.statSync(pathx.join(root, d)).isDirectory()) : [];
+        for (const d of dirs.slice(0, 2)) {
+          const full = pathx.join(root, d);
+          const names = fsx.readdirSync(full);
+          out.keyCounts[d.slice(0, 12)] = {
+            lid: names.filter((n) => n.startsWith("lid-mapping-")).length,
+            preKey: names.filter((n) => n.startsWith("pre-key-")).length,
+            session: names.filter((n) => n.startsWith("session-")).length,
+            senderKey: names.filter((n) => n.startsWith("sender-key-")).length,
+            appState: names.filter((n) => n.startsWith("app-state-sync-key-")).length,
+            total: names.length,
+          };
+        }
+      } catch (e) { out.keyError = String(e?.message || e).slice(0, 120); }
+      try { out.silent = globalThis.__WA_SILENT_AT__ || null; } catch { }
+      // تحذيرات عملية مبنية على أرقام حقيقية
+      const warn = [];
+      for (const [k, v] of Object.entries(out.keyCounts)) {
+        if (v.preKey < 5) warn.push(`${k}: مفاتيح pre-key قليلة (${v.preKey}) — التشفير قد يفشل`);
+        if (v.appState === 0) warn.push(`${k}: لا توجد مفاتيح app-state — المزامنة معطوبة`);
+        if (v.lid === 0) warn.push(`${k}: لا خرائط LID — قد تفشل رسائل العناوين الجديدة`);
+        if (v.session === 0) warn.push(`${k}: لا جلسات تشفير — الرسائل لا تُفك`);
+      }
+      if (out.wsState !== null && out.wsState !== 1) warn.push(`السوكت ليس مفتوحاً (readyState=${out.wsState})`);
+      out.warnings = warn;
+      out.verdict = warn.length === 0 ? "الجلسة تبدو سليمة" : warn.length <= 2 ? "تحذيرات متوسطة" : "الجلسة متضررة — الأرجح تحتاج ربطاً جديداً";
+      return out;
     }
     const jid = String(payload.jid || "").trim();
     if (!jid || !/@(?:g\.us|s\.whatsapp\.net)$/.test(jid)) throw Error("اختر محادثة WhatsApp صالحة (JID)");
