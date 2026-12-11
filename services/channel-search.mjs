@@ -16,7 +16,9 @@ import { mkdir, readFile, writeFile, stat } from 'node:fs/promises';
 const BASE = 'https://whatschan.com';
 const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36';
 const TIMEOUT_MS = 15_000;
-const MAX_RESULTS = 40;
+// [v8.98.7] 🔴 كان 40 — وwhatschan يُرجع 48-60 فعلاً ⇒ كنا نقتطع نتائج موجودة
+// ونجعل المستخدم يظن أن «البحث لا يجيب كل النتائج». صار 200 سقفاً تقنياً.
+const MAX_RESULTS = 200;
 const MAX_IMAGE_BYTES = 3 * 1024 * 1024;
 
 export class ChannelSearchError extends Error {}
@@ -83,6 +85,23 @@ export function parseChannelTiles(html) {
   return tiles;
 }
 
+/** [v8.98.7] تصنيفات whatschan — تُستخدم للبحث الموسّع «المزيد». */
+export const WHATSCHAN_CATEGORIES = [
+  'religion', 'education', 'news', 'sport', 'football', 'cricket', 'technology',
+  'music', 'movies', 'celebrities', 'health', 'fashion', 'food', 'travel',
+  'nature', 'games', 'art', 'motivation', 'books', 'cars', 'memes', 'videos',
+  'relationships', 'fitness', 'astrology', 'dance', 'anime', 'jobs', 'deals',
+  'finance', 'memes',
+];
+
+/** [v8.98.7] يجلب صفحة تصنيف كاملة. */
+export async function browseCategory(category, { fetchImpl = globalThis.fetch } = {}) {
+  const cat = String(category || '').trim().toLowerCase().replace(/[^a-z-]/g, '');
+  if (!cat) throw new ChannelSearchError('تصنيف غير صالح');
+  const html = await fetchHtml(`${BASE}/categories/${cat}/`, fetchImpl);
+  return parseChannelTiles(html);
+}
+
 async function fetchHtml(url, fetchImpl) {
   const res = await fetchImpl(url, {
     headers: { 'user-agent': UA, 'accept-language': 'ar,en;q=0.9', accept: 'text/html,*/*' },
@@ -92,13 +111,109 @@ async function fetchHtml(url, fetchImpl) {
   return res.text();
 }
 
-/** 🔎 بحث بالاسم */
+/** 🔎 بحث بالاسم — صفحة واحدة */
 export async function searchChannels(query, { fetchImpl = globalThis.fetch } = {}) {
   const q = String(query || '').trim();
   if (q.length < 2) throw new ChannelSearchError('اكتب حرفين على الأقل للبحث');
   if (q.length > 60) throw new ChannelSearchError('كلمة البحث طويلة جداً');
   const html = await fetchHtml(`${BASE}/search/?q=${encodeURIComponent(q)}`, fetchImpl);
   return parseChannelTiles(html);
+}
+
+/**
+ * [v8.98.7] 🔎🔎 بحث موسّع: البحث الأساسي + تصنيفات مطابقة للكلمة + دمج بلا تكرار.
+ *
+ * لماذا: whatschan يعيد 48-60 نتيجة في صفحة واحدة ولا يوجد ترقيم صفحات
+ * (فحصنا HTML: لا `?page=` ولا زر «more»). فبدل الترقيم المستحيل، نضاعف
+ * النتائج من **مصدر ثانٍ**: صفحات التصنيفات. كلمة «قرآن» تطابق تصنيف religion،
+ * وكلمة «كورة» تطابق sport/football — فيتضاعف العدد بلا طلبات عبثية.
+ *
+ * @param {string} query
+ * @param {{ fetchImpl?, deep?: boolean, limit?: number }} opts
+ */
+export async function searchChannelsDeep(query, { fetchImpl = globalThis.fetch, deep = true, limit = 200 } = {}) {
+  const q = String(query || '').trim();
+  if (q.length < 2) throw new ChannelSearchError('اكتب حرفين على الأقل للبحث');
+
+  const seen = new Set();
+  const merged = [];
+  const add = (tiles, source) => {
+    for (const t of tiles || []) {
+      const key = String(t.slug || t.pageUrl || t.name || '').toLowerCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      merged.push({ ...t, source });
+      if (merged.length >= limit) return;
+    }
+  };
+
+  // ① البحث الأساسي — دائماً
+  let base = [];
+  try {
+    base = await searchChannels(q, { fetchImpl });
+    add(base, 'search');
+  } catch (e) {
+    if (!deep) throw e;
+    // نكمل بالتصنيفات لو فشل البحث
+  }
+
+  if (!deep) {
+    return { results: merged, sources: { search: base.length }, exhausted: merged.length < limit };
+  }
+
+  // ② مطابقة الكلمة مع التصنيفات (عربي/إنجليزي)
+  const AR2CAT = {
+    'قرآن': ['religion'], 'قران': ['religion'], 'دين': ['religion'], 'إسلام': ['religion'],
+    'صلاة': ['religion'], 'ذكر': ['religion'], 'حديث': ['religion'], 'فتوى': ['religion'],
+    'أخبار': ['news'], 'خبر': ['news'], 'سياسة': ['news'],
+    'رياضة': ['sport', 'football'], 'كورة': ['football', 'sport'], 'مباراة': ['football'],
+    'تقنية': ['technology'], 'برمجة': ['technology'], 'تكنولوجيا': ['technology'],
+    'أغاني': ['music'], 'موسيقى': ['music'], 'أناشيد': ['music'],
+    'أفلام': ['movies'], 'مسلسل': ['movies'], 'فيلم': ['movies'],
+    'صحة': ['health'], 'طب': ['health'], 'رياضة بدنية': ['fitness'],
+    'طبخ': ['food'], 'طعام': ['food'], 'أكل': ['food'],
+    'سفر': ['travel'], 'سياحة': ['travel'],
+    'كتب': ['books'], 'كتاب': ['books'], 'روايات': ['books'],
+    'سيارات': ['cars'], 'سيارة': ['cars'],
+    'ضحك': ['memes'], 'ميمز': ['memes'], 'فكاهة': ['memes'],
+    'ألعاب': ['games'], 'لعبة': ['games'], 'جيمز': ['games'],
+    'ملابس': ['fashion'], 'أزياء': ['fashion'],
+    'مشاهير': ['celebrities'], 'نجوم': ['celebrities'],
+    'وظائف': ['jobs'], 'عمل': ['jobs'],
+    'تداول': ['finance'], 'مال': ['finance'], 'اقتصاد': ['finance'],
+    'عروض': ['deals'], 'خصومات': ['deals'],
+    'تحفيز': ['motivation'], 'تطوير الذات': ['motivation'],
+    'أبراج': ['astrology'], 'فلك': ['astrology'],
+    'رقص': ['dance'], 'أنمي': ['anime'], 'طبيعة': ['nature'],
+    'فن': ['art'], 'رسم': ['art'],
+  };
+  const ql = q.toLowerCase();
+  const cats = new Set();
+  if (WHATSCHAN_CATEGORIES.includes(ql)) cats.add(ql);
+  for (const [k, v] of Object.entries(AR2CAT)) {
+    if (ql.includes(k) || k.includes(ql)) { for (const c of v) cats.add(c); }
+  }
+  for (const c of WHATSCHAN_CATEGORIES) {
+    if (c.includes(ql) || ql.includes(c)) cats.add(c);
+  }
+
+  // ③ جلب التصنيفات بالتوازي (حد 3 لعدم إغراق الموقع)
+  const catList = [...cats].slice(0, 3);
+  const sources = { search: base.length };
+  await Promise.all(catList.map(async (c) => {
+    try {
+      const tiles = await browseCategory(c, { fetchImpl });
+      sources[c] = tiles.length;
+      add(tiles, c);
+    } catch { sources[c] = 0; }
+  }));
+
+  return {
+    results: merged,
+    sources,
+    exhausted: merged.length < limit,
+    categoriesUsed: catList,
+  };
 }
 
 /** 📄 صفحة قناة واحدة */

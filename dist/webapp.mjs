@@ -31,6 +31,9 @@ import {
   webPreviewChannelFromSearch,
   webChannelImage,
   webEnsureChannelImages,
+  webAddGroupByInvite,   // [v8.98.7] 👥 إضافة مجموعة برابط
+  webAddGroupsBulk,      // [v8.98.7] 📥 عدة مجموعات دفعة واحدة
+  webAddChannelsBulk,    // [v8.98.7] 📥 عدة قنوات من روابط متعددة
   webExportForwardConfig,
   webImportForwardConfig,
   webRefreshGroups,
@@ -724,13 +727,34 @@ export function registerWebApp(app, { replyService, aiService, myMsgsService, si
     return webAddChannel(uid, req.body || {});
   }));
 
+  // ── [v8.98.7] 👥 إضافة مجموعات برابط الدعوة ───────────────────────────────
+  app.post("/api/fw/groups/add-by-invite", parseJson, guard(async (uid, req) => {
+    return await webAddGroupByInvite(uid, req.body || {});
+  }));
+
+  // 📥 عدة مجموعات دفعة واحدة
+  app.post("/api/fw/groups/add-bulk", parseJson, guard(async (uid, req) => {
+    return await webAddGroupsBulk(uid, req.body || {});
+  }));
+
+  // 📥 عدة قنوات دفعة واحدة (روابط متعددة)
+  app.post("/api/fw/channels/add-bulk", parseJson, guard(async (uid, req) => {
+    return await webAddChannelsBulk(uid, req.body || {});
+  }));
+
   app.post("/api/fw/channel/delete", parseJson, guard(async (uid, req) => {
     return webDeleteChannel(uid, req.body?.id);
   }));
 
   // [CH-SEARCH v8.95.0] 🔎 بحث قنوات واتساب العامة (whatschan.com) + صورها المحلية
   app.post("/api/fw/channels/search", parseJson, guard(async (uid, req) => {
-    return await webSearchChannels(uid, req.body?.q || req.body?.query || "");
+    // [v8.98.7] 🔴 كان MAX_RESULTS=40 يقتطع نتائج whatschan (الذي يُرجع 48-60).
+    //    الآن: page/limit + نتائج إضافية من تصنيفات مطابقة + إشارة hasMore.
+    return await webSearchChannels(uid, req.body?.q || req.body?.query || "", {
+      page: Number(req.body?.page) || 0,
+      limit: Number(req.body?.limit) || 60,
+      deep: req.body?.deep !== false,
+    });
   }));
 
   app.post("/api/fw/channels/preview", parseJson, guard(async (uid, req) => {
@@ -2706,7 +2730,7 @@ function linkWithToken(u){
 }
 
 // [CH-SEARCH v8.95.0] 🔎 قسم القنوات: بحث في نت + قائمة بصور + متابعة + تصدير/استرجاع
-let CHSR = { q: "", loading: false, results: null, error: "", busy: null, showSaved: true };
+let CHSR = { q: "", loading: false, results: null, error: "", busy: null, showSaved: true, page: 0, hasMore: false, total: 0, loadingMore: false, sources: null };
 
 // رابط صورة القناة المحفوظة (يعمل مع توكن الواجهة)
 function chImg(c){
@@ -2789,7 +2813,20 @@ function renderChannels(v){
           '<input type="text" id="chUrl" placeholder="https://whatsapp.com/channel/0029Va..." style="flex:1" onkeydown="if(event.key===&quot;Enter&quot;)previewChannelUrl()">' +
           '<button class="btn" onclick="previewChannelUrl()">🔍 فحص</button></div>' : '')) +
       '<div id="chPreview" class="hide" style="margin-top:10px"></div>' +
-    '</div>';
+    '</div>' +
+
+  // ───── [v8.98.7] ①-ب إضافة عدة روابط دفعة واحدة ─────
+  '<div class="card addbox" style="margin-top:10px">' +
+    '<div class="nm" style="margin-bottom:4px">📥 إضافة عدة قنوات بروابط متعددة</div>' +
+    '<div class="meta" style="margin-bottom:10px">الصق رابطاً في كل سطر — أجيب اسم كل قناة وصورتها وأضيفها كلها مرة واحدة</div>' +
+    '<textarea id="chBulkIn" rows="4" placeholder="https://whatsapp.com/channel/0029Va...&#10;https://whatsapp.com/channel/0029Vb...&#10;https://whatsapp.com/channel/0029Vc..." ' +
+      'style="width:100%;font-family:monospace;font-size:12px;direction:ltr;padding:8px;border-radius:8px;border:1px solid #ddd"></textarea>' +
+    '<div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap">' +
+      '<button class="btn btn-p" id="chBulkBtn" onclick="chAddBulk()">📥 إضافة الكل</button>' +
+      '<span class="meta" id="chBulkCount" style="align-self:center"></span>' +
+    '</div>' +
+    '<div id="chBulkOut" style="margin-top:10px"></div>' +
+  '</div>';
 
   // ───── ② أدوات: تصدير/استرجاع/إصلاح صور ─────
   html +=
@@ -2848,8 +2885,26 @@ function chRenderSearchBox(){
     out.innerHTML = '<div class="card prev"><div class="meta">لا نتائج لهذا الاسم — جرّب كلمة أقصر أو بالإنجليزية</div></div>';
     return;
   }
+  // ── [v8.98.7] 🔎 عرض النتائج + عدّاد إجمالي + زر «المزيد» ──────────────
+  const shown = list.length;
+  const total = CHSR.total || shown;
+  const more = CHSR.hasMore
+    ? '<div style="margin-top:12px;text-align:center">' +
+        '<button class="btn btn-p" style="min-width:200px" ' + (CHSR.loadingMore ? 'disabled' : '') +
+          ' onclick="chMore()">' +
+          (CHSR.loadingMore ? '⏳ جارٍ جلب المزيد…' : '⬇️ المزيد (' + (total - shown) + ' متبقية)') +
+        '</button>' +
+        '<div class="meta" style="margin-top:6px">عرض ' + shown + ' من ' + total + '</div>' +
+      '</div>'
+    : '<div class="meta" style="margin-top:10px;text-align:center">✅ عرضت كل النتائج (' + shown + ')</div>';
+
+  const srcLine = CHSR.sources
+    ? '<span style="opacity:.7"> · مصادر: ' +
+      Object.entries(CHSR.sources).filter(([,v]) => v > 0).map(([k,v]) => k + ':' + v).join(' · ') + '</span>'
+    : '';
+
   out.innerHTML =
-    '<div class="meta" style="margin-bottom:8px">' + list.length + ' نتيجة لـ «' + esc(CHSR.q) + '»</div>' +
+    '<div class="meta" style="margin-bottom:8px">' + shown + ' من ' + total + ' نتيجة لـ «' + esc(CHSR.q) + '»' + srcLine + '</div>' +
     '<div class="chres">' + list.map((r, i) => {
       const busy = CHSR.busy === i;
       const btn = r.already || r.done
@@ -2863,22 +2918,116 @@ function chRenderSearchBox(){
           '<div class="meta">' + esc(fmtFol(r.followers) || fmtFol(r.subscribers) || 'عدد المتابعين غير معروف') + '</div>' +
         '</div>' + btn +
       '</div></div>';
-    }).join("") + '</div>';
+    }).join("") + '</div>' + more;
 }
 
 async function chSearch(){
   const el = document.getElementById("chSearchIn");
   const q = (el?.value || "").trim();
   if (q.length < 2) return toast("⚠️ اكتب حرفين على الأقل");
+  // ── [v8.98.7] 🔎 بحث موسّع + «المزيد» ──────────────────────────────────
+  // كان: طلب واحد بلا page ولا limit ⇒ 40 نتيجة كحد أقصى (اقتطاع من 48-60)،
+  // ولا طريقة لرؤية المزيد إطلاقاً.
   CHSR.q = q; CHSR.loading = true; CHSR.error = ""; CHSR.results = null;
+  CHSR.page = 0; CHSR.hasMore = false; CHSR.total = 0; CHSR.sources = null;
   chRenderSearchBox();
   try {
-    const r = await api("/api/fw/channels/search", { q });
+    const r = await apiT("/api/fw/channels/search", { q, page: 0, limit: 60, deep: true }, 45000);
     CHSR.results = r.results || [];
+    CHSR.total = r.total || CHSR.results.length;
+    CHSR.hasMore = !!r.hasMore;
+    CHSR.page = 0;
+    CHSR.sources = r.sources || null;
     CHSR.loading = false;
     chRenderSearchBox();
   } catch(e){
     CHSR.loading = false; CHSR.error = e.message || "تعذّر البحث"; chRenderSearchBox();
+  }
+}
+
+// ═══ [v8.98.7] 📥 إضافة عدة قنوات بروابط متعددة ═══════════════════════════
+async function chAddBulk(){
+  const ta = document.getElementById("chBulkIn");
+  const out = document.getElementById("chBulkOut");
+  const btn = document.getElementById("chBulkBtn");
+  const text = (ta?.value || "").trim();
+  if (!text) return toast("⚠️ الصق رابطاً واحداً على الأقل");
+  const count = (text.match(/whatsapp\.com\/channel\//gi) || []).length
+             + (text.match(/[\d]{8,}@newsletter/gi) || []).length;
+  if (!count) return toast("⚠️ لم أجد أي رابط قناة صالح في النص");
+
+  if (btn) { btn.disabled = true; btn.textContent = "⏳ جارٍ الإضافة…"; }
+  if (out) out.innerHTML = '<div class="card prev"><div class="row"><span class="spin"></span>' +
+    '<span style="color:var(--mut)">أحلّ ' + count + ' رابطاً وأجلب الأسماء والصور… (' + count + ' قناة)</span></div></div>';
+
+  try {
+    const r = await apiT("/api/fw/channels/add-bulk", { input: text }, Math.max(60000, count * 12000));
+    const rows = (r.results || []).map(x => {
+      if (x.ok) {
+        return '<div style="padding:6px 0;border-bottom:1px solid #eee">' +
+          '<span style="color:#0a0">✅</span> <b>' + esc(x.name || x.id) + '</b> ' +
+          (x.already ? '<span class="badge">مضافة مسبقاً</span>' : '<span class="badge on">جديدة</span>') +
+          (x.warn ? '<div class="meta" style="color:#c80">⚠️ ' + esc(x.warn) + '</div>' : '') +
+        '</div>';
+      }
+      return '<div style="padding:6px 0;border-bottom:1px solid #eee">' +
+        '<span style="color:#c00">❌</span> <span class="meta" style="direction:ltr;display:inline-block">' +
+        esc(String(x.input).slice(0, 42)) + '</span>' +
+        '<div class="meta" style="color:#c00">' + esc(x.error || 'فشل') + '</div></div>';
+    }).join("");
+    if (out) out.innerHTML =
+      '<div class="card prev"><div class="nm" style="margin-bottom:6px">' +
+        '✅ ' + (r.added || 0) + ' جديدة · ' + (r.already || 0) + ' مضافة مسبقاً · ' + (r.failed || 0) + ' فشلت' +
+      '</div>' + rows + '</div>';
+    toast("✅ أكملت: " + (r.ok || 0) + "/" + (r.total || 0));
+    if (ta) ta.value = "";
+    updateBulkCount();
+    await load();
+  } catch(e) {
+    if (out) out.innerHTML = '<div class="card prev"><div class="meta" style="color:#c00">❌ ' + esc(e.message) + '</div></div>';
+    toast("❌ " + (e.message || "تعذّرت الإضافة"));
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "📥 إضافة الكل"; }
+  }
+}
+
+function updateBulkCount(){
+  const ta = document.getElementById("chBulkIn");
+  const el = document.getElementById("chBulkCount");
+  if (!ta || !el) return;
+  const t = ta.value || "";
+  const n = (t.match(/whatsapp\.com\/channel\//gi) || []).length
+          + (t.match(/[\d]{8,}@newsletter/gi) || []).length;
+  el.textContent = n ? "🔗 " + n + " رابط" : "";
+}
+document.addEventListener("input", (e) => {
+  if (e.target && e.target.id === "chBulkIn") updateBulkCount();
+});
+
+// ═══ [v8.98.7] «المزيد» — يجلب الصفحة التالية ويُلحقها ═══════════════════
+async function chMore(){
+  if (CHSR.loadingMore || !CHSR.hasMore) return;
+  CHSR.loadingMore = true;
+  chRenderSearchBox();
+  try {
+    const r = await apiT("/api/fw/channels/search",
+      { q: CHSR.q, page: (CHSR.page || 0) + 1, limit: 60, deep: true }, 45000);
+    const add = r.results || [];
+    // دمج بلا تكرار (by slug/pageUrl/name)
+    const seen = new Set((CHSR.results || []).map(x => String(x.slug || x.pageUrl || x.name || "").toLowerCase()));
+    for (const it of add) {
+      const k = String(it.slug || it.pageUrl || it.name || "").toLowerCase();
+      if (!seen.has(k)) { seen.add(k); (CHSR.results = CHSR.results || []).push(it); }
+    }
+    CHSR.page = r.page ?? ((CHSR.page || 0) + 1);
+    CHSR.hasMore = !!r.hasMore;
+    CHSR.total = r.total || CHSR.results.length;
+    toast("➕ أُضيفت " + add.length + " نتيجة — الإجمالي " + CHSR.results.length);
+  } catch(e){
+    toast("❌ " + (e.message || "تعذّر جلب المزيد"));
+  } finally {
+    CHSR.loadingMore = false;
+    chRenderSearchBox();
   }
 }
 
@@ -3088,7 +3237,10 @@ function renderGroups(v){
     '<section class="gg-hero"><div class="gg-hero-content"><div><div class="gg-eyebrow">مركز التحكم · واتساب</div><h2>إدارة مجموعاتك بوضوح</h2><p>افتح المحادثة، راقب الاتصال، وأدر الأعضاء والحماية من مكان واحد — مع اختيار الرقم المرتبط بكل مجموعة.</p></div>' +
     '<span class="gg-connection"><i class="dot '+(ST.waConnected?'on':'off')+'"></i>'+(ST.waConnected?'متصل الآن':'غير متصل')+'</span></div>' +
     '<div class="gg-stats"><div class="gg-stat"><b>'+all.length+'</b><span>إجمالي المجموعات</span></div><div class="gg-stat"><b>'+connectedCount+'</b><span>اتصال جاهز</span></div><div class="gg-stat"><b>'+attentionCount+'</b><span>تحتاج انتباهاً</span></div></div></section>' +
+    // ── [v8.98.7] 👥➕ زر «إضافة برابط» — لم يكن موجوداً إطلاقاً.
+    //    كان المصدر الوحيد للمجموعات هو «تحديث من واتساب» (التي أنت عضو فيها).
     '<div class="gg-toolbar"><div class="gg-actions-main"><button class="gg-pill primary" data-refresh-groups><b>↻</b> تحديث من واتساب</button>' +
+    '<button class="gg-pill" data-add-group-invite><b>🔗</b> إضافة برابط</button>' +
     '<button class="gg-pill" data-open-guard><b>🛡️</b> الحماية</button><button class="gg-pill" data-open-docs><b>📖</b> دليل الأوامر</button></div><span class="gg-count">عرض '+items.length+' من '+all.length+'</span></div>' +
     '<div class="gg-filters"><button class="gg-filter '+(GROUP_FILTER==='all'?'active':'')+'" data-gfilter="all">الكل · '+all.length+'</button><button class="gg-filter '+(GROUP_FILTER==='connected'?'active':'')+'" data-gfilter="connected">🟢 متصلة · '+connectedCount+'</button><button class="gg-filter '+(GROUP_FILTER==='pinned'?'active':'')+'" data-gfilter="pinned">⭐ المثبتة · '+pinned.size+'</button><button class="gg-filter '+(GROUP_FILTER==='attention'?'active':'')+'" data-gfilter="attention">⚠️ تحتاج انتباهاً · '+attentionCount+'</button></div>';
   if (GROUPS_LOADING) {
@@ -3098,7 +3250,9 @@ function renderGroups(v){
   } else if (!items.length) {
     html += '<div class="empty"><div class="big">👥</div>'+(all.length?'لا توجد مجموعة مطابقة لهذا البحث أو الفلتر':'لا توجد مجموعات محفوظة بعد')+'<br><small>حدّث القائمة من واتساب، ثم افتح أي بطاقة لإدارة تفاصيلها أو دردشتها.</small></div>';
   } else {
-    html += '<div class="gc-list">'+items.map(g=>{
+    // [v8.98.7] لوحة إضافة المجموعة بالرابط (تُعرض عند الضغط)
+  html += '<div id="grInviteBox" style="display:none;margin:10px 0"></div>';
+  html += '<div class="gc-list">'+items.map(g=>{
       const live = isConnected(g);
       const phone = g.phoneNumber ? '+'+String(g.phoneNumber).replace(/\D/g,'') : 'الرقم يُحدّد عند الاتصال';
       return '<article class="gc-card" data-card="'+esc(g.id)+'"><div class="gc-head" data-toggle="1" role="button" tabindex="0" aria-expanded="false">' +
@@ -3112,6 +3266,8 @@ function renderGroups(v){
 
   const refreshButtons = v.querySelectorAll('[data-refresh-groups]');
   refreshButtons.forEach(btn => btn.addEventListener('click', ()=>refreshGroups(btn)));
+  // ── [v8.98.7] 👥➕ «إضافة برابط» ─────────────────────────────────────────
+  v.querySelector('[data-add-group-invite]')?.addEventListener('click', ()=>openGroupInviteBox());
   v.querySelector('[data-open-guard]')?.addEventListener('click', ()=>window.GroupGuardUI&&window.GroupGuardUI.open());
   v.querySelector('[data-open-docs]')?.addEventListener('click', ()=>window.openCommands?window.openCommands():(window.GroupGuardUI&&window.GroupGuardUI.docs()));
   v.querySelectorAll('[data-gfilter]').forEach(btn=>btn.addEventListener('click',()=>{GROUP_FILTER=btn.dataset.gfilter;render();}));
@@ -3132,6 +3288,83 @@ function openGroupChat(groupId){
   // التفكيك ويخرج open() صامتاً ⇒ زر «فتح الدردشة» لا يفعل شيئاً.
   if (window.ChatUI) window.ChatUI.open({ jid: groupId, name: group?.name || "", phoneNumber: group?.phoneNumber || "" });
   else toast("❌ واجهة المحادثة لم تُحمَّل — حدّث الصفحة");
+}
+
+// ═══ [v8.98.7] 👥 إضافة مجموعة برابط الدعوة ═══
+function openGroupInviteBox(){
+  const box = document.getElementById("grInviteBox");
+  if (!box) return;
+  if (box.style.display !== "none") { box.style.display = "none"; box.innerHTML = ""; return; }
+  box.style.display = "block";
+  const nums = (ST.numbers || []).map(n => String(n).replace(/\D/g, ""));
+  box.innerHTML =
+    '<div class="card addbox">' +
+      '<div class="nm" style="margin-bottom:4px">🔗 إضافة مجموعة برابط الدعوة</div>' +
+      '<div class="meta" style="margin-bottom:10px">الصق رابط دعوة واتساب — رابط واحد في كل سطر لإضافة عدة مجموعات</div>' +
+      '<textarea id="grInviteIn" rows="3" placeholder="https://chat.whatsapp.com/XXXXXXXXXXXX&#10;https://chat.whatsapp.com/YYYYYYYYYYYY" ' +
+        'style="width:100%;font-family:monospace;font-size:12px;direction:ltr;padding:8px;border-radius:8px;border:1px solid #ddd"></textarea>' +
+      '<label style="display:flex;align-items:center;gap:6px;margin-top:8px;font-size:13px">' +
+        '<input type="checkbox" id="grJoinChk" checked> انضم للمجموعة تلقائياً إن لم أكن عضواً' +
+      '</label>' +
+      (nums.length > 1
+        ? '<div class="meta" style="margin-top:8px">الرقم: <select id="grPhoneSel" style="padding:4px;border-radius:6px">' +
+          nums.map(n => '<option value="' + n + '">+' + n + '</option>').join("") + '</select></div>'
+        : '') +
+      '<div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">' +
+        '<button class="btn btn-p" id="grInviteBtn" onclick="grAddByInvite()">➕ إضافة</button>' +
+        '<button class="btn" onclick="document.getElementById(\'grInviteBox\').style.display=\'none\'">إلغاء</button>' +
+      '</div>' +
+      '<div id="grInviteOut" style="margin-top:10px"></div>' +
+    '</div>';
+}
+
+async function grAddByInvite(){
+  const ta = document.getElementById("grInviteIn");
+  const out = document.getElementById("grInviteOut");
+  const btn = document.getElementById("grInviteBtn");
+  const join = !!document.getElementById("grJoinChk")?.checked;
+  const phoneNumber = document.getElementById("grPhoneSel")?.value || null;
+  const text = (ta?.value || "").trim();
+  if (!text) return toast("⚠️ الصق رابطاً واحداً على الأقل");
+
+  const links = (text.match(/chat\.whatsapp\.com\/(?:invite\/)?[A-Za-z0-9]{10,40}/gi) || []);
+  const jids = (text.match(/[\d-]{8,}@g\.us/gi) || []);
+  const total = links.length + jids.length;
+  if (!total) return toast("⚠️ لم أجد رابط دعوة صالحاً (chat.whatsapp.com/…)");
+
+  if (btn) { btn.disabled = true; btn.textContent = "⏳ جارٍ الإضافة…"; }
+  if (out) out.innerHTML = '<div class="row"><span class="spin"></span><span class="meta">أقرأ ' + total + ' رابطاً…</span></div>';
+
+  try {
+    if (total === 1) {
+      const r = await apiT("/api/fw/groups/add-by-invite", { input: text, join, phoneNumber }, 60000);
+      if (out) out.innerHTML = '<div class="card prev"><div class="nm">' +
+        (r.joined ? "✅ انضممت وأُضيفت: " : "✅ أُضيفت: ") + esc(r.name || r.id) + '</div>' +
+        '<div class="meta">' + (r.members ? "👥 " + r.members + " عضو · " : "") + '🆔 <span style="direction:ltr;display:inline-block">' + esc(r.id) + '</span></div>' +
+        (r.already ? '<div class="meta">ℹ️ كانت محفوظة مسبقاً</div>' : '') +
+        '</div>';
+      toast(r.already ? "ℹ️ محفوظة مسبقاً" : "✅ أُضيفت المجموعة");
+    } else {
+      const r = await apiT("/api/fw/groups/add-bulk", { input: text, join, phoneNumber }, Math.max(90000, total * 25000));
+      const rows = (r.results || []).map(x => x.ok
+        ? '<div style="padding:5px 0;border-bottom:1px solid #eee">✅ <b>' + esc(x.name || x.id) + '</b> ' +
+          (x.joined ? '<span class="badge on">انضممت</span>' : '') +
+          (x.already ? '<span class="badge">مضافة مسبقاً</span>' : '') + '</div>'
+        : '<div style="padding:5px 0;border-bottom:1px solid #eee">❌ <span class="meta" style="direction:ltr;display:inline-block">' +
+          esc(String(x.input).slice(0, 40)) + '</span><div class="meta" style="color:#c00">' + esc(x.error || '') + '</div></div>'
+      ).join("");
+      if (out) out.innerHTML = '<div class="card prev"><div class="nm" style="margin-bottom:6px">✅ ' +
+        (r.added || 0) + ' جديدة · ' + (r.joined || 0) + ' انضمام · ' + (r.failed || 0) + ' فشلت</div>' + rows + '</div>';
+      toast("✅ " + (r.ok || 0) + "/" + (r.total || 0));
+    }
+    if (ta) ta.value = "";
+    await load();
+  } catch(e) {
+    if (out) out.innerHTML = '<div class="card prev"><div class="meta" style="color:#c00">❌ ' + esc(e.message) + '</div></div>';
+    toast("❌ " + (e.message || "تعذّرت الإضافة"));
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "➕ إضافة"; }
+  }
 }
 
 async function refreshGroups(btn){

@@ -258,6 +258,7 @@ function saveChats(chats) {
 // [CH-SEARCH v8.95.0] 🔎 بحث القنوات العامة + تخزين صورها
 import {
   searchChannels as _chSearch,
+  searchChannelsDeep as _chSearchDeep,   // [v8.98.7] بحث موسّع
   getChannelPage as _chPage,
   cacheChannelImage as _chCacheImage,
   readChannelImage as _chReadImage,
@@ -2246,6 +2247,302 @@ export async function webPreviewChannel(uid, input) {
  * لا يستطيع إضافة قناة برابطها إطلاقاً. الآن تحلّ الرابط بنفسها وتتحقق
  * من أن القناة موجودة فعلاً قبل الحفظ (لا قنوات وهمية).
  */
+// ═══════════════════════════════════════════════════════════════════════════
+// [v8.98.7] 👥 إضافة مجموعة عبر **رابط الدعوة** — لم تكن موجودة إطلاقاً.
+//
+// ما كان: المجموعات تُضاف فقط بـ«تحديث من واتساب» (fetchGroups)، أي التي
+// أنت عضو فيها. لا طريقة لإضافة مجموعة برابط خارجي.
+//
+// وهذا الكود يحلّ رابط chat.whatsapp.com إلى معرّف حقيقي عبر
+// `groupGetInviteInfo` ثم يتحقق أن الحساب عضو (أو يُنضم إن طُلب).
+//
+// روابط مدعومة:
+//   https://chat.whatsapp.com/ABC123def456
+//   https://chat.whatsapp.com/invite/ABC123def456
+//   chat.whatsapp.com/ABC123def456        (بلا https)
+//   ABC123def456                          (الكود وحده)
+//   <jid>@g.us                            (إضافة مباشرة بلا شبكة)
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** يستخرج كود الدعوة من أي شكل من أشكال رابط المجموعة. */
+export function _groupInviteCode(input) {
+  const raw = String(input == null ? "" : input).trim();
+  if (!raw) return null;
+  // JID مباشر
+  if (/^[\d-]{8,}@g\.us$/i.test(raw)) return { jid: raw, code: null };
+  // رابط كامل أو ناقص
+  const m = raw.match(/chat\.whatsapp\.com\/(?:invite\/)?([A-Za-z0-9]{10,40})/i)
+    || raw.match(/^([A-Za-z0-9]{18,40})$/);   // الكود وحده
+  return m ? { jid: null, code: m[1] } : null;
+}
+
+/** يستخرج عدة أكواد من نص فيه أكثر من رابط — سطراً بسطر أو بمسافات. */
+export function _extractInviteCodes(text) {
+  const raw = String(text || "");
+  const out = [];
+  const seen = new Set();
+  // كل ما يشبه رابط مجموعة أو كود دعوة طويل
+  const re = /(?:chat\.whatsapp\.com\/(?:invite\/)?([A-Za-z0-9]{10,40}))|(?:^|[\s,;])([A-Za-z0-9]{20,40})(?=$|[\s,;])/gi;
+  let m;
+  while ((m = re.exec(raw))) {
+    const code = m[1] || m[2];
+    if (code && !seen.has(code)) { seen.add(code); out.push(code); }
+  }
+  // JIDs مباشرة
+  const jre = /[\d-]{8,}@g\.us/gi;
+  while ((m = jre.exec(raw))) {
+    if (!seen.has(m[0])) { seen.add(m[0]); out.push(m[0]); }
+  }
+  return out;
+}
+
+/**
+ * [v8.98.7] ➕ إضافة مجموعة برابط دعوة.
+ * @param {string} uid
+ * @param {{ input?: string, phoneNumber?: string, join?: boolean }} opts
+ *        join=true يعني الانضمام تلقائياً إن لم يكن الحساب عضواً.
+ */
+// ═══════════════════════════════════════════════════════════════════════════
+// [v8.98.7] 📥 إضافة **عدة قنوات** بروابط متعددة دفعة واحدة.
+// المستخدم يلصق عدة روابط → نستخرجها → نضيف كل واحدة بالاسم والصورة.
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** يستخرج أكواد/روابط قنوات واتساب من نص حر. */
+export function _extractChannelLinks(text) {
+  const raw = String(text || "");
+  const out = [];
+  const seen = new Set();
+  const push = (v) => { const k = String(v).toLowerCase(); if (v && !seen.has(k)) { seen.add(k); out.push(v); } };
+
+  const reInvite = /(?:whatsapp\.com\/channel\/)([A-Za-z0-9_\-]{10,60})/gi;
+  let m;
+  while ((m = reInvite.exec(raw))) push("https://whatsapp.com/channel/" + m[1]);
+
+  const reJid = /[\d]{8,}@newsletter/gi;
+  while ((m = reJid.exec(raw))) push(m[0]);
+
+  // روابط whatschan.com/channel/<slug>
+  const reSlug = /whatschan\.com\/channel\/([^\s"'<>]+)/gi;
+  while ((m = reSlug.exec(raw))) push("https://whatschan.com/channel/" + m[1].replace(/\/+$/, "") + "/");
+
+  return out;
+}
+
+/**
+ * تضيف عدة قنوات من روابط متعددة. كل قناة تُحلّ عبر نفس منطق المعاينة،
+ * فتحصل على الاسم والصورة الحقيقيين (لا أرقام).
+ */
+export async function webAddChannelsBulk(uid, opts = {}) {
+  uid = String(uid);
+  const text = String(opts.input || opts.text || opts.links || "");
+  const links = _extractChannelLinks(text);
+  if (!links.length) throw new Error("لم أجد أي رابط قناة صالح — الصق روابط whatsapp.com/channel/…");
+
+  const results = [];
+  for (const link of links.slice(0, 50)) {
+    try {
+      const r = await webAddChannel(uid, {
+        input: link,
+        phoneNumber: opts.phoneNumber || null,
+        allowDuplicate: false,
+      });
+      results.push({ input: link, ok: true, id: r.id, name: r.name, added: r.added, already: r.already, warn: r.warn || null });
+    } catch (e) {
+      results.push({ input: link, ok: false, error: String(e?.message || e).slice(0, 160) });
+    }
+  }
+  const okCount = results.filter((x) => x.ok).length;
+  return {
+    total: results.length, ok: okCount, failed: results.length - okCount,
+    added: results.filter((x) => x.ok && x.added).length,
+    already: results.filter((x) => x.ok && x.already).length,
+    results,
+  };
+}
+
+export async function webAddGroupByInvite(uid, opts = {}) {
+  uid = String(uid);
+  const input = String(opts.input || opts.link || opts.url || "").trim();
+  if (!input) throw new Error("أرسل رابط الدعوة — مثال: https://chat.whatsapp.com/XXXXXXXXXXXX");
+
+  const parsed = _groupInviteCode(input);
+  if (!parsed) {
+    throw new Error("الرابط غير صالح — يجب أن يكون chat.whatsapp.com/<الكود> أو معرّفاً ينتهي بـ@g.us");
+  }
+
+  // ① اختيار السوكت
+  const numbers = getConnectedForwardNumbers(uid);
+  const wanted = opts.phoneNumber || numbers[0] || null;
+  let sock = null;
+  if (wanted) sock = _sockForNumber(wanted);
+  if (!_socketIsUsable(sock)) sock = _sockForUser(uid);
+  if (!_socketIsUsable(sock)) {
+    throw new Error("لا يوجد رقم واتساب متصل — اربط رقماً أولاً ثم أعد المحاولة");
+  }
+  const phoneNumber = _normalizePhone(opts.phoneNumber || _ownNumberOfSock(sock) || numbers[0] || "");
+  if (!phoneNumber) throw new Error("تعذّر تحديد رقم واتساب لهذه المجموعة");
+
+  // ② حلّ الرابط
+  let jid = parsed.jid || null;
+  let name = null, members = 0, joined = false, inviteCode = parsed.code || null;
+
+  if (!jid) {
+    if (typeof sock.groupGetInviteInfo !== "function") {
+      throw new Error("هذا العميل لا يدعم قراءة روابط المجموعات");
+    }
+    let info = null;
+    try {
+      info = await Promise.race([
+        sock.groupGetInviteInfo(inviteCode),
+        new Promise((_, rej) => setTimeout(() => rej(new Error("TIMEOUT")), 20000)),
+      ]);
+    } catch (e) {
+      const msg = String(e?.message || e);
+      if (/TIMEOUT/.test(msg)) throw new Error("واتساب لم يستجب لقراءة رابط المجموعة — أعد المحاولة");
+      if (/not-authorized|401|forbidden|403/i.test(msg)) {
+        throw new Error("الرابط غير صالح أو انتهت صلاحيته — اطلب رابطاً جديداً من المشرف");
+      }
+      if (/item-not-found|404|gone|410/i.test(msg)) {
+        throw new Error("المجموعة لم تعد موجودة أو الرابط أُلغي");
+      }
+      throw new Error("تعذّر قراءة رابط المجموعة: " + msg.slice(0, 120));
+    }
+    if (!info?.id) throw new Error("لم أتعرّف على المجموعة من هذا الرابط");
+    jid = info.id;
+    name = typeof info.subject === "string" ? info.subject.trim() : null;
+    members = Number(info.size) || 0;
+  }
+
+  // ③ هل الحساب عضو؟ إن لم يكن: ننضم (when join !== false)
+  let membership = "unknown";
+  try {
+    if (typeof sock.groupMetadata === "function") {
+      const meta = await Promise.race([
+        sock.groupMetadata(jid),
+        new Promise((_, rej) => setTimeout(() => rej(new Error("TIMEOUT")), 15000)),
+      ]);
+      membership = "member";
+      if (!name && meta?.subject) name = String(meta.subject).trim();
+      if (!members && meta?.participants) members = meta.participants.length;
+    }
+  } catch (e) {
+    membership = "not-member";
+  }
+
+  if (membership === "not-member") {
+    if (opts.join === false) {
+      throw new Error("أنت لست عضواً في هذه المجموعة — فعّل «الانضمام» أو انضم من التطبيق أولاً");
+    }
+    if (typeof sock.groupAcceptInvite !== "function") {
+      throw new Error("هذا العميل لا يدعم الانضمام — انضم من التطبيق ثم أعد الإضافة");
+    }
+    try {
+      const res = await Promise.race([
+        sock.groupAcceptInvite(inviteCode),
+        new Promise((_, rej) => setTimeout(() => rej(new Error("TIMEOUT")), 25000)),
+      ]);
+      jid = (typeof res === "string" && res.includes("@g.us")) ? res : jid;
+      joined = true;
+      membership = "member";
+      // نجلب الاسم بعد الانضمام
+      try {
+        const meta2 = await Promise.race([
+          sock.groupMetadata(jid),
+          new Promise((_, rej) => setTimeout(() => rej(new Error("TIMEOUT")), 12000)),
+        ]);
+        if (!name && meta2?.subject) name = String(meta2.subject).trim();
+        if (meta2?.participants) members = meta2.participants.length;
+      } catch { }
+    } catch (e) {
+      const msg = String(e?.message || e);
+      if (/TIMEOUT/.test(msg)) throw new Error("انتهت مهلة الانضمام — أعد المحاولة");
+      if (/conflict|409/i.test(msg)) {
+        // 409 غالباً يعني أنك عضو بالفعل
+        joined = true; membership = "member";
+      } else if (/full|exceeded/i.test(msg)) {
+        throw new Error("المجموعة ممتلئة — لا يمكن الانضمام");
+      } else if (/forbidden|403|not-authorized/i.test(msg)) {
+        throw new Error("الانضمام مرفوض — قد تحتاج موافقة المشرف");
+      } else {
+        throw new Error("تعذّر الانضمام: " + msg.slice(0, 120));
+      }
+    }
+  }
+
+  if (!jid || !String(jid).endsWith("@g.us")) {
+    throw new Error("لم أستطع تحديد معرّف المجموعة");
+  }
+
+  // ④ الحفظ في قائمة التحويل
+  const chats = loadChats();
+  const existing = chats.groups.find(
+    (g) => String(g.id) === String(jid) && String(g.ownerUid) === uid
+  );
+  const displayName = !_isBadChannelName(name) ? name : (name || jid.split("@")[0]);
+
+  if (existing) {
+    let touched = false;
+    if (_isBadChannelName(existing.name) && !_isBadChannelName(displayName)) { existing.name = displayName; touched = true; }
+    if (members && !existing.members) { existing.members = members; touched = true; }
+    if (!existing.phoneNumber && phoneNumber) { existing.phoneNumber = phoneNumber; touched = true; }
+    if (touched) saveChats(chats);
+    return {
+      added: false, already: true, joined, id: jid, name: existing.name,
+      members: existing.members || members, membership,
+      message: "هذه المجموعة محفوظة بالفعل" + (joined ? " (تم الانضمام)" : ""),
+    };
+  }
+
+  chats.groups.push({
+    id: jid,
+    name: displayName,
+    members: members || 0,
+    ownerUid: uid,
+    phoneNumber,
+    inviteCode: inviteCode || undefined,
+    addedVia: "invite",
+    addedAt: Date.now(),
+  });
+  saveChats(chats);
+
+  return {
+    added: true, already: false, joined, id: jid, name: displayName,
+    members, membership, phoneNumber,
+    message: joined
+      ? "تم الانضمام إلى المجموعة وإضافتها لقائمة التحويل"
+      : "أُضيفت المجموعة إلى قائمة التحويل",
+  };
+}
+
+/**
+ * [v8.98.7] 📥 إضافة **عدة مجموعات** بروابط دفعة واحدة.
+ * يقبل نصاً فيه عدة روابط (سطراً بسطر أو متجاورة).
+ */
+export async function webAddGroupsBulk(uid, opts = {}) {
+  uid = String(uid);
+  const text = String(opts.input || opts.text || opts.links || "");
+  const codes = _extractInviteCodes(text);
+  if (!codes.length) throw new Error("لم أجد أي رابط مجموعة صالح في النص");
+  const results = [];
+  for (const code of codes.slice(0, 50)) {           // حد أقصى 50 في الطلب
+    const input = code.includes("@g.us") ? code : ("https://chat.whatsapp.com/" + code);
+    try {
+      const r = await webAddGroupByInvite(uid, { ...opts, input });
+      results.push({ input: code, ok: true, ...r });
+    } catch (e) {
+      results.push({ input: code, ok: false, error: String(e?.message || e).slice(0, 160) });
+    }
+  }
+  const okCount = results.filter((x) => x.ok).length;
+  return {
+    total: results.length, ok: okCount, failed: results.length - okCount,
+    added: results.filter((x) => x.ok && x.added).length,
+    already: results.filter((x) => x.ok && x.already).length,
+    joined: results.filter((x) => x.ok && x.joined).length,
+    results,
+  };
+}
+
 export async function webAddChannel(uid, ch) {
   uid = String(uid);
   const input = String(ch?.input || ch?.id || "").trim();
@@ -2426,23 +2723,64 @@ export async function refreshUserChannelMetadata(uid) {
  * [CH-SEARCH v8.95.0] 🔎 بحث القنوات العامة عبر whatschan.com.
  * نُعلّم القنوات المضافة مسبقاً بـ `already` حتى لا يضيفها المستخدم مرتين.
  */
-export async function webSearchChannels(uid, query) {
+export async function webSearchChannels(uid, query, opts = {}) {
   uid = String(uid);
+  const page = Math.max(0, Number(opts.page) || 0);
+  const limit = Math.min(200, Math.max(10, Number(opts.limit) || 60));
+  const deep = opts.deep !== false;
+
+  // ── [v8.98.7] 🔴 ثلاث مشاكل كانت هنا ─────────────────────────────────────
+  // ① `_chSearch` = searchChannels بحد 40 نتيجة، بينما whatschan يُرجع 48-60
+  //    ⇒ كنا نقتطع نتائج موجودة فعلاً في الصفحة الواحدة.
+  // ② لا ترقيم صفحات على whatschan إطلاقاً (تحققنا من HTML) ⇒ «المزيد» لا يمكن
+  //    أن يكون ?page=N. البديل: مصادر إضافية (تصنيفات مطابقة) تُدمج بلا تكرار.
+  // ③ لا إشارة `hasMore` ⇒ الواجهة لا تعرف إن كان هناك المزيد.
+  //
+  // الآن: `searchChannelsDeep` يجمع البحث + التصنيفات، ويُعيد hasMore صريحاً.
   let results = [];
+  let sources = {};
+  let categoriesUsed = [];
   try {
-    results = await _chSearch(query);
+    if (deep) {
+      const r = await _chSearchDeep(query, { deep: true, limit: 200 });
+      results = r.results || [];
+      sources = r.sources || {};
+      categoriesUsed = r.categoriesUsed || [];
+    } else {
+      results = await _chSearch(query);
+      sources = { search: results.length };
+    }
   } catch (e) {
     throw new Error(e?.message || "تعذّر البحث في القنوات الآن");
   }
+
   const mine = new Set(userChannels(uid).map((c) => String(c.id).toLowerCase()));
   const mineSlugs = new Set(userChannels(uid).map((c) => String(c.slug || "").toLowerCase()).filter(Boolean));
+
+  // تثبيت الترتيب: ما ليس مضافاً أولاً (أنفع للمستخدم)
+  const decorated = results.map((r) => ({
+    ...r,
+    already: mineSlugs.has(String(r.slug || "").toLowerCase()),
+  }));
+  decorated.sort((a, b) => Number(a.already) - Number(b.already));
+
+  // ④ تقسيم الصفحات على النتائج المدمجة (لأن المصدر لا يدعم الترقيم)
+  const total = decorated.length;
+  const start = page * limit;
+  const slice = decorated.slice(start, start + limit);
+  const hasMore = start + slice.length < total;
+
   return {
     query: String(query || "").trim(),
-    count: results.length,
-    results: results.map((r) => ({
-      ...r,
-      already: mineSlugs.has(String(r.slug || "").toLowerCase()),
-    })),
+    count: slice.length,
+    total,
+    page,
+    limit,
+    hasMore,
+    nextPage: hasMore ? page + 1 : null,
+    sources,
+    categoriesUsed,
+    results: slice,
     mineCount: mine.size,
     numbers: getConnectedForwardNumbers(uid).map((n) => (String(n).startsWith("+") ? String(n) : "+" + String(n))),
   };
