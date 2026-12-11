@@ -6,9 +6,21 @@ export function setMessageProcessingPaused(userId, paused) {
   if (paused) pausedUsers.add(key); else pausedUsers.delete(key);
 }
 export function isMessageProcessingPaused(userId) { return pausedUsers.has(String(userId)); }
-export function setMessageCutoff(userId, at = Date.now()) {
+/**
+ * يضبط نقطة القطع.
+ * @param {object} [opts]
+ * @param {boolean} [opts.force=false] — إن كان true يُستبدل القطع القديم بدل Math.max
+ *
+ * ═══ [v8.98.9] 🔴 لماذا force؟ ═══
+ * كان Math.max دائماً ⇒ إن حُفظ قطع قديم (مثلاً قبل 20 ساعة) فإن أي قطع
+ * أحدث **لا يستطيع تجاوزه**، فتبقى نقطة القطع في الماضي البعيد ويُسقط كل
+ * رسالة جديدة عمرها أكبر من فرق بسيط. الإصلاح: من يريد تصفير/تحديثاً
+ * قاطعاً يمرّر { force: true }.
+ */
+export function setMessageCutoff(userId, at = Date.now(), opts = {}) {
   const key = String(userId);
-  const cutoff = Math.max(cutoffs.get(key) || 0, Number(at) || 0);
+  const v = Number(at) || 0;
+  const cutoff = opts && opts.force ? v : Math.max(cutoffs.get(key) || 0, v);
   cutoffs.set(key, cutoff);
   return cutoff;
 }

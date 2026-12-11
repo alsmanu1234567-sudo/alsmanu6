@@ -471,6 +471,16 @@ function _routeMessage(sock, userId, msg, type, isNewsletter, applyForward, main
   const jid = msg.key?.remoteJid || "";
   noteIncoming(userId);
   if (!jid || !isMessageAfterCutoff(userId, msg)) {
+    // ═══ [v8.98.9] 🔴 أثر تشخيصي — كان الإسقاط صامتاً تماماً ═══
+    // «البوت متصل ولا يقرأ» كان سببه هذا السطر: رسالة تُسقط بلا خطأ ولا سجل.
+    // الآن نكتب كل إسقاط على stderr مع السبب (قطع/توقف) والعمر — فيظهر فوراً.
+    try {
+      const _d = getProcessingDiagnostics(userId);
+      const _ts = Number(msg?.messageTimestamp) || 0;
+      const _ageSec = _ts ? Math.round(Date.now() / 1000 - _ts) : -1;
+      if (!jid) process.stderr.write("[MSG-DROP] لا معرّف محادثة\n");
+      else process.stderr.write("[MSG-DROP] paused=" + _d.paused + " cutoff=" + (_d.cutoff ? new Date(_d.cutoff).toISOString() : "0") + " msgTs=" + (_ts ? new Date(_ts * 1000).toISOString() : "0") + " ageSec=" + _ageSec + " drops(paused=" + _d.pausedDrops + ",stale=" + _d.staleDrops + ")\n");
+    } catch { }
     return;
   }
 
@@ -527,7 +537,10 @@ function _routeMessage(sock, userId, msg, type, isNewsletter, applyForward, main
 // ── معالجة رسالة واحدة ───────────────────────────────────────────
 
 async function _processMsg(sock, userId, msg, applyForward, mainHandler) {
-  if (!isMessageAfterCutoff(userId, msg)) return;
+  if (!isMessageAfterCutoff(userId, msg)) {
+    try { const _d = getProcessingDiagnostics(userId); process.stderr.write("[MSG-DROP] (process) paused=" + _d.paused + " cutoff=" + (_d.cutoff || 0) + "\n"); } catch { }
+    return;
+  }
   const generation = getMessageCutoff(userId);
   const guardedSock = guardMessageSocket(sock, userId, msg, generation);
   try { await applyForward(guardedSock, msg); }

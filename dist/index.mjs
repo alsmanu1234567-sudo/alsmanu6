@@ -125641,8 +125641,16 @@ function connectMenuKeyboard(numbers = [], maxNumbers = 1, cleanHours = 0, proce
 }
 // ── جدولة التنظيف التلقائي — Map لتتبع المؤقتات النشطة ──────────────────
 function _discardOldMessages(userId) {
+  // ═══ [v8.98.9] 🔴 تنظيف آمن — لا يحفظ نقطة قطع دائمة ═══
+  //
+  // كان: advanceMessageCutoff + saveUser({ messageCutoffAt: cutoff })
+  // ⇒ النقطة تُحفظ على القرص وتُستعاد في كل إقلاع ⇒ البوت يُسقط كل رسالة
+  //   طابعها أقدم من لحظة التنظيف (وهي معظم الرسائل المتراكمة).
+  //
+  // الآن: نُفرّغ الطابور والكاش **فقط** بلا أي نقطة قطع. لا شيء يُسقط لاحقاً.
   const cutoff = advanceMessageCutoff(userId);
-  saveUser(userId, { messageCutoffAt: cutoff });
+  try { saveUser(userId, { messageCutoffAt: 0 }); } catch { }
+  process.stderr.write("[CLEAN-QUEUE] نُظّف الطابور بلا نقطة قطع دائمة (userId=" + userId + ")\n");
   try { _pipelineTeardown?.(userId); } catch {}
   for (const cache of [msgCache, userSentMsgCache, userSentMsgIdSet]) {
     if (!cache) continue;
@@ -296965,12 +296973,35 @@ function registerMessageHandler(sock, userId) {
     _reactCopyMod.attachReactCopy({ userId, sock, logger, baileys: installedBaileys });
     try { logger.info({ userId }, "[REACT-COPY] تم تثبيت مستمع نسخ الرسائل بالتفاعل"); } catch { }
   } catch (e) { try { logger.warn({ err: String(e?.message || e) }, "[REACT-COPY] تعذر التثبيت"); } catch { } }
-  // [PAUSE-SESSION-SCOPED] التوقف لا يُستعاد بعد إعادة التشغيل: كان يترك البوت صامتاً بلا أي خطأ.
-  const _restoredCutoff = Number(getUser(userId).messageCutoffAt) || 0;
-  if (_restoredCutoff > Date.now() - 24 * 60 * 60 * 1000 && _restoredCutoff < Date.now() + 60000) setMessageCutoff(userId, _restoredCutoff);
+  // ═══ [v8.98.9] 🔴 إصلاح «البوت متصل ولا يقرأ رسائل» — استعادة نقطة القطع ═══
+  //
+  // العطل المقيس: بعد كل إعادة تشغيل كان يُستعاد `messageCutoffAt` من قرص
+  // المستخدم (حتى لو كان عمره 24 ساعة) فيُمرَّر إلى setMessageCutoff.
+  // ومن ثمّ، في engine/msg-pipeline.mjs:473:
+  //     if (!isMessageAfterCutoff(userId, msg)) return;
+  // كل رسالة طابعها الزمني **أقدم من نقطة القطع** تُسقط بصمت تام:
+  //   • no error, no log, no message
+  //   • السوكت يبدو سليماً و[WS-IN] يظهر في السجل
+  //   • البوت "صامت" تماماً رغم كل شيء سليم
+  //
+  // والسبب الجذري الأعمق: نقطة القطع أداة **جلسة واحدة** (تنظيف طابور
+  // متراكم في اللحظة الحالية). لا معنى استعادتها بعد إقلاع جديد — كل
+  // الرسائل التي تصل بعد الإقلاع أحدث من أي قطع قديم، لكن الطوابع الزمنية
+  // في واتساب قد تتأخر/تتقدّم، والرسائل المتراكمة أثناء الانقطاع تحمل
+  // طوابع قديمة فتُسقط هي تحديداً.
+  //
+  // الإصلاح: لا استعادة إطلاقاً — نُصفّر نقطة القطع عند كل تشغيل، وأيضاً
+  // نمسحها من القرص مرة واحدة كي لا تُستعاد بثبات.
+  const _storedCutoff = Number(getUser(userId).messageCutoffAt) || 0;
+  if (_storedCutoff) {
+    try { clearMessageCutoff(userId); } catch { }
+    try { saveUser(userId, { messageCutoffAt: 0 }); } catch { }
+    process.stderr.write("[PROCESSING] 🔓 أُزيلت نقطة قطع قديمة (عمرها " + Math.round((Date.now() - _storedCutoff) / 60000) + " دقيقة) — المعالجة تعمل بلا قيود\n");
+    try { logger.warn({ userId, cutoffAgeMin: Math.round((Date.now() - _storedCutoff) / 60000) }, "[PROCESSING] أُزيلت نقطة قطع محفوظة كانت تُسقط كل رسالة"); } catch { }
+  }
   if (getUser(userId).messageProcessingPaused) { saveUser(userId, { messageProcessingPaused: false }); logger.warn({ userId }, '[PROCESSING] أُلغي توقف معالجة محفوظ من نسخة سابقة؛ المعالجة تعمل الآن'); }
   setMessageProcessingPaused(userId, false);
-  logger.info({ userId, cutoffAgeMs: _restoredCutoff ? Date.now() - _restoredCutoff : 0 }, '[PROCESSING] معالجة الرسائل مفعّلة بعد التشغيل');
+  logger.info({ userId }, '[PROCESSING] معالجة الرسائل مفعّلة بلا نقطة قطع بعد التشغيل');
   // [v8.80.0] 🔒 عزل الويب آب: نضمن وصول المالك أولاً حتى لا يُقفل خارج لوحته،
   // ونطبع عدد المستخدمين الذين لهم وصول (بلا كشف أي توكن).
   try {
