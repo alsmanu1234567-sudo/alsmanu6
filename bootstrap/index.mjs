@@ -28,6 +28,7 @@ import {
   prepareExternalNodeModules,
   prepareExternalSessionStorage,
   prepareExternalDataStorage,
+  ensureExternalPersistDirs,
 } from "./external-deps.mjs";
 
 const BASE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -248,6 +249,19 @@ async function main() {
     ok(`بيانات البوت (bot-data) محفوظة خارج المشروع: ${dataStorage.externalData}`);
   } catch (error) {
     wrn(`تعذر نقل bot-data للخارج (سيبقى داخل المشروع): ${error.message}`);
+  }
+  // ═══ [FULL-PERSIST] كل مجلدات البيانات خارج المشروع ═══
+  // المُشغّل (/home/container/index.js) يمسح alsmanu6 بالكامل قبل كل تشغيل
+  // ثم يستخرج نسخة GitHub. أي مجلد بيانات داخل المشروع = يُمحى كل إقلاع.
+  // هذه الدالة تُخرج: channel-images · auto-reply-media · site-projects
+  // · member-manager · developer-media · backups … بلا حذف أي محتوى.
+  try {
+    const fp = ensureExternalPersistDirs(BASE_DIR, EXTERNAL_DEPS_DIR);
+    if (fp.moved.length) ok(`[FULL-PERSIST] نُقلت للخارج: ${fp.moved.join(", ")}`);
+    if (fp.linked.length) ok(`[FULL-PERSIST] مربوطة للخارج: ${fp.linked.join(", ")}`);
+    if (fp.skipped.length) wrn(`[FULL-PERSIST] تعذّر: ${fp.skipped.join(", ")}`);
+  } catch (error) {
+    wrn(`[FULL-PERSIST] فشل جزئي (البيانات الأساسية سليمة): ${error.message}`);
   }
   runAllChecks({ minNode: 18, minRAM: 150 });
   loadConfig(BASE_DIR);

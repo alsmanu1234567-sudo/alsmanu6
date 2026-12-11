@@ -294,3 +294,98 @@ export function prepareExternalDataStorage(baseDir, externalDir = getExternalDep
   }
   return { externalData, projectData };
 }
+
+/**
+ * ═══ [FULL-PERSIST v8.98.9] 🔴 لماذا هذه الدالة؟ ═══
+ *
+ * القياس على السيرفر (11 ديسمبر 2026):
+ *   المُشغّل /home/container/index.js يفعل قبل كل تشغيل:
+ *       fs.rmSync("/home/container/alsmanu6", { recursive: true, force: true });
+ *       extractZip(نسخة GitHub) → alsmanu6
+ *   ⇒ كل ما **داخل** المجلد يُمحى: الكود، وكل مجلد لم يُخرَج برابط رمزي.
+ *
+ * الوضع قبل هذا الإصلاح:
+ *   ✅ bot-data     → /home/container/bol/bot-data     (عبر SMART-PATHS)
+ *   ✅ wa-sessions  → /home/container/bol/wa-sessions  (عبر SESSIONS-FALLBACK)
+ *   ✅ node_modules → /home/container/bol/node_modules
+ *   ❌ channel-images · auto-reply-media · site-projects · member-manager
+ *      · developer-media · backups … تبقى **داخل** المستودع ⇒ تُمحى كل إقلاع.
+ *
+ * الآن: كل مجلد بيانات معروف يُنقل مرة واحدة إلى bol/<name> ثم يُربط رمزياً.
+ * لا حذف لأي محتوى: النقل يحدث فقط إن كان الهدف الخارجي غير موجود.
+ * وإن كان الرابط موجوداً ويشير لمسار مختلف نُصحّحه (مثل SMART-PATHS).
+ */
+export const PERSIST_DIRS = [
+  "bot-data",
+  "wa-sessions",
+  "channel-images",
+  "auto-reply-media",
+  "site-projects",
+  "member-manager",
+  "developer-media",
+  "backups",
+  "data-backups",
+];
+
+export function ensureExternalPersistDirs(baseDir, externalDir = getExternalDepsDir(baseDir)) {
+  const projectRoot = resolve(baseDir);
+  const externalRoot = resolve(externalDir);
+  const moved = [];
+  const linked = [];
+  const skipped = [];
+
+  try { mkdirSync(externalRoot, { recursive: true }); } catch { return { moved, linked, skipped }; }
+
+  for (const name of PERSIST_DIRS) {
+    const projectPath = join(projectRoot, name);
+    const externalPath = join(externalRoot, name);
+
+    let pInfo = lstatOrNull(projectPath);
+    const eInfo = lstatOrNull(externalPath);
+
+    // مجلد داخلي حقيقي ⇒ انقله للخارج (بلا حذف)
+    if (pInfo && !pInfo.isSymbolicLink() && pInfo.isDirectory()) {
+      if (!eInfo) {
+        try { renameSync(projectPath, externalPath); moved.push(name); } catch {
+          try { cpSync(projectPath, externalPath, { recursive: true, force: false, errorOnExist: false }); moved.push(name + "(copy)"); } catch { skipped.push(name); continue; }
+        }
+      } else {
+        // يوجد في المكانين ⇒ ندمج بلا استبدال ثم نُزيل الداخلي بعد النجاح
+        try {
+          cpSync(projectPath, externalPath, { recursive: true, force: false, errorOnExist: false });
+          moved.push(name + "(merge)");
+        } catch { skipped.push(name); continue; }
+      }
+      try { rmSync(projectPath, { recursive: true, force: true }); } catch { skipped.push(name); continue; }
+      pInfo = null;
+    }
+
+    // رابط موجود؟ تحقّق من وجهته
+    if (pInfo?.isSymbolicLink()) {
+      let target = null;
+      try { target = resolve(dirname(projectPath), readlinkSync(projectPath)); } catch { }
+      if (target === externalPath) continue;
+      try { rmSync(projectPath, { force: true }); } catch { }
+    }
+
+    // أنشئ الهدف ثم اربطه
+    if (!lstatOrNull(externalPath)) {
+      try { mkdirSync(externalPath, { recursive: true, mode: 0o700 }); } catch { skipped.push(name); continue; }
+    }
+    try {
+      symlinkSync(externalPath, projectPath, process.platform === "win32" ? "junction" : "dir");
+      linked.push(name);
+    } catch { skipped.push(name); }
+  }
+
+  if (moved.length || linked.length) {
+    try {
+      process.stderr.write(
+        "[FULL-PERSIST] 🔗 " + (linked.length ? linked.join(",") : "-") +
+        (moved.length ? " | نُقلت: " + moved.join(",") : "") +
+        (skipped.length ? " | تعذّر: " + skipped.join(",") : "") + "\n"
+      );
+    } catch { }
+  }
+  return { moved, linked, skipped };
+}
