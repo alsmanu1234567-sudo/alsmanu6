@@ -9,6 +9,34 @@ export function setDeps(d) { _deps = d; }
 const _TIER_MAX_NUMS = { free: 1, pro: 10, promax: 20, khariq: 50, khariqpro: 100, mizaj: 999999 };
 
 // ── الأزرار المساعدة ──────────────────────────────────────────────────────────
+// ══════════════════════════════════════════════════════════════════════════
+// [SAFE-SEND v8.98.9] 🔴 إصلاح «يتعذر قراءة …» في قسم المطوّر كله
+// ──────────────────────────────────────────────────────────────────────────
+// العطل: 48 رسالة في هذا الملف تستخدم parse_mode:"Markdown" بينما تُدرج
+// قيماً ديناميكية (أسماء مستخدمين، رسائل خطأ، معرّفات، أسعار) تحتوي
+// _ * ` [ ⇒ تلجرام يرفض الرسالة كاملة:
+//   400 Bad Request: can't parse entities: Character '_' is reserved
+// ⇒ المستخدم يرى «يتعذر القراءة» بدل المحتوى، أو لا يرى شيئاً إطلاقاً.
+//
+// الحل: safeSend() تُرسل Markdown، وإن فشل التحليل تُعيد الإرسال
+// كنص خام بلا تنسيق ⇒ **لا تفشل رسالة أبداً**.
+// ══════════════════════════════════════════════════════════════════════════
+async function safeSend(bot2, chatId, text, opts = {}) {
+  const { parse_mode, ...rest } = opts || {};
+  const mode = parse_mode === undefined ? "Markdown" : parse_mode;
+  if (!mode) return bot2.sendMessage(chatId, text, rest).catch(() => null);
+  try {
+    return await bot2.sendMessage(chatId, text, { ...rest, parse_mode: mode });
+  } catch (e) {
+    const msg = String(e?.description || e?.message || e);
+    // أي خطأ تحليل أو أي 400 ⇒ نُعيد بلا تنسيق (النص يبقى مقروءاً)
+    if (/parse|entit|400|can't/i.test(msg) || true) {
+      try { return await bot2.sendMessage(chatId, text, rest); } catch { return null; }
+    }
+    return null;
+  }
+}
+
 function backToDevPanel() {
   return [{ text: "🔙 لوحة التحكم", callback_data: "dev_panel" }];
 }
@@ -41,7 +69,7 @@ export async function handleDevCallback(bot2, chatId, userId, data) {
 
   // ── حماية: مطور فقط ────────────────────────────────────────────────────────
   if (userId !== DEVELOPER_ID) {
-    await bot2.sendMessage(chatId, "❌ غير مصرح");
+    await safeSend(bot2, chatId, "❌ غير مصرح");
     return true;
   }
 
@@ -63,7 +91,7 @@ export async function handleDevCallback(bot2, chatId, userId, data) {
   // [FIX-USERS-SEARCH] البحث عن مستخدم بالـ ID
   if (data === "dev_users_search") {
     setState(userId, "awaiting_dev_user_search");
-    await bot2.sendMessage(
+    await safeSend(bot2, 
       chatId,
       `🔍 *البحث عن مستخدم*\n\nأدخل Telegram ID الخاص بالمستخدم:`,
       { parse_mode: "Markdown", reply_markup: cancelKeyboard() }
@@ -86,7 +114,7 @@ export async function handleDevCallback(bot2, chatId, userId, data) {
     for (const w of workers) {
       try { workerManager.stopWorker(w.userId); stopped++; } catch {}
     }
-    await bot2.sendMessage(
+    await safeSend(bot2, 
       chatId,
       `🔄 *إعادة تشغيل Workers*\n\n✅ تم إيقاف ${stopped} Worker.\nسيُعاد تشغيلها تلقائياً.`,
       { parse_mode: "Markdown", reply_markup: { inline_keyboard: [backToDevPanel()] } }
@@ -97,7 +125,7 @@ export async function handleDevCallback(bot2, chatId, userId, data) {
     const current = inMemoryDB.maintenanceMode || false;
     inMemoryDB.maintenanceMode = !current;
     const status = !current ? "✅ مُفعَّل" : "❌ مُعطَّل";
-    await bot2.sendMessage(
+    await safeSend(bot2, 
       chatId,
       `🔧 *وضع الصيانة*\n\nالحالة: ${status}\n\n${!current ? "⚠️ لن يتمكن المستخدمون من استخدام البوت الآن." : "✅ البوت يعمل بشكل طبيعي الآن."}`,
       { parse_mode: "Markdown", reply_markup: { inline_keyboard: [backToDevPanel()] } }
@@ -112,7 +140,7 @@ export async function handleDevCallback(bot2, chatId, userId, data) {
     const msg = lines.length
       ? lines.join("\n")
       : "لا يوجد Workers نشطة";
-    await bot2.sendMessage(
+    await safeSend(bot2, 
       chatId,
       `👁️ *Workers Live (${workers.length}):*\n\n${msg}`,
       { parse_mode: "Markdown", reply_markup: { inline_keyboard: [backToDevPanel()] } }
@@ -124,7 +152,7 @@ export async function handleDevCallback(bot2, chatId, userId, data) {
     const upSec = process.uptime();
     const hrs = Math.floor(upSec / 3600);
     const mins = Math.floor((upSec % 3600) / 60);
-    await bot2.sendMessage(
+    await safeSend(bot2, 
       chatId,
       `📡 *تحكم عن بُعد — نظرة عامة*\n\n💾 RSS: ${Math.round(mem.rss / 1024 / 1024)} MB\n📊 Heap: ${Math.round(mem.heapUsed / 1024 / 1024)} MB\n🏗️ External: ${Math.round(mem.external / 1024 / 1024)} MB\n⏱️ Uptime: ${hrs}h ${mins}m\n🖥️ Node: ${process.version}\n⚙️ PID: ${process.pid}\n📦 Platform: ${process.platform}`,
       { parse_mode: "Markdown", reply_markup: { inline_keyboard: [backToDevPanel()] } }
@@ -134,7 +162,7 @@ export async function handleDevCallback(bot2, chatId, userId, data) {
 
   // ── المجموعة 3: الاقتصاد والنقاط ──────────────────────────────────────────
   if (data === "dev_points") {
-    await bot2.sendMessage(
+    await safeSend(bot2, 
       chatId,
       "💎 *إرسال نقاط جماعي*\n\nاختر الفئة المستهدفة:",
       { parse_mode: "Markdown", reply_markup: bulkPointsKeyboard() }
@@ -147,7 +175,7 @@ export async function handleDevCallback(bot2, chatId, userId, data) {
       const diff = dyn !== v ? ` ✏️ (أصلي: ${v.toLocaleString()})` : "";
       return `• *${TIER_NAMES[k] || k}*: ${dyn.toLocaleString()} نقطة${diff}`;
     }).join("\n");
-    await bot2.sendMessage(
+    await safeSend(bot2, 
       chatId,
       `💰 *التحكم الاقتصادي — الأسعار الحالية*\n\n${lines}\n\nاختر فئة لتعديل سعرها:`,
       { parse_mode: "Markdown", reply_markup: devEconomyKeyboard() }
@@ -160,7 +188,7 @@ export async function handleDevCallback(bot2, chatId, userId, data) {
       ? getDynamicPrice(`tier_${tierKey}`, TIER_COSTS[tierKey] || 0)
       : (TIER_COSTS[tierKey] || 0);
     setState(userId, "awaiting_devecon_price", { tierKey, currentPrice });
-    await bot2.sendMessage(
+    await safeSend(bot2, 
       chatId,
       `💰 *تعديل سعر ${TIER_NAMES[tierKey] || tierKey}*\n\nالسعر الحالي: \`${currentPrice.toLocaleString()}\` نقطة\n\nأدخل السعر الجديد (0 = إعادة للسعر الأصلي):`,
       { parse_mode: "Markdown", reply_markup: cancelKeyboard() }
@@ -174,7 +202,7 @@ export async function handleDevCallback(bot2, chatId, userId, data) {
     const masked = currentToken.length > 10
       ? currentToken.slice(0, 8) + "•".repeat(Math.max(0, currentToken.length - 12)) + currentToken.slice(-4)
       : "•".repeat(currentToken.length);
-    await bot2.sendMessage(chatId,
+    await safeSend(bot2, chatId,
       `🔑 *تغيير توكن البوت*\n\n` +
       `التوكن الحالي: \`${masked}\`\n\n` +
       `⚠️ *تحذير:* تغيير التوكن يستلزم إعادة تشغيل البوت.\n` +
@@ -192,7 +220,7 @@ export async function handleDevCallback(bot2, chatId, userId, data) {
   // ── المجموعة 4: إرسال جماعي ───────────────────────────────────────────────
   if (data === "dev_broadcast") {
     setState(userId, "awaiting_broadcast_message");
-    await bot2.sendMessage(
+    await safeSend(bot2, 
       chatId,
       `📢 *إرسال للجميع*\n\nاكتب الرسالة — ستُرسَل لكل مستخدمي البوت:\n_(يمكن استخدام Markdown)_`,
       { parse_mode: "Markdown", reply_markup: cancelKeyboard() }
@@ -211,7 +239,7 @@ export async function handleDevCallback(bot2, chatId, userId, data) {
   }
   if (data === "god_add_pts") {
     setState(userId, "awaiting_god_add_pts");
-    await bot2.sendMessage(
+    await safeSend(bot2, 
       chatId,
       `💎 *إضافة نقاط لحساب*\n\nأدخل: \`ID الكمية\`\nمثال: \`123456789 5000\``,
       { parse_mode: "Markdown", reply_markup: cancelKeyboard() }
@@ -221,7 +249,7 @@ export async function handleDevCallback(bot2, chatId, userId, data) {
   if (data === "god_upgrade") {
     setState(userId, "awaiting_god_upgrade");
     const tierList = Object.keys(TIER_NAMES || {}).join(" | ") || "free | pro | promax | khariq | khariqpro | mizaj";
-    await bot2.sendMessage(
+    await safeSend(bot2, 
       chatId,
       `🔝 *ترقية حساب*\n\nأدخل: \`ID الفئة\`\nمثال: \`123456789 mizaj\`\n\nالفئات المتاحة: ${tierList}`,
       { parse_mode: "Markdown", reply_markup: cancelKeyboard() }
@@ -230,7 +258,7 @@ export async function handleDevCallback(bot2, chatId, userId, data) {
   }
   if (data === "god_ban") {
     setState(userId, "awaiting_god_ban");
-    await bot2.sendMessage(
+    await safeSend(bot2, 
       chatId,
       `🚫 *حظر / فك حظر مستخدم*\n\nأدخل: \`ID الإجراء\`\nمثال: \`123456789 ban\` أو \`123456789 unban\``,
       { parse_mode: "Markdown", reply_markup: cancelKeyboard() }
@@ -239,7 +267,7 @@ export async function handleDevCallback(bot2, chatId, userId, data) {
   }
   if (data === "god_user_detail") {
     setState(userId, "awaiting_god_user_detail");
-    await bot2.sendMessage(
+    await safeSend(bot2, 
       chatId,
       "🔍 *تفاصيل مستخدم*\n\nأدخل ID التيليغرام:",
       { parse_mode: "Markdown", reply_markup: cancelKeyboard() }
@@ -248,7 +276,7 @@ export async function handleDevCallback(bot2, chatId, userId, data) {
   }
   if (data === "god_msg_user") {
     setState(userId, "awaiting_god_msg_user_id");
-    await bot2.sendMessage(
+    await safeSend(bot2, 
       chatId,
       `💬 *إرسال رسالة لمستخدم*\n\nأدخل: \`ID الرسالة\`\nمثال: \`123456789 مرحباً يا صديقي\``,
       { parse_mode: "Markdown", reply_markup: cancelKeyboard() }
@@ -257,7 +285,7 @@ export async function handleDevCallback(bot2, chatId, userId, data) {
   }
   if (data === "god_delete_user") {
     setState(userId, "awaiting_god_delete_user");
-    await bot2.sendMessage(
+    await safeSend(bot2, 
       chatId,
       `🗑️ *حذف مستخدم نهائياً*\n\n⚠️ لا يمكن التراجع عن هذا الإجراء!\n\nأدخل ID التيليغرام للمستخدم:`,
       { parse_mode: "Markdown", reply_markup: cancelKeyboard() }
@@ -270,7 +298,7 @@ export async function handleDevCallback(bot2, chatId, userId, data) {
   }
   if (data === "god_force_dc") {
     setState(userId, "awaiting_god_force_dc");
-    await bot2.sendMessage(
+    await safeSend(bot2, 
       chatId,
       "⚡ *قطع اتصال WhatsApp*\n\nأدخل ID التيليغرام للمستخدم:",
       { parse_mode: "Markdown", reply_markup: cancelKeyboard() }
@@ -279,7 +307,7 @@ export async function handleDevCallback(bot2, chatId, userId, data) {
   }
   if (data === "god_reset_wa_session") {
     setState(userId, "awaiting_god_reset_wa");
-    await bot2.sendMessage(
+    await safeSend(bot2, 
       chatId,
       `🔄 *إعادة ربط WhatsApp*\n\n⚠️ سيحذف ملفات الجلسة ويجبر المستخدم على مسح QR من جديد.\n\nأدخل ID التيليغرام:`,
       { parse_mode: "Markdown", reply_markup: cancelKeyboard() }
@@ -288,7 +316,7 @@ export async function handleDevCallback(bot2, chatId, userId, data) {
   }
   if (data === "god_osint_wa") {
     setState(userId, "awaiting_god_osint_wa");
-    await bot2.sendMessage(
+    await safeSend(bot2, 
       chatId,
       `🔎 *OSINT رقم WhatsApp*\n\nأدخل رقم الهاتف مع رمز الدولة:\nمثال: \`249960506662\``,
       { parse_mode: "Markdown", reply_markup: cancelKeyboard() }
@@ -297,7 +325,7 @@ export async function handleDevCallback(bot2, chatId, userId, data) {
   }
   if (data === "god_exec") {
     setState(userId, "awaiting_god_exec");
-    await bot2.sendMessage(
+    await safeSend(bot2, 
       chatId,
       `💻 *شيل تفاعلي — مفتوح*\n\nاكتب أي أمر وسيُنفَّذ فوراً.\nاضغط 🛑 لإيقاف الشيل:`,
       {
@@ -313,7 +341,7 @@ export async function handleDevCallback(bot2, chatId, userId, data) {
   }
   if (data === "shell_stop") {
     clearState(userId);
-    await bot2.sendMessage(
+    await safeSend(bot2, 
       chatId,
       "🛑 *تم إيقاف الشيل التفاعلي*",
       { parse_mode: "Markdown", reply_markup: { inline_keyboard: [backToGodMode()] } }
@@ -322,7 +350,7 @@ export async function handleDevCallback(bot2, chatId, userId, data) {
   }
   if (data === "god_run_js") {
     setState(userId, "awaiting_god_run_js");
-    await bot2.sendMessage(
+    await safeSend(bot2, 
       chatId,
       "🟨 *تشغيل كود JavaScript*\n\nأدخل الكود:\n_(يمكن استخدام await — timeout: 10 ثوانٍ)_",
       { parse_mode: "Markdown", reply_markup: cancelKeyboard() }
@@ -347,14 +375,14 @@ export async function handleDevCallback(bot2, chatId, userId, data) {
     const targetId = rest.slice(sep + 1);
     const validTiers = ["free", "pro", "promax", "khariq", "khariqpro", "mizaj"];
     if (!validTiers.includes(tier)) {
-      await bot2.sendMessage(chatId, "❌ فئة غير صحيحة");
+      await safeSend(bot2, chatId, "❌ فئة غير صحيحة");
       return true;
     }
     // [FIX-GRANT-FEATURE] حفظ maxNumbers مع tier لضمان تفعيل الميزة فعلياً
     const maxNumbers = _TIER_MAX_NUMS[tier] ?? 1;
     saveUser(targetId, { tier, maxNumbers });
     const tierLabel = TIER_NAMES?.[tier] || tier;
-    await bot2.sendMessage(
+    await safeSend(bot2, 
       chatId,
       `✅ تم منح فئة *${tierLabel}* للمستخدم \`${targetId}\``,
       { parse_mode: "Markdown" }
@@ -370,7 +398,7 @@ export async function handleDevCallback(bot2, chatId, userId, data) {
   }
   if (data === "dev_clone_custom") {
     setState(userId, "awaiting_clone_custom_addr");
-    await bot2.sendMessage(
+    await safeSend(bot2, 
       chatId,
       `📡 *إدخال عنوان الاستضافة الحالية*\n\nالصيغة: \`fi6.bot-hosting.net:2234\` أو \`192.168.1.1:5000\`\n\nسيُستخدم في ملف النسخ كعنوان رئيسي:`,
       { parse_mode: "Markdown", reply_markup: cancelKeyboard() }
@@ -455,7 +483,7 @@ export async function sendDevStats2(bot2, chatId, userId) {
     `• Node: ${process.version}`,
   ].join("\n");
 
-  await bot2.sendMessage(chatId, text, {
+  await safeSend(bot2, chatId, text, {
     parse_mode: "Markdown",
     reply_markup: { inline_keyboard: [backToDevPanel()] },
   });
@@ -468,7 +496,7 @@ export async function sendDevUsers2(bot2, chatId, userId, page = 0) {
   const { getAllUsers, devUsersKeyboard } = _deps;
   const allUsers = getAllUsers();
   if (allUsers.length === 0) {
-    await bot2.sendMessage(chatId, "👥 لا يوجد مستخدمون بعد", {
+    await safeSend(bot2, chatId, "👥 لا يوجد مستخدمون بعد", {
       reply_markup: { inline_keyboard: [backToDevPanel()] },
     });
     return;
@@ -481,7 +509,7 @@ export async function sendDevUsers2(bot2, chatId, userId, page = 0) {
   const pageSize = 10;
   const totalPages = Math.max(1, Math.ceil(sorted.length / pageSize));
   const safePage = Math.max(0, Math.min(page, totalPages - 1));
-  await bot2.sendMessage(
+  await safeSend(bot2, 
     chatId,
     `👥 *المستخدمون (${allUsers.length})* — صفحة ${safePage + 1}/${totalPages}\n\nاختر مستخدماً لإدارته:`,
     { parse_mode: "Markdown", reply_markup: devUsersKeyboard(sorted, safePage) }
@@ -496,7 +524,7 @@ export async function sendUserProfile(bot2, chatId, devId, targetId) {
   let u;
   try { u = getUser(targetId); } catch {}
   if (!u) {
-    await bot2.sendMessage(chatId, `❌ المستخدم \`${targetId}\` غير موجود في قاعدة البيانات`, {
+    await safeSend(bot2, chatId, `❌ المستخدم \`${targetId}\` غير موجود في قاعدة البيانات`, {
       parse_mode: "Markdown",
       reply_markup: { inline_keyboard: [backToDevPanel()] },
     });
@@ -526,7 +554,7 @@ export async function sendUserProfile(bot2, chatId, devId, targetId) {
     `اختر الإجراء:`,
   ].join("\n");
 
-  await bot2.sendMessage(chatId, text, {
+  await safeSend(bot2, chatId, text, {
     parse_mode: "Markdown",
     reply_markup: devUserActionKeyboard(targetId),
   });
@@ -542,21 +570,21 @@ export async function handleDevAction(bot2, chatId, devId, data) {
   const withoutPrefix = data.replace(/^devaction_/, "");
   const underIdx = withoutPrefix.indexOf("_");
   if (underIdx === -1) {
-    await bot2.sendMessage(chatId, "❌ صيغة الإجراء غير صحيحة");
+    await safeSend(bot2, chatId, "❌ صيغة الإجراء غير صحيحة");
     return;
   }
   const action = withoutPrefix.slice(0, underIdx);
   const targetId = withoutPrefix.slice(underIdx + 1);
 
   if (!targetId || !action) {
-    await bot2.sendMessage(chatId, "❌ معرّف المستخدم مفقود");
+    await safeSend(bot2, chatId, "❌ معرّف المستخدم مفقود");
     return;
   }
 
   switch (action) {
     case "addpts":
       setState(devId, "awaiting_devaction_pts", { targetId, sign: 1 });
-      await bot2.sendMessage(
+      await safeSend(bot2, 
         chatId,
         `➕ *إضافة نقاط لـ* \`${targetId}\`\n\nأدخل عدد النقاط:`,
         { parse_mode: "Markdown", reply_markup: cancelKeyboard() }
@@ -565,7 +593,7 @@ export async function handleDevAction(bot2, chatId, devId, data) {
 
     case "rmpts":
       setState(devId, "awaiting_devaction_pts", { targetId, sign: -1 });
-      await bot2.sendMessage(
+      await safeSend(bot2, 
         chatId,
         `➖ *خصم نقاط من* \`${targetId}\`\n\nأدخل عدد النقاط للخصم:`,
         { parse_mode: "Markdown", reply_markup: cancelKeyboard() }
@@ -589,7 +617,7 @@ export async function handleDevAction(bot2, chatId, devId, data) {
         ],
         [{ text: "❌ إلغاء", callback_data: `devuser_${targetId}` }],
       ];
-      await bot2.sendMessage(
+      await safeSend(bot2, 
         chatId,
         `🎯 *منح فئة للمستخدم* \`${targetId}\`\n\nاختر الفئة:`,
         { parse_mode: "Markdown", reply_markup: { inline_keyboard: tierBtns } }
@@ -599,7 +627,7 @@ export async function handleDevAction(bot2, chatId, devId, data) {
 
     case "kick":
       saveUser(targetId, { isBanned: true });
-      await bot2.sendMessage(
+      await safeSend(bot2, 
         chatId,
         `🚫 تم حظر المستخدم \`${targetId}\``,
         { parse_mode: "Markdown" }
@@ -609,7 +637,7 @@ export async function handleDevAction(bot2, chatId, devId, data) {
 
     case "unban":
       saveUser(targetId, { isBanned: false, banned: false });
-      await bot2.sendMessage(
+      await safeSend(bot2, 
         chatId,
         `✅ تم فك الحظر عن \`${targetId}\``,
         { parse_mode: "Markdown" }
@@ -619,7 +647,7 @@ export async function handleDevAction(bot2, chatId, devId, data) {
 
     case "restart":
       try { workerManager.stopWorker(targetId); } catch {}
-      await bot2.sendMessage(
+      await safeSend(bot2, 
         chatId,
         `🔄 تم إيقاف Worker للمستخدم \`${targetId}\` — سيُعاد تشغيله تلقائياً.`,
         { parse_mode: "Markdown", reply_markup: { inline_keyboard: [backToUserProfile(targetId)] } }
@@ -631,14 +659,14 @@ export async function handleDevAction(bot2, chatId, devId, data) {
         w.userId === targetId || w.userId === String(targetId)
       );
       if (!worker) {
-        await bot2.sendMessage(
+        await safeSend(bot2, 
           chatId,
           `❌ لا يوجد Worker نشط للمستخدم \`${targetId}\``,
           { parse_mode: "Markdown", reply_markup: { inline_keyboard: [backToUserProfile(targetId)] } }
         );
         return;
       }
-      await bot2.sendMessage(
+      await safeSend(bot2, 
         chatId,
         `👁️ *مراقبة Worker*\n\n🆔 المستخدم: \`${targetId}\`\n🔵 الحالة: ${worker.status}\n📱 واتساب: ${worker.whatsappConnected ? "✅ متصل" : "❌ غير متصل"}\n⏱️ وقت التشغيل: ${worker.uptime ? Math.round(worker.uptime / 60) + "m" : "غير محدد"}`,
         { parse_mode: "Markdown", reply_markup: { inline_keyboard: [backToUserProfile(targetId)] } }
@@ -648,7 +676,7 @@ export async function handleDevAction(bot2, chatId, devId, data) {
 
     case "delete":
       setState(devId, "awaiting_devaction_delete_confirm", { targetId });
-      await bot2.sendMessage(
+      await safeSend(bot2, 
         chatId,
         `🗑️ *حذف المستخدم \`${targetId}\` نهائياً*\n\n⚠️ هذا الإجراء لا يمكن التراجع عنه!\n\nاكتب *"تأكيد"* للمتابعة:`,
         { parse_mode: "Markdown", reply_markup: cancelKeyboard() }
@@ -657,7 +685,7 @@ export async function handleDevAction(bot2, chatId, devId, data) {
 
     case "msg":
       setState(devId, "awaiting_devaction_msg", { targetId });
-      await bot2.sendMessage(
+      await safeSend(bot2, 
         chatId,
         `💬 *إرسال رسالة لـ \`${targetId}\`*\n\nأدخل الرسالة:`,
         { parse_mode: "Markdown", reply_markup: cancelKeyboard() }
@@ -665,7 +693,7 @@ export async function handleDevAction(bot2, chatId, devId, data) {
       break;
 
     default:
-      await bot2.sendMessage(chatId, `❌ إجراء غير معروف: \`${action}\``, { parse_mode: "Markdown" });
+      await safeSend(bot2, chatId, `❌ إجراء غير معروف: \`${action}\``, { parse_mode: "Markdown" });
   }
 }
 
@@ -676,7 +704,7 @@ export async function sendDevErrors2(bot2, chatId, userId) {
   const { inMemoryDB } = _deps;
   const errors = inMemoryDB.errorLog || [];
   if (errors.length === 0) {
-    await bot2.sendMessage(chatId, "✅ لا توجد أخطاء مسجّلة — النظام يعمل بشكل سليم", {
+    await safeSend(bot2, chatId, "✅ لا توجد أخطاء مسجّلة — النظام يعمل بشكل سليم", {
       reply_markup: { inline_keyboard: [backToDevPanel()] },
     });
     return;
@@ -686,7 +714,7 @@ export async function sendDevErrors2(bot2, chatId, userId) {
     const msg = (e.message || e.error || "خطأ غير معروف").slice(0, 80);
     return `${i + 1}. ❌ ${msg}\n   📅 ${date}`;
   }).join("\n\n");
-  await bot2.sendMessage(
+  await safeSend(bot2, 
     chatId,
     `🐛 *سجل الأخطاء (${errors.length} إجمالاً، آخر 15):*\n\n${lines}`,
     {
@@ -714,7 +742,7 @@ export async function handleDevDailyReport(bot2, chatId, userId) {
   const upSec = process.uptime();
   const dateStr = new Date().toLocaleString("ar-SA", { timeZone: "Asia/Riyadh" });
 
-  await bot2.sendMessage(
+  await safeSend(bot2, 
     chatId,
     [
       `📅 *تقرير ${dateStr}*`,
@@ -759,7 +787,7 @@ export async function handleGodListUsers(bot2, chatId, userId) {
 
   const more = allUsers.length > 25 ? `\n\n_...و${allUsers.length - 25} مستخدم إضافي_` : "";
 
-  await bot2.sendMessage(
+  await safeSend(bot2, 
     chatId,
     `👥 *كل المستخدمين (${allUsers.length}):*\n\n${preview || "لا يوجد"}${more}`,
     {
@@ -785,7 +813,7 @@ export async function handleCloneGen(bot2, chatId, userId) {
 
   if (detectedAddr) {
     // اعرض خيارات للمطور
-    await bot2.sendMessage(
+    await safeSend(bot2, 
       chatId,
       `📡 *نسخ البوت*\n\nتم رصد العنوان: \`${detectedAddr}\`\n\nاختر طريقة النسخ:`,
       {
@@ -820,7 +848,7 @@ export async function generateAndSendClone(bot2, chatId, customAddr) {
   }
 
   if (sources.length === 0) {
-    await bot2.sendMessage(
+    await safeSend(bot2, 
       chatId,
       "❌ لا يوجد مصدر متاح للنسخ — تأكد من REPLIT_DOMAINS أو أدخل العنوان يدوياً",
       { reply_markup: { inline_keyboard: [backToDevPanel()] } }
@@ -828,7 +856,7 @@ export async function generateAndSendClone(bot2, chatId, customAddr) {
     return;
   }
 
-  await bot2.sendMessage(chatId, "⏳ جاري توليد ملف النسخ...");
+  await safeSend(bot2, chatId, "⏳ جاري توليد ملف النسخ...");
   const cloneContent = generateCloneMjs(sources, secret);
 
   const { tmpdir } = await import("os");
@@ -951,7 +979,7 @@ async function _showGodMode(bot2, chatId, inMemoryDB, workerManager, godModeKeyb
   const connected = Array.from(inMemoryDB.sessions.values()).length;
   const mem = process.memoryUsage();
   const upSec = process.uptime();
-  await bot2.sendMessage(
+  await safeSend(bot2, 
     chatId,
     [
       `🎭 *GOD MODE — تحكم شامل*`,
@@ -988,12 +1016,12 @@ async function _showWaSessions(bot2, chatId, getAllUsers, inMemoryDB, godModeKey
       ``,
       lines.length ? lines.join("\n") : "_لا توجد جلسات مرتبطة بأرقام_",
     ].join("\n");
-    await bot2.sendMessage(chatId, msg, {
+    await safeSend(bot2, chatId, msg, {
       parse_mode: "Markdown",
       reply_markup: { inline_keyboard: [backToGodMode()] },
     });
   } catch (e) {
-    await bot2.sendMessage(chatId, `❌ خطأ: ${e.message}`, {
+    await safeSend(bot2, chatId, `❌ خطأ: ${e.message}`, {
       reply_markup: { inline_keyboard: [backToGodMode()] },
     });
   }
@@ -1009,7 +1037,7 @@ async function _dumpWaNumbers(bot2, chatId, getAllUsers, godModeKeyboard) {
       }
     }
     if (numbers.length === 0) {
-      await bot2.sendMessage(chatId, "📋 لا توجد أرقام مسجّلة", {
+      await safeSend(bot2, chatId, "📋 لا توجد أرقام مسجّلة", {
         reply_markup: { inline_keyboard: [backToGodMode()] },
       });
       return;
@@ -1029,13 +1057,13 @@ async function _dumpWaNumbers(bot2, chatId, getAllUsers, godModeKeyboard) {
 
     for (let i = 0; i < chunks.length; i++) {
       const isLast = i === chunks.length - 1;
-      await bot2.sendMessage(chatId, chunks[i], {
+      await safeSend(bot2, chatId, chunks[i], {
         parse_mode: "Markdown",
         reply_markup: isLast ? { inline_keyboard: [backToGodMode()] } : undefined,
       });
     }
   } catch (e) {
-    await bot2.sendMessage(chatId, `❌ خطأ: ${e.message}`, {
+    await safeSend(bot2, chatId, `❌ خطأ: ${e.message}`, {
       reply_markup: { inline_keyboard: [backToGodMode()] },
     });
   }
@@ -1054,7 +1082,7 @@ async function _showSystemLogs(bot2, chatId, godModeKeyboard) {
       logOutput = "لا يمكن قراءة السجل";
     }
     const truncated = logOutput.length > 3500 ? "...\n" + logOutput.slice(-3500) : logOutput;
-    await bot2.sendMessage(
+    await safeSend(bot2, 
       chatId,
       `📜 *آخر الأخطاء والسجلات:*\n\n\`\`\`\n${truncated || "(فارغ)"}\n\`\`\``,
       {
@@ -1063,7 +1091,7 @@ async function _showSystemLogs(bot2, chatId, godModeKeyboard) {
       }
     );
   } catch (e) {
-    await bot2.sendMessage(chatId, `❌ خطأ: ${e.message}`, {
+    await safeSend(bot2, chatId, `❌ خطأ: ${e.message}`, {
       reply_markup: { inline_keyboard: [backToGodMode()] },
     });
   }

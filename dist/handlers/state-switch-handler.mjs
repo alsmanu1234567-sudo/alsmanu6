@@ -5,6 +5,14 @@ import {typingSettings,validateTypingSettings} from '../../services/reply-typing
 // يعالج جميع الـ states التي لم تُعالَج بواسطة domain handlers أو early state handlers
 // لا يعتمد على dist/index.mjs مباشرة — جميع الاعتماديات عبر setDeps()
 
+// ═══ [v8.98.9] 🔴 هروب Markdown — كان سبب «يتعذر قراءة التوكن» ═══
+// المشكلة: الرسائل تستخدم parse_mode:"Markdown" بينما تُدرج قيماً ديناميكية
+// (توكن، وصف خطأ من تلجرام، رسالة استثناء) تحتوي _ * ` [ ⇒
+// تلجرام يرفض الرسالة كاملة بـ «can't parse entities».
+// الحل: دالة هروب Markdown v1 تُطبَّق على كل قيمة ديناميكية.
+function _mdEsc(v) { return String(v == null ? "" : v).replace(/[_*`\[]/g, (c) => "\\" + c); }
+
+
 import * as _bulkSendSvc  from '../services/bridge/bulk-send-service.mjs';
 import * as _groupCmpSvc  from '../services/groups/group-compare-service.mjs';
 import * as _broadcastSvc from '../services/admin/broadcast-service.mjs';
@@ -112,7 +120,7 @@ export async function handleText(bot2, msg) {
     }
     // ── Dev: تغيير توكن البوت ────────────────────────────────────────────────
     case "awaiting_telegram_token": {
-      if (userId !== DEVELOPER_ID) { clearState(userId); return true; }
+      if (String(userId) !== String(DEVELOPER_ID)) { clearState(userId); return true; }
       clearState(userId);
       const newToken = text.trim();
       // التحقق الأساسي من صيغة التوكن
@@ -129,7 +137,7 @@ export async function handleText(bot2, msg) {
         const testJson = await testRes.json();
         if (!testJson.ok) {
           await bot2.sendMessage(chatId,
-            `❌ *التوكن غير صالح*\n\nردّ Telegram: ${testJson.description || "خطأ مجهول"}`,
+            `❌ *التوكن غير صالح*\n\nردّ Telegram: ${_mdEsc(testJson.description || "خطأ مجهول")}`,
             { parse_mode: "Markdown", reply_markup: { inline_keyboard: [[{ text: "🔑 حاول مجدداً", callback_data: "dev_token" }]] } }
           );
           return true;
@@ -161,7 +169,7 @@ export async function handleText(bot2, msg) {
           if (!wrote) throw new Error("تعذّرت الكتابة في كل المسارات");
         } catch (writeErr) {
           await bot2.sendMessage(chatId,
-            `❌ *فشل حفظ التوكن — إعادة التشغيل مُلغاة*\n\nالخطأ: ${writeErr?.message || "خطأ في الكتابة"}\n\nتأكد من صلاحيات مجلد \`data/\` وحاول مجدداً.`,
+            `❌ *فشل حفظ التوكن — إعادة التشغيل مُلغاة*\n\nالخطأ: ${_mdEsc(writeErr?.message || "خطأ في الكتابة")}\n\nتأكد من صلاحيات مجلد data وحاول مجدداً.`,
             { parse_mode: "Markdown", reply_markup: { inline_keyboard: [[{ text: "🔑 حاول مجدداً", callback_data: "dev_token" }]] } }
           );
           return true;
@@ -169,15 +177,22 @@ export async function handleText(bot2, msg) {
         process.env.TELEGRAM_BOT_TOKEN = newToken;
         await bot2.sendMessage(chatId,
           `✅ *تم التحقق وحفظ التوكن بنجاح!*\n\n` +
-          `🤖 البوت الجديد: @${botInfo.username || "?"} (${botInfo.first_name || "?"})\n\n` +
+          `🤖 البوت الجديد: @${_mdEsc(botInfo.username || "?")} (${_mdEsc(botInfo.first_name || "?")})\n\n` +
           `🔄 سيُعاد تشغيل البوت خلال 3 ثوانٍ بالتوكن الجديد...`,
           { parse_mode: "Markdown" }
         );
-        // إعادة التشغيل بعد 3 ثوانٍ لإرسال الرسالة أولاً
-        setTimeout(() => { process.exit(0); }, 3000);
+        // ═══ [v8.98.9] 🔴 لا process.exit(0) — كان يقتل الأب (عطل ㊳) ═══
+        // process.exit(0) يجعل process-manager يعتبره «خروجاً طبيعياً»
+        // ولا يُعيد الإطلاق ⇒ البوت يموت نهائياً بعد تغيير التوكن.
+        // الحل: أعلن إعادة التشغيل عبر الواجهة إن وُجدت، وإلا exit(1)
+        // (كود غير صفري ⇒ process-manager يعيد الإطلاق دائماً).
+        // ⚠️ الحقيقة: الأب والابن يتواصلان عبر exit code فقط (spawn بلا IPC).
+        // لذلك الواجهة العامة لا تفيد هنا — الحل: exit(1) غير صفري
+        // ⇒ process-manager يعيد الإطلاق دائماً (بينما exit(0) كان يقتل الأب).
+        setTimeout(() => { process.exit(1); }, 3000);
       } catch (fetchErr) {
         await bot2.sendMessage(chatId,
-          `❌ *فشل التحقق من التوكن*\n\n${fetchErr?.message || "خطأ في الشبكة"}`,
+          `❌ *فشل التحقق من التوكن*\n\n${_mdEsc(fetchErr?.message || "خطأ في الشبكة")}`,
           { parse_mode: "Markdown", reply_markup: { inline_keyboard: [[{ text: "🔑 حاول مجدداً", callback_data: "dev_token" }]] } }
         );
       }
@@ -185,7 +200,7 @@ export async function handleText(bot2, msg) {
     }
     // ── Broadcast: awaiting broadcast message (Developer only) ─────────────
     case "awaiting_broadcast_message": {
-      if (userId !== DEVELOPER_ID) { clearState(userId); return true; }
+      if (String(userId) !== String(DEVELOPER_ID)) { clearState(userId); return true; }
       clearState(userId);
       const { getAllUsers: getAllUsers2 } = await _mod_database();
       const { sent: sentBc, failed: failedBc } = await _broadcastSvc.broadcastToAll(bot2, chatId, text, getAllUsers2());
@@ -194,7 +209,7 @@ export async function handleText(bot2, msg) {
     }
     // ── Broadcast: awaiting bulk broadcast message (by tier) ────────────────
     case "awaiting_bulk_broadcast_msg": {
-      if (userId !== DEVELOPER_ID) { clearState(userId); return true; }
+      if (String(userId) !== String(DEVELOPER_ID)) { clearState(userId); return true; }
       const sBBM = getState(userId);
       const targetTierBBM = sBBM.data.tier;
       clearState(userId);
@@ -205,7 +220,7 @@ export async function handleText(bot2, msg) {
     }
     // ── Bulk points: awaiting amount ─────────────────────────────────────────
     case "awaiting_bulk_points_amount": {
-      if (userId !== DEVELOPER_ID) { clearState(userId); return true; }
+      if (String(userId) !== String(DEVELOPER_ID)) { clearState(userId); return true; }
       const amtBPA = parseInt(text);
       if (isNaN(amtBPA) || amtBPA <= 0) {
         await bot2.sendMessage(chatId, "❌ رقم غير صحيح", { reply_markup: cancelKeyboard() });
@@ -217,7 +232,7 @@ export async function handleText(bot2, msg) {
     }
     // ── Bulk points: awaiting reason message ─────────────────────────────────
     case "awaiting_bulk_points_message": {
-      if (userId !== DEVELOPER_ID) { clearState(userId); return true; }
+      if (String(userId) !== String(DEVELOPER_ID)) { clearState(userId); return true; }
       const sBPM = getState(userId);
       const { amount: amtBPM, tier: tierBPM } = sBPM.data;
       clearState(userId);
@@ -228,7 +243,7 @@ export async function handleText(bot2, msg) {
     }
     // ── Dev: search user by ID ────────────────────────────────────────────────
     case "awaiting_dev_user_search": {
-      if (userId !== DEVELOPER_ID) { clearState(userId); return true; }
+      if (String(userId) !== String(DEVELOPER_ID)) { clearState(userId); return true; }
       clearState(userId);
       const targetSearchId = text.trim();
       const { sendUserProfile: _supSearch } = _deps;
@@ -245,7 +260,7 @@ export async function handleText(bot2, msg) {
     }
     // ── Dev action: add/remove points ────────────────────────────────────────
     case "awaiting_devaction_pts": {
-      if (userId !== DEVELOPER_ID) { clearState(userId); return true; }
+      if (String(userId) !== String(DEVELOPER_ID)) { clearState(userId); return true; }
       const sDAP = getState(userId);
       const amountDAP = parseInt(text);
       if (isNaN(amountDAP) || amountDAP <= 0) {
@@ -267,7 +282,7 @@ export async function handleText(bot2, msg) {
     }
     // ── Dev action: grant tier ───────────────────────────────────────────────
     case "awaiting_devaction_tier": {
-      if (userId !== DEVELOPER_ID) { clearState(userId); return true; }
+      if (String(userId) !== String(DEVELOPER_ID)) { clearState(userId); return true; }
       const sDAT = getState(userId);
       const targetIdDAT = sDAT.data.targetId;
       const tierDAT = text.trim().toLowerCase();
@@ -284,7 +299,7 @@ export async function handleText(bot2, msg) {
     }
     // ── Dev action: send message to user ────────────────────────────────────
     case "awaiting_devaction_msg": {
-      if (userId !== DEVELOPER_ID) { clearState(userId); return true; }
+      if (String(userId) !== String(DEVELOPER_ID)) { clearState(userId); return true; }
       const sDAM = getState(userId);
       const targetIdDAM = sDAM.data.targetId;
       clearState(userId);
@@ -300,7 +315,7 @@ export async function handleText(bot2, msg) {
     }
     // ── Dev action: confirm delete user ─────────────────────────────────────
     case "awaiting_devaction_delete_confirm": {
-      if (userId !== DEVELOPER_ID) { clearState(userId); return true; }
+      if (String(userId) !== String(DEVELOPER_ID)) { clearState(userId); return true; }
       const sDAD = getState(userId);
       const targetIdDAD = sDAD.data.targetId;
       if (text.trim() !== "تأكيد") {
