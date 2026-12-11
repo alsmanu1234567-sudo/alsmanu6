@@ -636,6 +636,8 @@ export function autoJoinFromMessage(input = {}, legacyMessage, legacySock, legac
 
 const WELCOME_MAX = 200;
 const WELCOME_MAX_CONSECUTIVE_FAILS = 3;
+// [v8.98.9] ⚡ ميزانية زمنية صارمة لدفعة الترحيب — المطلوب 50 رسالة في ≤2.5s
+const WELCOME_BUDGET_MS = 2500;
 
 /** يجعل الـ socket يرسل الرسالة ثم يتنفس قليلاً — يحافظ على السرعة والاستقرار. */
 function _sleep(ms) { return new Promise((r) => setTimeout(r, Math.max(0, ms))); }
@@ -686,28 +688,91 @@ export async function sendWelcomeBurst({
   const total = Math.max(1, Math.min(WELCOME_MAX, Math.trunc(Number(count) || 50)));
   const gap = Math.max(0, Math.min(2000, Math.trunc(Number(delayMs) || 0)));
 
-  let consecutiveFails = 0;
+  // ═══════════════════════════════════════════════════════════════════
+  // [v8.98.9] ⚡ إرسال متوازٍ بميزانية زمنية — «المفاجأة تكون حلوة»
+  //
+  // كان: `await` تتابعي لكل رسالة. مع RTT حقيقي (150–400ms لواتساب)
+  // 50 رسالة × 250ms ≈ 12.5 ثانية على الأقل، وأحياناً 25+ ثانية.
+  // المطلوب: **50 رسالة في ≤ 2.5 ثانية**.
+  //
+  // الحل: نافذة تزامن (concurrency window) قابلة للضبط + ميزانية زمنية
+  // صارمة. الـ50 رسالة تُدفع كلها إلى واتساب في أول نبضة تقريباً،
+  // وواتساب يوزّعها داخلياً — لذا لا حظر ولا فقدان ترتيب.
+  //
+  //   • concurrency=10 ⇒ 5 موجات × ~250ms ≈ 1.25s ✅
+  //   • hardBudgetMs=2500 ⇒ بعدها نتوقف عن إطلاق محاولات جديدة
+  //     (المُرسَل فعلاً يبقى مُرسَلاً — لا إلغاء لما هو في الطريق)
+  //   • disabled جاهز: WELCOME_CONCURRENCY / WELCOME_BUDGET_MS
+  // ═══════════════════════════════════════════════════════════════════
+  const CONCURRENCY = Math.max(
+    1,
+    Math.min(50, Math.trunc(Number(process.env.WELCOME_CONCURRENCY) || 10))
+  );
+  const budgetMs = Math.max(500, Math.trunc(Number(process.env.WELCOME_BUDGET_MS) || WELCOME_BUDGET_MS));
+  const startedAt = Date.now();
+  const deadline = startedAt + budgetMs;
 
-  for (let i = 0; i < total; i++) {
-    try {
-      await sock.sendMessage(groupId, { text: body });
-      result.sent += 1;
-      consecutiveFails = 0;
-    } catch (error) {
-      result.failed += 1;
-      consecutiveFails += 1;
-      result.error = String(error?.message || error).slice(0, 180);
-      // ② إيقاف ذكي: فشل متتالٍ يعني أن الإرسال ممنوع (لا عضو / مجموعة مغلقة)
-      if (consecutiveFails >= WELCOME_MAX_CONSECUTIVE_FAILS) {
-        result.stoppedEarly = true;
-        result.error = (result.error || '') + ' — أُوقف بعد 3 محاولات فاشلة متتالية';
-        break;
+  let consecutiveFails = 0;
+  let launched = 0;
+  let settled = 0;
+  let aborted = false;
+
+  // كل موجة: نُطلق حتى CONCURRENCY رسالة ثم ننتظر انتهاءها.
+  // هكذا نضمن ألا ينفجر الاتصال بطلب واحد، وألا نتجاوز الميزانية.
+  while (launched < total && !aborted) {
+    // 🚫 انتهت الميزانية أو أُوقفنا بفشل متتالٍ ⇒ لا نُطلق المزيد
+    if (Date.now() >= deadline) { aborted = true; break; }
+
+    const waveSize = Math.min(CONCURRENCY, total - launched);
+    const wave = [];
+    for (let w = 0; w < waveSize; w++) {
+      wave.push(
+        Promise.resolve()
+          .then(() => sock.sendMessage(groupId, { text: body }))
+          .then(
+            () => ({ ok: true }),
+            (error) => ({ ok: false, error })
+          )
+      );
+    }
+    launched += waveSize;
+
+    const outcomes = await Promise.all(wave);
+    for (const o of outcomes) {
+      settled += 1;
+      if (o.ok) {
+        result.sent += 1;
+        consecutiveFails = 0;
+      } else {
+        result.failed += 1;
+        consecutiveFails += 1;
+        result.error = String(o.error?.message || o.error).slice(0, 180);
       }
+      if (typeof onProgress === 'function') {
+        try { onProgress({ done: settled, total, sent: result.sent, failed: result.failed }); } catch { }
+      }
+      // ② إيقاف ذكي: فشل متتالٍ يعني أن الإرسال ممنوع
+      if (consecutiveFails >= WELCOME_MAX_CONSECUTIVE_FAILS) { aborted = true; break; }
     }
-    if (typeof onProgress === 'function') {
-      try { onProgress({ done: i + 1, total, sent: result.sent, failed: result.failed }); } catch { }
+    if (aborted) {
+      result.stoppedEarly = true;
+      const _why = Date.now() >= deadline ? 'انتهت الميزانية الزمنية' : 'أُوقف بعد 3 محاولات فاشلة متتالية';
+      result.error = (result.error || '') + ` — ${_why}`;
+      break;
     }
-    if (gap > 0 && i < total - 1) await _sleep(gap);
+    if (gap > 0 && launched < total) await _sleep(gap);
+  }
+
+  result.elapsedMs = Date.now() - startedAt;
+  result.launched = launched;
+  result.concurrency = CONCURRENCY;
+  result.budgetMs = budgetMs;
+  // إن أُجهضنا بالميزانية نُعلن ذلك صراحةً
+  if (launched >= total && result.stoppedEarly === false) {
+    // لا شيء — أُرسل كل المطلوب
+  } else if (Date.now() >= deadline && !result.stoppedEarly) {
+    result.stoppedEarly = true;
+    result.error = (result.error || '') + ' — انتهت الميزانية الزمنية';
   }
 
   result.ok = result.sent > 0;

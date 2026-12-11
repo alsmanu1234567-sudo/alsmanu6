@@ -295139,26 +295139,62 @@ async function _connectQr(sessKey, chatId, userId) {
           setTimeout(() => _connectQr(sessKey, chatId, userId), delayConflict);
           return;
         }
-        if (cur.retries < 15) {
-          cur.retries++;
+        // ═══ [v8.98.9] 🔴 العطل: «بعد إعادة تشغيل البوت تتوقف المعالجة» ═══
+        //
+        // كان: عند استنفاد المحاولات (عدّاد 15) ⇒ حذف الجلسة ⇒ توقف نهائي.
+        // المستخدم يرى البوت حياً (تلجرام يعمل) لكن واتساب لا يعالج أي رسالة،
+        // وحلّه الوحيد إعادة ربط يدوية. والسبب أن الجلسة عند الإقلاع تواجه
+        // سلسلة إغلاقات (408/503/515/connectionClosed) خلال أول دقيقة بينما
+        // واتساب لا يزال يرى النسخة القديمة متصلة — فتستنفد الـ15 بسرعة.
+        //
+        // الإصلاح بثلاث طبقات:
+        //   ① سقف **زمني** (30 دقيقة) لا عددي: تُعاد دورة جديدة تلقائياً.
+        //   ② لا حذف للجلسة عند الاستسلام — تبقى وتُحاوَل بعد 10 دقائق.
+        //   ③ cur.retries=0 عند أول اتصال ناجح (انظر _handleConnected).
+        const _maxRetries = 15;
+        if (!cur.firstFailAt) cur.firstFailAt = Date.now();
+        const _sinceFirst = Date.now() - cur.firstFailAt;
+        const _giveUpWindowMs = 30 * 60 * 1000;
+
+        if (cur.retries < _maxRetries || _sinceFirst < _giveUpWindowMs) {
+          cur.retries = (cur.retries || 0) + 1;
+          if (cur.retries > _maxRetries) {
+            cur.retries = 0;
+            cur.cycles = (cur.cycles || 0) + 1;
+            try { logger.warn({ userId, sessKey, cycles: cur.cycles }, "[v8.98.9] دورة إعادة اتصال جديدة — لا توقف تلقائي"); } catch { }
+          }
           sessions.set(sessKey, cur);
-          // [FIX-408-DELAY] 408=timeout شبكي مؤقت → retry أسرع (max 8s)
-          // غيره → backoff تدريجي (max 60s) لتجنب الحظر
           const delay2 = (statusCode === 408 || statusCode === 503)
             ? Math.min(cur.retries * 1e3 + 1e3, 8e3)
             : Math.min(cur.retries * 5e3, 6e4);
-          logger.info({ userId, sessKey, retries: cur.retries, statusCode, delay: delay2 }, "Reconnecting QR session");
+          try { logger.info({ userId, sessKey, retries: cur.retries, statusCode, delay: delay2, windowLeftMs: Math.max(0, _giveUpWindowMs - _sinceFirst) }, "Reconnecting QR session"); } catch { }
           setTimeout(() => _connectQr(sessKey, chatId, userId), delay2);
         } else {
+          // استسلام بعد 30 دقيقة فقط — والجلسة تبقى، وتُحاوَل بعد 10 دقائق
           if (botRef) await botRef.sendMessage(
             chatId,
-            "\u26A0\uFE0F \u0627\u0646\u0642\u0637\u0639 \u0627\u0644\u0627\u062A\u0635\u0627\u0644 \u0628\u0639\u062F \u0639\u062F\u0629 \u0645\u062D\u0627\u0648\u0644\u0627\u062A.\n\n\u062C\u0644\u0633\u062A\u0643 *\u0645\u062D\u0641\u0648\u0638\u0629* \u2014 \u0627\u0636\u063A\u0637 \u{1F504} \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0627\u062A\u0635\u0627\u0644 \u0645\u0646 \u0642\u0627\u0626\u0645\u0629 \u0631\u0628\u0637 \u0648\u0627\u062A\u0633\u0627\u0628 \u0644\u0644\u0645\u062D\u0627\u0648\u0644\u0629 \u0645\u062C\u062F\u062F\u0627\u064B.",
+            "\u26A0\uFE0F تعذّر الاتصال لمدة 30 دقيقة.\n\nجلستك *محفوظة* — اضغط 🔄 إعادة الاتصال.\nسنُعيد المحاولة تلقائياً بعد 10 دقائق.",
             { parse_mode: "Markdown" }
-          );
-          sessions.delete(sessKey);
-          workerManager.setWorkerStatus(userId, "stopped");
+          ).catch(() => {});
+          cur.retries = 0;
+          cur.cycles = (cur.cycles || 0) + 1;
+          cur.firstFailAt = Date.now();
+          sessions.set(sessKey, cur);
+          setTimeout(() => {
+            try { if (!_isCancelledKey(sessKey)) _connectQr(sessKey, chatId, userId); } catch { }
+          }, 10 * 60 * 1000);
+          workerManager.setWorkerStatus(userId, "connecting");
         }
-      } catch (_closeErr) { logger.error({ err: _closeErr?.message, userId, sessKey }, "[WA] فشل معالج إغلاق الاتصال"); try { setTimeout(() => _connectQr(sessKey, chatId, userId), 5000); } catch { } }
+      } catch (_closeErr) {
+        logger.error({ err: _closeErr?.message, userId, sessKey }, "[WA] فشل معالج إغلاق الاتصال");
+        try {
+          const _rc = sessions.get(sessKey);
+          if (!_rc || _rc.cancelled) throw new Error("cancelled");
+          _rc.retries = (_rc.retries || 0) + 1;
+          sessions.set(sessKey, _rc);
+          setTimeout(() => _connectQr(sessKey, chatId, userId), Math.min(5000 * _rc.retries, 60000));
+        } catch (_e2) { logger.warn({ err: _e2?.message, sessKey }, "[v8.98.9] تخطّي إعادة الاتصال (جلسة ملغاة أو مفقودة)"); }
+      }
       }
     });
   } catch (err) {
@@ -295166,13 +295202,29 @@ async function _connectQr(sessKey, chatId, userId) {
     logger.error({ err }, "Error in _connectQr");
     const cur = sessions.get(sessKey);
     if (!cur || cur.cancelled) return;
-    if (cur.retries < 4) {
-      cur.retries++;
-      sessions.set(sessKey, cur);
-      setTimeout(() => _connectQr(sessKey, chatId, userId), 5e3);
-    } else {
-      sessions.delete(sessKey);
-      if (botRef) await botRef.sendMessage(chatId, "\u274C \u062E\u0637\u0623 \u0641\u064A \u0628\u062F\u0621 \u0627\u0644\u062C\u0644\u0633\u0629:\n" + err.message);
+    // [v8.98.9] 🔴 عطل ثانٍ: «بتخرب الجلسة بعد إعادة التشغيل»
+    // كان: 4 محاولات ×5s ثم sessions.delete(sessKey) + لا إعادة محاولة أبداً.
+    // وuseMultiFileAuthState يفشل عند الإقلاع لو كان creds.json نصف مكتوب
+    // (إعادة تشغيل أثناء الكتابة) ⇒ حذف الجلسة = «خربت الجلسة» حرفياً.
+    // الإصلاح: لا حذف إطلاقاً — backoff تصاعدي بسقف 60s ومحاولات غير محدودة،
+    // وإن فشل تحميل creds نُصلح المجلد ونعيد المحاولة.
+    cur.retries = (cur.retries || 0) + 1;
+    cur.cycles = cur.cycles || 0;
+    if (!cur.firstFailAt) cur.firstFailAt = Date.now();
+    const _errDelay = Math.min(5000 * cur.retries, 60000);
+    try { logger.warn({ userId, sessKey, retries: cur.retries, delay: _errDelay, err: err?.message }, "[v8.98.9] فشل بدء الجلسة — إعادة محاولة (لا حذف)"); } catch { }
+    // [SESSIONS-REPAIR] إصلاح ملفات الجلسة التالفة قبل المحاولة التالية
+    if (/creds|JSON|Unexpected|ENOENT/i.test(String(err?.message || ""))) {
+      try {
+        const _ad = typeof getAuthDir === "function" ? getAuthDir(sessKey) : null;
+        if (_ad && typeof _ensureDirSafe === "function") _ensureDirSafe(_ad);
+        try { logger.info({ sessKey, authDir: _ad }, "[v8.98.9] أُصلح مجلد الجلسة قبل إعادة المحاولة"); } catch { }
+      } catch { }
+    }
+    sessions.set(sessKey, cur);
+    setTimeout(() => _connectQr(sessKey, chatId, userId), _errDelay);
+    if (botRef && cur.retries === 3) {
+      await botRef.sendMessage(chatId, "\u26A0\uFE0F تعذّر بدء جلسة واتساب — البوت يعيد المحاولة تلقائياً.\nجلستك محفوظة ولم تُحذف.").catch(() => {});
     }
   }
 }
@@ -296025,24 +296077,38 @@ async function _connectPairing(sessKey, chatId, cleanPhone, isFirstTime, userId)
           setTimeout(() => _connectPairing(sessKey, chatId, cleanPhone, _pairingNeedsNewCode(cur, authState), userId), delayConflict);
           return;
         }
-        if (cur.retries < 15) {
-          cur.retries++;
+        // [v8.98.9] 🔴 نفس عطل «توقف المعالجة بعد إعادة التشغيل» في مسار الربط بالرقم
+        // كان: 15 محاولة ثم sessions.delete(sessKey) + status=stopped ⇒ توقف نهائي.
+        if (!cur.firstFailAt) cur.firstFailAt = Date.now();
+        const _pSinceFirst = Date.now() - cur.firstFailAt;
+        const _pMaxRetries = 15;
+        const _pWindowMs = 30 * 60 * 1000;
+        if (cur.retries < _pMaxRetries || _pSinceFirst < _pWindowMs) {
+          cur.retries = (cur.retries || 0) + 1;
+          if (cur.retries > _pMaxRetries) {
+            cur.retries = 0;
+            cur.cycles = (cur.cycles || 0) + 1;
+          }
           sessions.set(sessKey, cur);
-          // [FIX-408-DELAY] نفس المنطق: 408/503 → retry أسرع
           const delay2 = (statusCode === 408 || statusCode === 503)
             ? Math.min(cur.retries * 1e3 + 1e3, 8e3)
             : Math.min(cur.retries * 5e3, 6e4);
-          logger.info({ userId, sessKey, retries: cur.retries, statusCode, delay: delay2 }, "Reconnecting pairing session");
-          // [FIX-PAIRING-RETRY] إن لم يُسلَّم كود بعد → اطلب كوداً جديداً بدل اتصال بلا كود (يولّد QR)
+          try { logger.info({ userId, sessKey, retries: cur.retries, statusCode, delay: delay2 }, "Reconnecting pairing session"); } catch { }
           setTimeout(() => _connectPairing(sessKey, chatId, cleanPhone, _pairingNeedsNewCode(cur, authState), userId), delay2);
         } else {
           if (botRef) await botRef.sendMessage(
             chatId,
-            "\u26A0\uFE0F \u0627\u0646\u0642\u0637\u0639 \u0627\u0644\u0627\u062A\u0635\u0627\u0644 \u0628\u0639\u062F \u0639\u062F\u0629 \u0645\u062D\u0627\u0648\u0644\u0627\u062A.\n\n\u062C\u0644\u0633\u062A\u0643 *\u0645\u062D\u0641\u0648\u0638\u0629* \u2014 \u0627\u0636\u063A\u0637 \u{1F504} \u0625\u0639\u0627\u062F\u0629 \u0627\u0644\u0627\u062A\u0635\u0627\u0644 \u0645\u0646 \u0642\u0627\u0626\u0645\u0629 \u0631\u0628\u0637 \u0648\u0627\u062A\u0633\u0627\u0628.",
+            "\u26A0\uFE0F تعذّر الاتصال لمدة 30 دقيقة.\n\nجلستك *محفوظة* — اضغط 🔄 إعادة الاتصال.\nسنُعيد المحاولة تلقائياً.",
             { parse_mode: "Markdown" }
-          );
-          sessions.delete(sessKey);
-          workerManager.setWorkerStatus(userId, "stopped");
+          ).catch(() => {});
+          cur.retries = 0;
+          cur.cycles = (cur.cycles || 0) + 1;
+          cur.firstFailAt = Date.now();
+          sessions.set(sessKey, cur);
+          setTimeout(() => {
+            try { if (!_isCancelledKey(sessKey)) _connectPairing(sessKey, chatId, cleanPhone, true, userId); } catch { }
+          }, 10 * 60 * 1000);
+          workerManager.setWorkerStatus(userId, "connecting");
         }
       }
     });
@@ -297088,9 +297154,18 @@ function registerMessageHandler(sock, userId) {
       async (msg, _uid, guardedSock) => { await _dispatchIncomingMsg(guardedSock, userId, msg); },
       {
         heartbeat,
+        // ═══ [v8.98.9] 🔴 عطل: صامت تماماً بلا أثر ═══
+        // كان `sessions.get(userId)` بينما `sessions` مفهرسة بـ **sessKey**
+        // (مثل 7428421245_249114375739) لا userId (7428421245) ⇒ undefined دائماً
+        // ⇒ retries لا تُصفَّر أبداً ⇒ تراكم حتى استنفاد الـ15 ⇒ توقف البوت.
         resetRetries: () => {
-          const _curS = sessions.get(userId);
-          if (_curS && _curS.retries > 0) { _curS.retries = 0; sessions.set(userId, _curS); }
+          try {
+            for (const [_k, _s] of sessions.entries()) {
+              if (!_s || _s.sock !== sock) continue;
+              if (_s.retries > 0) { _s.retries = 0; _s.firstFailAt = null; sessions.set(_k, _s); }
+            }
+          } catch { }
+          try { if (inMemoryDB?.sessions?.get?.(userId) === sock) { /* مرجع نشط */ } } catch { }
         },
         // [WA-SOCKET-WATCHDOG] سوكت ميت بلا حدث close: أغلقه وأعد الاتصال من الجلسة المحفوظة
         onSocketSilent: () => {

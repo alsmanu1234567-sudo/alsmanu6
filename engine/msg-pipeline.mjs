@@ -221,6 +221,46 @@ export function setupMsgPipeline(sock, userId, applyForward, mainHandler, hooks 
         );
         try { globalThis.__WA_SILENT_AT__ = { userId: String(userId), since: _lastMsgAt, detectedAt: Date.now() }; } catch { }
       }
+      // ═══ [v8.98.9] 🔴 السبب الجذري لعطل «البوت ما يعالج الرسائل» ═══
+      //
+      // كان: الإعلان فقط ثم `return` — **بلا أي إصلاح**. والسوكت يبقى
+      // readyState=1 إلى الأبد بينما واتساب لا يسلّم حدثاً واحداً.
+      // النتيجة: البوت «حيّ» في كل مؤشر ولا يستقبل ولا يرسل شيئاً،
+      // والمستخدم يضطر لإعادة الربط يدوياً. وهذا بالضبط ما رصده
+      // [WA-SILENT] في bot.log الساعة بعد كل إعادة تشغيل.
+      //
+      // والآن نُصلحه بثلاث مراحل متدرجة (لا نقطع اتصالاً سليماً):
+      //   ① صمت > 5 دقائق  ⇒ ping نشط (presence) لإجبار نبضة الشبكة.
+      //   ② صمت > 12 دقيقة ⇒ طلب إعادة اتصال واحدة.
+      //   ③ صمت > 25 دقيقة ⇒ نحن نُعيد الاتصال بأنفسنا (onSocketSilent).
+      // إذا كانت المجموعات هادئة فعلاً فـ① و② لا يضرّان.
+      const _mins = idle / 60000;
+      if (_mins > 5 && _mins <= 12) {
+        // ① نبضة presence خفيفة كل دقيقة — تُظهر إن كان السوكت ينقل شيئاً
+        if (!globalThis.__WA_PING_AT__ || Date.now() - globalThis.__WA_PING_AT__ > 60000) {
+          globalThis.__WA_PING_AT__ = Date.now();
+          try { sock.sendPresenceUpdate?.("available")?.catch?.(() => { }); } catch { }
+        }
+      } else if (_mins > 12 && _mins <= 25) {
+        // ② طلب إعادة اتصال واحدة فقط (خلال 12-25 دقيقة)
+        globalThis.__WA_SILENT_REQ__ = globalThis.__WA_SILENT_REQ__ || new Set();
+        if (!globalThis.__WA_SILENT_REQ__.has(String(userId))) {
+          globalThis.__WA_SILENT_REQ__.add(String(userId));
+          process.stderr.write(`[WA-SILENT-FIX] صمت ${Math.round(_mins)} د — طلب إعادة اتصال واحدة\n`);
+          try { onSocketSilent(); } catch { }
+        }
+      } else if (_mins > 25) {
+        // ③ إعادة اتصال قسرية: السوكت «مفتوح» كذباً منذ 25 دقيقة
+        globalThis.__WA_FORCE_RECON__ = globalThis.__WA_FORCE_RECON__ || new Set();
+        if (!globalThis.__WA_FORCE_RECON__.has(String(userId))) {
+          globalThis.__WA_FORCE_RECON__.add(String(userId));
+          process.stderr.write(`[WA-SILENT-FIX] صمت ${Math.round(_mins)} د — إعادة اتصال قسرية\n`);
+          _lastMsgAt = Date.now();
+          _silentAnnounced = false;
+          try { _stats.silentSocket = false; } catch { }
+          try { onSocketSilent(); } catch { }
+        }
+      }
       _silentChecks = 0; _deadReported = false; return;
     }
     if (state === 0) return; // CONNECTING
