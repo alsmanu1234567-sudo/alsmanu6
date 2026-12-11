@@ -136,6 +136,33 @@ export function createDeveloperWeb({developerId,github,ai,texts,stats,sites,admi
   // يسمح بتشغيل .sh · .mjs · .js · .cjs · .py فقط (ليس أي ملف).
   // يمرّ عبر runShell الآمن: مهلة + حد مخرجات + بلا shell injection
   // (المسار يُهرب بـ JSON.stringify ويُستدعى بـ node/bash/python3 صراحةً).
+  // ═══ [v8.98.9] 🚀 مسارات مدير الملفات الموسّع ═══
+  app.get('/api/developer/server-file/stats',auth,guarded(async req=>serverFiles.dirStats(req.query?.path)));
+  app.get('/api/developer/server-file/tree',auth,guarded(async req=>serverFiles.tree(req.query?.path,{depth:Number(req.query?.depth)||3})));
+  app.get('/api/developer/server-file/search',auth,guarded(async req=>serverFiles.search(req.query?.path,req.query?.q,{inContent:req.query?.content==='1'})));
+  app.post('/api/developer/server-file/remove-any',auth,guarded(async req=>{
+    const p=String(req.body?.path||'').trim();
+    if(!p) throw Error('حدد مساراً');
+    return serverFiles.removeAny(p,{recursive:!!req.body?.recursive});
+  }));
+  app.get('/api/developer/server-file/zip',auth,async(req,res)=>{
+    try{
+      const r=await serverFiles.zipDir(req.query?.path);
+      const fs=await import('node:fs');
+      const os=await import('node:os');
+      const path=await import('node:path');
+      const name=(path.basename(r.path)||'folder').replace(/[^\w.-]/g,'_');
+      const tmp=path.join(os.tmpdir(),'zip-'+Date.now()+'-'+name+'.zip');
+      fs.writeFileSync(tmp,r.zip);
+      res.setHeader('Content-Type','application/zip');
+      res.setHeader('Content-Disposition','attachment; filename="'+name+'.zip"');
+      res.setHeader('Content-Length',r.zip.length);
+      const st=fs.createReadStream(tmp);
+      st.pipe(res);
+      st.on('close',()=>{try{fs.unlinkSync(tmp)}catch{}});
+      st.on('error',()=>res.destroy());
+    }catch(e){res.status(400).json({error:String(e.message||e).slice(0,300)})}
+  });
   app.post('/api/developer/server-file/run',auth,guarded(async req=>{
     const raw=String(req.body?.path||'').trim();
     if(!raw) throw Error('حدد ملفاً لتشغيله');
